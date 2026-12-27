@@ -7,6 +7,8 @@ import {
 
 export interface TelemetryViewSnapshot {
   nonce: string;
+  cspSource?: string;
+  hasWorkspace?: boolean;
   isConfigured: boolean;
   config: WorkspaceConfig;
   state: EngineRuntimeState;
@@ -24,14 +26,26 @@ function esc(value: string | number | undefined | null): string {
 }
 
 export function renderTelemetryHtml(snap: TelemetryViewSnapshot): string {
-  const { nonce, isConfigured, config, state, heartbeat, objectCount } = snap;
+  const {
+    nonce,
+    cspSource = "'self'",
+    hasWorkspace = true,
+    isConfigured,
+    config,
+    state,
+    heartbeat,
+    objectCount,
+  } = snap;
   const conflicts = Object.values(state.conflicts || {});
   const queuedCount = (state.queuedRelPaths || []).length;
 
   let ledClass = 'led-standby';
   let statusBadge = 'STANDBY';
 
-  if (!isConfigured) {
+  if (!hasWorkspace) {
+    ledClass = 'led-standby';
+    statusBadge = 'NO WORKSPACE';
+  } else if (!isConfigured) {
     ledClass = 'led-standby';
     statusBadge = 'UNINITIALIZED';
   } else if (state.syncState === 'syncing') {
@@ -88,12 +102,21 @@ export function renderTelemetryHtml(snap: TelemetryViewSnapshot): string {
   const compilerClass =
     state.buildErrors > 0 ? 'val-rose' : state.buildState === 'passed' ? 'val-emerald' : '';
 
+  const noWorkspaceBody = `
+    <div class="zero-card">
+      <div class="zero-title">NO WORKSPACE MOUNTED</div>
+      <div class="zero-sub">Open a PLC workspace folder (e.g. <code>codesys-anywhere-demo</code>) to activate 3-way Git synchronization &amp; live telemetry.</div>
+      <button class="btn btn-primary" data-vscode-cmd="vscode.openFolder">OPEN WORKSPACE FOLDER</button>
+      <button class="btn" data-cmd="copyMcpConfig">⚡ COPY AI AGENT MCP JSON</button>
+    </div>
+  `;
+
   const uninitializedBody = `
     <div class="zero-card">
       <div class="zero-title">CODESYS ANYWHERE // V0.1</div>
       <div class="zero-sub">Git-isolated 3-way ST synchronization &amp; AI Agent MCP bridge. Zero legacy IDE friction.</div>
       <button class="btn btn-primary" data-cmd="initWorkspace">INITIALIZE &amp; DEPLOY AGENT</button>
-      <button class="btn" data-cmd="copyMcpConfig">COPY AI AGENT MCP JSON</button>
+      <button class="btn" data-cmd="copyMcpConfig">⚡ COPY AI AGENT MCP JSON</button>
     </div>
   `;
 
@@ -161,24 +184,32 @@ export function renderTelemetryHtml(snap: TelemetryViewSnapshot): string {
     </div>
 
     <div class="safety-foot">
-      <span class="shield-dot"></span> FIREWALL: OFFLINE-ONLY · PLC ACTUATION PHYSICALLY DISABLED
+      <span class="shield-dot"></span> FIREWALL: OFFLINE-ONLY · PLC ACTUATION DISABLED
     </div>
   `;
 
+  const mainBody = !hasWorkspace
+    ? noWorkspaceBody
+    : isConfigured
+      ? configuredBody
+      : uninitializedBody;
+
+  // Note: style-src MUST allow 'unsafe-inline' (without a style nonce) so VS Code's own
+  // <html style="--vscode-*: ..."> theme variable attributes are not blocked by Chromium CSP!
   return `<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="UTF-8" />
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'nonce-${esc(nonce)}'; script-src 'nonce-${esc(nonce)}';" />
-<style nonce="${esc(nonce)}">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src ${esc(cspSource)} 'unsafe-inline'; script-src 'nonce-${esc(nonce)}';" />
+<style>
   :root {
     --mono: var(--vscode-editor-font-family, 'JetBrains Mono', 'SF Mono', Menlo, Consolas, monospace);
     --sans: var(--vscode-font-family, -apple-system, BlinkMacSystemFont, sans-serif);
-    --bg: var(--vscode-sideBar-background);
-    --fg: var(--vscode-foreground);
-    --muted: var(--vscode-descriptionForeground);
-    --line: color-mix(in srgb, var(--vscode-foreground) 13%, transparent);
-    --surface: color-mix(in srgb, var(--vscode-foreground) 4%, transparent);
+    --bg: var(--vscode-sideBar-background, #18181b);
+    --fg: var(--vscode-foreground, #e2e8f0);
+    --muted: var(--vscode-descriptionForeground, #94a3b8);
+    --line: rgba(148, 163, 184, 0.22);
+    --surface: rgba(148, 163, 184, 0.06);
     --cyan: #38bdf8;
     --emerald: #34d399;
     --amber: #fbbf24;
@@ -193,6 +224,11 @@ export function renderTelemetryHtml(snap: TelemetryViewSnapshot): string {
     font-family: var(--sans);
     font-size: 11.5px;
     user-select: none;
+  }
+  code {
+    font-family: var(--mono);
+    font-size: 10.5px;
+    color: var(--cyan);
   }
   .top-bar {
     display: flex;
@@ -276,11 +312,11 @@ export function renderTelemetryHtml(snap: TelemetryViewSnapshot): string {
   }
   .btn {
     appearance: none;
-    background: transparent;
+    background: var(--surface);
     color: var(--fg);
     border: 1px solid var(--line);
     border-radius: 4px;
-    padding: 5px 8px;
+    padding: 6px 8px;
     font-family: var(--mono);
     font-size: 10px;
     letter-spacing: 0.06em;
@@ -290,11 +326,11 @@ export function renderTelemetryHtml(snap: TelemetryViewSnapshot): string {
   }
   .btn:hover {
     border-color: var(--cyan);
-    background: color-mix(in srgb, var(--cyan) 10%, transparent);
+    background: rgba(56, 189, 248, 0.14);
   }
   .btn-primary {
-    border-color: color-mix(in srgb, var(--cyan) 55%, var(--line));
-    background: color-mix(in srgb, var(--cyan) 12%, transparent);
+    border-color: rgba(56, 189, 248, 0.55);
+    background: rgba(56, 189, 248, 0.14);
     color: var(--fg);
   }
   .zero-card {
@@ -318,11 +354,11 @@ export function renderTelemetryHtml(snap: TelemetryViewSnapshot): string {
     line-height: 1.45;
   }
   .conflict-panel {
-    border: 1px solid color-mix(in srgb, var(--rose) 50%, var(--line));
+    border: 1px solid rgba(251, 113, 133, 0.5);
     border-radius: 4px;
     padding: 6px;
     margin-bottom: 8px;
-    background: color-mix(in srgb, var(--rose) 7%, transparent);
+    background: rgba(251, 113, 133, 0.08);
   }
   .section-head {
     font-family: var(--mono);
@@ -366,8 +402,8 @@ export function renderTelemetryHtml(snap: TelemetryViewSnapshot): string {
     border-color: var(--cyan);
   }
   .err-strip {
-    border: 1px solid color-mix(in srgb, var(--rose) 55%, transparent);
-    background: color-mix(in srgb, var(--rose) 10%, transparent);
+    border: 1px solid rgba(251, 113, 133, 0.55);
+    background: rgba(251, 113, 133, 0.12);
     color: var(--rose);
     font-family: var(--mono);
     font-size: 10px;
@@ -402,12 +438,17 @@ export function renderTelemetryHtml(snap: TelemetryViewSnapshot): string {
     <span class="brand">CDS // TELEMETRY</span>
     <span class="pill"><span class="led ${ledClass}"></span>${esc(statusBadge)}</span>
   </div>
-  ${isConfigured ? configuredBody : uninitializedBody}
+  ${mainBody}
   <script nonce="${esc(nonce)}">
     const vscode = acquireVsCodeApi();
     document.addEventListener('click', (ev) => {
-      const target = ev.target && ev.target.closest ? ev.target.closest('[data-cmd]') : null;
+      const target = ev.target && ev.target.closest ? ev.target.closest('[data-cmd], [data-vscode-cmd]') : null;
       if (!target) return;
+      const rawVsCmd = target.getAttribute('data-vscode-cmd');
+      if (rawVsCmd) {
+        vscode.postMessage({ vscodeCommand: rawVsCmd });
+        return;
+      }
       vscode.postMessage({
         command: target.getAttribute('data-cmd'),
         arg: target.getAttribute('data-arg') || undefined,

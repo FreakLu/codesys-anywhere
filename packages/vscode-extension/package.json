@@ -63,14 +63,28 @@
         {
           "type": "webview",
           "id": "codesysAnywhere.telemetryView",
-          "name": "Telemetry & Control"
+          "name": "Telemetry & Control",
+          "initialSize": 3
         },
         {
           "id": "codesysAnywhere.objectsView",
-          "name": "Object Topology"
+          "name": "Object Topology",
+          "initialSize": 7
         }
       ]
     },
+    "viewsWelcome": [
+      {
+        "view": "codesysAnywhere.objectsView",
+        "contents": "No PLC workspace folder mounted.\n[Open Workspace Folder](command:vscode.openFolder)",
+        "when": "workbenchState == empty"
+      },
+      {
+        "view": "codesysAnywhere.objectsView",
+        "contents": "No Structured Text objects mapped yet.\n[Initialize Workspace](command:codesysAnywhere.initWorkspace)\n[Open / Switch .project](command:codesysAnywhere.openProject)",
+        "when": "workbenchState != empty"
+      }
+    ],
     "commands": [
       {
         "command": "codesysAnywhere.initWorkspace",

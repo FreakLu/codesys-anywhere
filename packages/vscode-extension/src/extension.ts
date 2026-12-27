@@ -8,6 +8,8 @@ import {
   MappedDiagnostic,
   StObjectKind,
   ThreeWaySyncEngine,
+  createDefaultWorkspaceConfig,
+  createInitialRuntimeState,
   deployCodesysAgentToWorkspace,
 } from '@codesys-anywhere/core';
 import { formatStatusBarPills } from './ui/statusFormatter';
@@ -121,13 +123,19 @@ class TelemetryWebviewProvider implements vscode.WebviewViewProvider {
     webviewView.webview.options = {
       enableScripts: true,
     };
-    webviewView.webview.onDidReceiveMessage((msg: { command?: string; arg?: string }) => {
-      if (!msg?.command) {
-        return;
+    webviewView.webview.onDidReceiveMessage(
+      (msg: { command?: string; arg?: string; vscodeCommand?: string }) => {
+        if (msg?.vscodeCommand) {
+          void vscode.commands.executeCommand(msg.vscodeCommand);
+          return;
+        }
+        if (!msg?.command) {
+          return;
+        }
+        const cmdId = `codesysAnywhere.${msg.command}`;
+        void vscode.commands.executeCommand(cmdId, msg.arg);
       }
-      const cmdId = `codesysAnywhere.${msg.command}`;
-      void vscode.commands.executeCommand(cmdId, msg.arg);
-    });
+    );
     this.refresh();
   }
 
@@ -137,15 +145,30 @@ class TelemetryWebviewProvider implements vscode.WebviewViewProvider {
     }
     const ws = this.getWorkspaceRoot();
     const engine = this.getEngine();
+    const nonce = crypto.randomBytes(16).toString('hex');
+    const cspSource = this.view.webview.cspSource;
+
     if (!ws || !engine) {
+      this.view.webview.html = renderTelemetryHtml({
+        nonce,
+        cspSource,
+        hasWorkspace: false,
+        isConfigured: false,
+        config: createDefaultWorkspaceConfig(''),
+        state: createInitialRuntimeState(),
+        heartbeat: null,
+        objectCount: 0,
+      });
       return;
     }
+
     const isConfigured = fs.existsSync(path.join(ws, CONFIG_REL_PATH));
-    const nonce = crypto.randomBytes(16).toString('hex');
     const objectCount = Object.keys(engine.getObjectMap().objectsByGuid || {}).length;
 
     this.view.webview.html = renderTelemetryHtml({
       nonce,
+      cspSource,
+      hasWorkspace: true,
       isConfigured,
       config: engine.getConfig(),
       state: engine.getState(),
