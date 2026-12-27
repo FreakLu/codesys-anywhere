@@ -72,6 +72,42 @@ def start_codesys_ui_daemon(workspace_root, projects_api, system_api, online_api
     state["workspace_root"] = workspace_root
 
     if sys.platform == "cli":
+        ui_present = bool(getattr(system_api, "ui_present", True))
+        if not ui_present:
+            # Headless (--noUI) CODESYS.exe mode: keep process alive in main script thread!
+            ctl_path = os.path.join(agent.transport_dir, "daemon-control.json")
+            print("[CODESYS Anywhere] Headless (--noUI) daemon active on workspace: {0}".format(workspace_root))
+            delay_fn = getattr(system_api, "delay", None)
+            while state.get("running") and state.get("generation") == gen:
+                if os.path.isfile(ctl_path):
+                    try:
+                        from .agent_core import read_json_file
+
+                        ctl = read_json_file(ctl_path)
+                        if ctl.get("shutdown"):
+                            try:
+                                os.remove(ctl_path)
+                            except Exception:
+                                pass
+                            break
+                    except Exception:
+                        pass
+                try:
+                    agent.process_pending_requests(max_requests=5)
+                except Exception as err:
+                    print("[CODESYS Anywhere] Headless tick error: {0}".format(err))
+                if callable(delay_fn):
+                    delay_fn(max(40, int(poll_ms)))
+                else:
+                    time.sleep(max(0.04, int(poll_ms) / 1000.0))
+            try:
+                exit_fn = getattr(system_api, "exit", None)
+                if callable(exit_fn):
+                    exit_fn(0)
+            except Exception:
+                pass
+            return agent
+
         import clr
 
         clr.AddReference("System.Windows.Forms")

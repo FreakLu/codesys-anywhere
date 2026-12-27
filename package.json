@@ -9,7 +9,7 @@
     "packages/*"
   ],
   "scripts": {
-    "build": "npm run build --workspaces --if-present",
+    "build": "npm run build --workspace=packages/core && npm run build --workspace=packages/agent-tools && npm run build --workspace=packages/vscode-extension",
     "test:ts": "vitest run",
     "test:py": "python3 -m unittest discover -s packages/codesys-agent/tests -p 'test_*.py'",
     "test": "npm run test:py && npm run test:ts",

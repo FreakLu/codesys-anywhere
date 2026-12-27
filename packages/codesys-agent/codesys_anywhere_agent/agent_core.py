@@ -110,6 +110,66 @@ def sha256_file(path):
     return digest.hexdigest()
 
 
+def _paths_equivalent_on_windows_vm(path_a, path_b):
+    if not path_a or not path_b:
+        return False
+
+    def _canon(raw):
+        s = str(raw).strip()
+        is_win_abs = (len(s) >= 2 and s[1] == ":") or s.startswith("\\\\") or s.startswith("//")
+        if not is_win_abs:
+            s = os.path.abspath(s)
+        return s.replace("/", "\\").rstrip("\\").lower()
+
+    norm_a = _canon(path_a)
+    norm_b = _canon(path_b)
+    if norm_a == norm_b:
+        return True
+
+    def _strip_mac_share_prefix(p):
+        for prefix in ("\\\\mac\\home\\", "c:\\mac\\home\\", "z:\\", "y:\\"):
+            if p.startswith(prefix):
+                return p[len(prefix) :]
+        if p.startswith("\\users\\"):
+            parts = p.split("\\")
+            if len(parts) > 3:
+                return "\\".join(parts[3:])
+        return None
+
+    rel_a = _strip_mac_share_prefix(norm_a)
+    rel_b = _strip_mac_share_prefix(norm_b)
+    if rel_a is not None and rel_a == rel_b:
+        return True
+    return False
+
+
+def _parse_codesys_position_text(pos_text):
+    """
+    Parses real CODESYS IScriptMessageObject.position_text across localized UIs, e.g.:
+      - Chinese SP15: '2行,1列 (Impl)' / '5行, 3列 (Decl)'
+      - English SP15+: 'Line 2, Column 1 (Impl)' / 'Line 5, Col 3 (Declaration)'
+    """
+    result = {}
+    if not pos_text or str(pos_text) == "None":
+        return result
+    raw = str(pos_text).strip()
+    lower = raw.lower()
+    if "(impl" in lower or "implementation" in lower:
+        result["section"] = "implementation"
+    elif "(decl" in lower or "declaration" in lower:
+        result["section"] = "declaration"
+
+    m = re.search(
+        r"(?:line\s*)?(\d+)\s*(?:行)?\s*[,，]\s*(?:col(?:umn)?\s*)?(\d+)\s*(?:列)?",
+        raw,
+        re.IGNORECASE,
+    )
+    if m:
+        result["line"] = int(m.group(1))
+        result["column"] = int(m.group(2))
+    return result
+
+
 def _to_guid_arg(guid_str):
     try:
         from System import Guid
@@ -281,6 +341,16 @@ class CodesysAnywhereAgent(object):
                 return bool(val)
         return False
 
+    def _safe_active_application(self, project):
+        if project is None:
+            return None
+        try:
+            # In real CODESYS V3.5 SP15, accessing project.active_application when no Application
+            # exists throws ValueError("脚本对象需要一个非空的Guid!") inside the .NET getter!
+            return getattr(project, "active_application", None)
+        except Exception:
+            return None
+
     def is_plc_online(self):
         if self.online is None:
             return False
@@ -288,7 +358,9 @@ class CodesysAnywhereAgent(object):
         if project is None:
             return False
         try:
-            app = getattr(project, "active_application", None)
+            app = self._safe_active_application(project)
+            if app is None:
+                return False
             online_app = self.online.create_online_application(app)
             if online_app is not None and bool(getattr(online_app, "is_logged_in", False)):
                 return True
@@ -449,9 +521,7 @@ class CodesysAnywhereAgent(object):
         if project is None:
             raise AgentError("NO_PROJECT_OPEN", "No project or library is currently open in CODESYS.")
         if expected_path:
-            actual_norm = os.path.normcase(os.path.abspath(project.path))
-            expect_norm = os.path.normcase(os.path.abspath(expected_path))
-            if actual_norm != expect_norm:
+            if not _paths_equivalent_on_windows_vm(project.path, expected_path):
                 raise AgentError(
                     "PROJECT_MISMATCH",
                     "Open project '{0}' does not match expected '{1}'.".format(project.path, expected_path),
@@ -479,9 +549,7 @@ class CodesysAnywhereAgent(object):
         current = self._primary_project()
         switched_from = None
         if current is not None:
-            cur_norm = os.path.normcase(os.path.abspath(current.path))
-            tgt_norm = os.path.normcase(os.path.abspath(target_path))
-            if cur_norm == tgt_norm:
+            if _paths_equivalent_on_windows_vm(current.path, target_path):
                 objs = self._collect_live_st_objects(current)
                 return {
                     "projectOpen": True,
@@ -692,8 +760,9 @@ class CodesysAnywhereAgent(object):
     def _resolve_or_create_container(self, project, container_path):
         clean = str(container_path or "").replace("\\", "/").strip("/")
         if not clean or clean == ".":
-            if getattr(project, "active_application", None) is not None:
-                return project.active_application
+            app = self._safe_active_application(project)
+            if app is not None:
+                return app
             return project
 
         cur = project
@@ -703,7 +772,10 @@ class CodesysAnywhereAgent(object):
                 creator = getattr(cur, "create_folder", None)
                 if callable(creator):
                     found = creator(part)
-                else:
+                    # Real CODESYS V3.5 SP15 create_folder() is void and returns None!
+                    if found is None:
+                        found = self._find_child_case_insensitive(cur, part)
+                if found is None:
                     raise AgentError("CONTAINER_ERROR", "Cannot create folder '{0}' under '{1}'".format(part, _obj_name(cur)))
             cur = found
         return cur
@@ -767,11 +839,14 @@ class CodesysAnywhereAgent(object):
             if kind == "FUNCTION":
                 ret_type = spec.get("returnType") or _extract_function_return_type(decl) or "BOOL"
                 try:
-                    obj = target.create_pou(name, pou_type, ret_type)
-                except TypeError:
+                    # Real CODESYS ScriptEngine signature: create_pou(name, type, language=None, return_type=...)
                     obj = target.create_pou(name, pou_type, return_type=ret_type)
+                except TypeError:
+                    obj = target.create_pou(name, pou_type, ret_type)
             else:
                 obj = target.create_pou(name, pou_type)
+            if obj is None:
+                obj = self._find_child_case_insensitive(target, name)
         elif kind == "DUT":
             target = container
             while target is not None and not hasattr(target, "create_dut"):
@@ -779,6 +854,8 @@ class CodesysAnywhereAgent(object):
             if target is None:
                 raise AgentError("CREATE_UNSUPPORTED", "Container does not support create_dut for '{0}'".format(name))
             obj = target.create_dut(name)
+            if obj is None:
+                obj = self._find_child_case_insensitive(target, name)
         elif kind == "GVL":
             target = container
             while target is not None and not hasattr(target, "create_gvl"):
@@ -786,16 +863,25 @@ class CodesysAnywhereAgent(object):
             if target is None:
                 raise AgentError("CREATE_UNSUPPORTED", "Container does not support create_gvl for '{0}'".format(name))
             obj = target.create_gvl(name)
+            if obj is None:
+                obj = self._find_child_case_insensitive(target, name)
         elif kind == "ACTION":
             if not hasattr(container, "create_action"):
                 raise AgentError("CREATE_UNSUPPORTED", "Parent '{0}' does not support create_action".format(_obj_name(container)))
             obj = container.create_action(name)
+            if obj is None:
+                obj = self._find_child_case_insensitive(container, name)
         elif kind == "METHOD":
             if not hasattr(container, "create_method"):
                 raise AgentError("CREATE_UNSUPPORTED", "Parent '{0}' does not support create_method".format(_obj_name(container)))
             obj = container.create_method(name)
+            if obj is None:
+                obj = self._find_child_case_insensitive(container, name)
         else:
             raise AgentError("UNSUPPORTED_KIND", "Unsupported ST object creation kind: {0}".format(kind))
+
+        if obj is None:
+            raise AgentError("CREATE_FAILED", "CODESYS returned None when creating '{0}' ({1})".format(name, kind))
 
         if getattr(obj, "textual_declaration", None) is not None and kind != "ACTION":
             _replace_doc_text(obj.textual_declaration, decl)
@@ -942,11 +1028,11 @@ class CodesysAnywhereAgent(object):
         self.system.clear_messages(category)
 
         kind = self._project_kind(project)
-        if kind == "library":
+        app = self._safe_active_application(project)
+        if kind == "library" or (app is None and hasattr(project, "check_all_pool_objects")):
             project.check_all_pool_objects()
             mode = "check_all_pool_objects"
         else:
-            app = getattr(project, "active_application", None)
             if app is None:
                 raise AgentError("NO_ACTIVE_APPLICATION", "No active application found in .project")
             app.rebuild()
@@ -957,26 +1043,69 @@ class CodesysAnywhereAgent(object):
         warnings = 0
         for m in self.system.get_message_objects(category):
             sev = str(getattr(m, "severity", "Information"))
-            if sev in ("Error", "FatalError") or "error" in sev.lower():
+            sev_low = sev.lower()
+            # Filter out pure build-banner progress lines (Severity.Text with no associated error/warning)
+            if sev_low == "text":
+                continue
+
+            if sev in ("Error", "FatalError") or "error" in sev_low:
                 errors += 1
-            elif sev == "Warning" or "warn" in sev.lower():
+            elif sev == "Warning" or "warn" in sev_low:
                 warnings += 1
 
+            raw_text = str(getattr(m, "text", "")).strip()
             dto = {
                 "severity": sev,
-                "text": str(getattr(m, "text", "")),
+                "text": raw_text,
             }
-            for src_attr, dst_key in (
-                ("code", "code"),
-                ("object_guid", "objectGuid"),
-                ("object_name", "objectName"),
-                ("section", "section"),
-                ("line", "line"),
-                ("column", "column"),
-            ):
-                val = getattr(m, src_attr, None)
-                if val is not None:
-                    dto[dst_key] = val
+
+            # 1. Extract error code: mock/custom `m.code` OR real CODESYS `m.prefix` + `m.number` (e.g. 'C' + 46 -> 'C0046')
+            explicit_code = getattr(m, "code", None)
+            if explicit_code:
+                dto["code"] = str(explicit_code)
+            else:
+                num = getattr(m, "number", None)
+                if num is not None and str(num) != "None":
+                    try:
+                        prefix = str(getattr(m, "prefix", "") or "C").strip()
+                        dto["code"] = "{0}{1:04d}".format(prefix, int(num))
+                    except Exception:
+                        pass
+
+            # 2. Extract target ScriptObject identity: `m.object_guid` OR real CODESYS `m.object.guid` & `m.object.get_name()`
+            obj_guid = getattr(m, "object_guid", None)
+            obj_name = getattr(m, "object_name", None)
+            m_obj = getattr(m, "object", None)
+            if m_obj is not None and str(m_obj) != "None":
+                if not obj_guid:
+                    g_candidate = normalize_guid(getattr(m_obj, "guid", None))
+                    if g_candidate and g_candidate != ZERO_GUID:
+                        obj_guid = g_candidate
+                if not obj_name:
+                    obj_name = _obj_name(m_obj)
+
+            if obj_guid:
+                dto["objectGuid"] = normalize_guid(obj_guid)
+            if obj_name:
+                dto["objectName"] = str(obj_name)
+
+            # 3. Extract section, 1-based line, and column: direct attrs OR real CODESYS `m.position_text` ('2行,1列 (Impl)')
+            pos_parsed = _parse_codesys_position_text(getattr(m, "position_text", None))
+            sec_val = getattr(m, "section", None) or pos_parsed.get("section")
+            line_val = getattr(m, "line", None)
+            if line_val is None:
+                line_val = pos_parsed.get("line")
+            col_val = getattr(m, "column", None)
+            if col_val is None:
+                col_val = pos_parsed.get("column")
+
+            if sec_val is not None:
+                dto["section"] = sec_val
+            if line_val is not None:
+                dto["line"] = int(line_val)
+            if col_val is not None:
+                dto["column"] = int(col_val)
+
             messages.append(dto)
 
         return {

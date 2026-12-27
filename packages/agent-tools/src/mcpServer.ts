@@ -198,6 +198,26 @@ export const MCP_TOOL_DEFINITIONS = [
       },
     },
   },
+  {
+    name: 'codesys_launch_daemon',
+    description:
+      'One-click launch the Windows CODESYS V3.5 daemon (directly on Windows or via Parallels Desktop on macOS) and wait until its heartbeat comes online.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        workspace: { type: 'string' },
+        headless: {
+          type: 'boolean',
+          description:
+            'Run CODESYS in background --noUI headless compiler/sync mode (default false = interactive GUI mode).',
+        },
+        waitOnlineMs: {
+          type: 'number',
+          description: 'Maximum milliseconds to wait for heartbeat online confirmation (default 45000).',
+        },
+      },
+    },
+  },
 ];
 
 export class CodesysMcpServer {
@@ -386,6 +406,13 @@ export class CodesysMcpServer {
         });
       case 'codesys_save_project':
         return this.service.saveProject({ workspace: ws });
+      case 'codesys_launch_daemon':
+        return this.service.launchDaemon({
+          workspace: ws,
+          headless: typeof args.headless === 'boolean' ? args.headless : false,
+          waitOnlineMs:
+            typeof args.waitOnlineMs === 'number' ? args.waitOnlineMs : 45000,
+        });
       default:
         throw new Error(`Unknown MCP tool "${name}"`);
     }

@@ -30,6 +30,14 @@ describe('PathMapper & DiagnosticMapper', () => {
     expect(
       mapper.toHostPath('z:\\projects\\DemoController\\project\\Demo.project')
     ).toBe('/Users/dev/projects/DemoController/project/Demo.project');
+
+    // Parallels UNC & C:\Mac\Home shared-home aliases
+    expect(
+      mapper.toHostPath('\\\\Mac\\Home\\projects\\DemoController\\project\\Demo.project')
+    ).toBe('/Users/dev/projects/DemoController/project/Demo.project');
+    expect(
+      mapper.toHostPath('C:\\Mac\\Home\\projects\\DemoController\\project\\Demo.project')
+    ).toBe('/Users/dev/projects/DemoController/project/Demo.project');
   });
 
   it('maps declaration and implementation compiler errors to exact 1-based .st line numbers', () => {

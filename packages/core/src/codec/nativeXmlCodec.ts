@@ -196,6 +196,8 @@ export function parseNativeXmlSnapshot(xmlContent: string): ParsedNativeSnapshot
   interface RawMetaNode {
     guid: string;
     parentGuid: string;
+    parentSvNodeGuid: string;
+    svPathSegments: string[];
     typeGuid: string;
     name: string;
     entryEl: Element;
@@ -223,6 +225,15 @@ export function parseNativeXmlSnapshot(xmlContent: string): ParsedNativeSnapshot
       const parentGuid = normalizeGuid(
         namedChild(metaEl, 'ParentGuid', 'Single')?.textContent
       );
+      const parentSvNodeGuid = normalizeGuid(
+        namedChild(entryEl, 'ParentSVNodeGuid', 'Single')?.textContent
+      );
+      const pathArrayEl = namedChild(entryEl, 'Path', 'Array');
+      const svPathSegments = pathArrayEl
+        ? childElements(pathArrayEl)
+            .map((el) => (el.textContent ?? '').trim())
+            .filter(Boolean)
+        : [];
       const typeGuid = normalizeGuid(
         namedChild(metaEl, 'TypeGuid', 'Single')?.textContent
       );
@@ -239,6 +250,8 @@ export function parseNativeXmlSnapshot(xmlContent: string): ParsedNativeSnapshot
       rawNodesByGuid.set(guid, {
         guid,
         parentGuid,
+        parentSvNodeGuid,
+        svPathSegments,
         typeGuid,
         name: nameText.trim(),
         entryEl,
@@ -247,10 +260,17 @@ export function parseNativeXmlSnapshot(xmlContent: string): ParsedNativeSnapshot
     }
   }
 
+  const nextParentGuidOf = (n: RawMetaNode): string => {
+    if (n.parentSvNodeGuid !== ZERO_GUID && rawNodesByGuid.has(n.parentSvNodeGuid)) {
+      return n.parentSvNodeGuid;
+    }
+    return n.parentGuid;
+  };
+
   const computeAncestry = (startNode: RawMetaNode): RawMetaNode[] => {
     const chain: RawMetaNode[] = [];
     const visited = new Set<string>([startNode.guid]);
-    let curParentGuid = startNode.parentGuid;
+    let curParentGuid = nextParentGuidOf(startNode);
     while (curParentGuid && curParentGuid !== ZERO_GUID) {
       if (visited.has(curParentGuid)) {
         break;
@@ -261,7 +281,7 @@ export function parseNativeXmlSnapshot(xmlContent: string): ParsedNativeSnapshot
         break;
       }
       chain.unshift(parentNode);
-      curParentGuid = parentNode.parentGuid;
+      curParentGuid = nextParentGuidOf(parentNode);
     }
     return chain;
   };
@@ -298,8 +318,12 @@ export function parseNativeXmlSnapshot(xmlContent: string): ParsedNativeSnapshot
     const directParent = ancestry.length > 0 ? ancestry[ancestry.length - 1] : undefined;
     const parentIsPou = Boolean(directParent && directParent.sections.length > 0);
 
-    const containerSegments = (parentIsPou ? ancestry.slice(0, -1) : ancestry)
-      .map((a) => a.name)
+    const rawSegments =
+      ancestry.length > 0
+        ? (parentIsPou ? ancestry.slice(0, -1) : ancestry).map((a) => a.name)
+        : node.svPathSegments;
+
+    const containerSegments = rawSegments
       .filter((seg) => !TRANSPARENT_CONTAINERS.has(seg.toLowerCase()))
       .map(sanitizePathSegment)
       .filter(Boolean);
@@ -320,7 +344,10 @@ export function parseNativeXmlSnapshot(xmlContent: string): ParsedNativeSnapshot
 
     objects.push({
       guid: node.guid,
-      parentGuid: node.parentGuid,
+      parentGuid:
+        node.parentSvNodeGuid !== ZERO_GUID && rawNodesByGuid.has(node.parentSvNodeGuid)
+          ? node.parentSvNodeGuid
+          : node.parentGuid,
       typeGuid: node.typeGuid,
       name: node.name,
       kind,

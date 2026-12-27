@@ -11,6 +11,7 @@ import {
   createDefaultWorkspaceConfig,
   createInitialRuntimeState,
   deployCodesysAgentToWorkspace,
+  launchWindowsCodesysDaemon,
 } from '@codesys-anywhere/core';
 import { formatStatusBarPills } from './ui/statusFormatter';
 import { ObjectTreeNode, buildObjectTreeNodes } from './ui/objectTreeModel';
@@ -803,6 +804,66 @@ export function activate(context: vscode.ExtensionContext): void {
 
     vscode.commands.registerCommand('codesysAnywhere.showOutput', () => {
       output.show();
+    }),
+
+    vscode.commands.registerCommand('codesysAnywhere.launchDaemon', async () => {
+      const ws = getWorkspaceRoot();
+      if (!ws || !engine) {
+        void vscode.window.showErrorMessage('Open a workspace folder first.');
+        return;
+      }
+      const modePick = await vscode.window.showQuickPick(
+        [
+          {
+            label: 'Interactive CODESYS IDE Mode',
+            description: 'Opens visible CODESYS V3.5 window in Windows + live UI sync daemon',
+            headless: false,
+          },
+          {
+            label: 'Headless Background Engine (--noUI)',
+            description: 'Runs invisible CODESYS V3.5 compiler & sync daemon in background',
+            headless: true,
+          },
+        ],
+        { placeHolder: 'Select Windows CODESYS V3.5 Daemon Launch Mode' }
+      );
+      if (!modePick) {
+        return;
+      }
+      const bundledAgentDir = path.join(context.extensionPath, 'dist', 'agent-bundle');
+      try {
+        const res = await vscode.window.withProgress(
+          {
+            location: vscode.ProgressLocation.Notification,
+            title: `Launching Windows CODESYS V3.5 daemon (${modePick.headless ? 'Headless --noUI' : 'GUI'})...`,
+          },
+          () =>
+            launchWindowsCodesysDaemon(ws, {
+              headless: modePick.headless,
+              waitOnlineMs: 45000,
+              explicitAgentSourceDir: fs.existsSync(bundledAgentDir)
+                ? bundledAgentDir
+                : undefined,
+            })
+        );
+        output.appendLine(
+          `[LAUNCH] method=${res.method} online=${res.online} launcher=${res.launcherBatPath}`
+        );
+        refreshAllUi();
+        if (res.online) {
+          void vscode.window.showInformationMessage(
+            `CODESYS daemon is ONLINE (${res.heartbeat?.codesysVersion || 'CODESYS V3.5'}).`
+          );
+        } else {
+          void vscode.window.showWarningMessage(
+            'Launched CODESYS in Windows VM; still waiting for initial heartbeat...'
+          );
+        }
+      } catch (err) {
+        void vscode.window.showErrorMessage(
+          `Launch Daemon failed: ${err instanceof Error ? err.message : String(err)}`
+        );
+      }
     })
   );
 }

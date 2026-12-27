@@ -99,6 +99,27 @@ function parseCodesysDiagnosticText(rawText: string): ParsedMessageHints {
     };
   }
 
+  // Format D: Localized position_text / inline Chinese '2行,1列 (Impl): ...'
+  const cnPosMatch = text.match(
+    /^(?:([A-Za-z_][A-Za-z0-9_.]*)\s*[,:]\s*)?(\d+)\s*行\s*[,，]\s*(\d+)\s*列(?:\s*\((Impl|Implementation|Decl|Declaration)\))?(?:\s*:\s*(.+))?$/i
+  );
+  if (cnPosMatch) {
+    const secStr = (cnPosMatch[4] || '').toLowerCase();
+    if (secStr.startsWith('impl')) {
+      section = 'implementation';
+    } else if (secStr.startsWith('decl')) {
+      section = 'declaration';
+    }
+    return {
+      code,
+      objectName: cnPosMatch[1] || undefined,
+      section,
+      line: Number(cnPosMatch[2]),
+      column: Number(cnPosMatch[3]),
+      cleanMessage: (cnPosMatch[5] || text).trim(),
+    };
+  }
+
   return {
     code,
     section,

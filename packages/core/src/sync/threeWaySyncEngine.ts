@@ -1437,6 +1437,44 @@ export class ThreeWaySyncEngine {
   }
 }
 
+function defaultReturnAssignmentForType(fnName: string, returnType: string): string {
+  const upper = returnType.trim().toUpperCase();
+  if (upper === 'BOOL') {
+    return `${fnName} := FALSE;`;
+  }
+  if (upper === 'REAL' || upper === 'LREAL') {
+    return `${fnName} := 0.0;`;
+  }
+  if (
+    [
+      'SINT',
+      'INT',
+      'DINT',
+      'LINT',
+      'USINT',
+      'UINT',
+      'UDINT',
+      'ULINT',
+      'BYTE',
+      'WORD',
+      'DWORD',
+      'LWORD',
+    ].includes(upper)
+  ) {
+    return `${fnName} := 0;`;
+  }
+  if (upper.startsWith('STRING')) {
+    return `${fnName} := '';`;
+  }
+  if (upper.startsWith('WSTRING')) {
+    return `${fnName} := "";`;
+  }
+  if (upper === 'TIME' || upper === 'LTIME') {
+    return `${fnName} := T#0MS;`;
+  }
+  return `// Assign ${fnName} return value`;
+}
+
 function buildDefaultStTemplate(params: {
   name: string;
   kind: StObjectKind;
@@ -1457,7 +1495,7 @@ function buildDefaultStTemplate(params: {
       const ret = params.returnType || 'BOOL';
       return {
         declaration: `FUNCTION ${params.name} : ${ret}\nVAR_INPUT\nEND_VAR\nVAR\nEND_VAR`,
-        implementation: `${params.name} := FALSE;`,
+        implementation: defaultReturnAssignmentForType(params.name, ret),
       };
     }
     case 'DUT':

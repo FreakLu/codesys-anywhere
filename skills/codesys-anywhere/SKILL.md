@@ -20,7 +20,7 @@ Use this skill whenever working on a CODESYS V3.5 controller `.project` or `.lib
 ## 2. Standard Closed-Loop Workflow
 
 ### Prefer MCP Tools (if `codesys-anywhere` MCP server is connected)
-1. **Preflight Status**: Call `codesys_status` to check `agentOnline`, `activeProjectPath`, `plcOnline`, and `conflictCount`.
+1. **Preflight Status & One-Click VM Launch**: Call `codesys_status` to check `agentOnline`, `activeProjectPath`, `plcOnline`, and `conflictCount`. If `agentOnline === false`, call `codesys_launch_daemon({ headless: true })` (or `{ headless: false }` for visible CODESYS IDE) to start the Windows CODESYS V3.5 daemon automatically via Parallels / Windows host.
 2. **Open or Switch Target Project (if needed)**: Call `codesys_open_project({ projectPath: "project/Controller.project" })`. This opens the project in CODESYS, exports all `.st` files into `sourceDir` (default `src/`), and initializes `refs/codesys-anywhere/base`.
 3. **Author or Create ST Objects**:
    - Edit existing `.st` files directly in `src/` (preserving `// --- implementation ---` between declaration and implementation).
@@ -33,8 +33,9 @@ Use this skill whenever working on a CODESYS V3.5 controller `.project` or `.lib
 
 ### Fallback Structured JSON CLI (when running via terminal)
 ```bash
-# Check daemon heartbeat & sync status
+# Check daemon heartbeat & sync status (and launch Windows VM daemon if offline)
 npx codesys-anywhere status --json
+npx codesys-anywhere launch-daemon --headless --json
 
 # Open or switch active .project / .library in Windows CODESYS
 npx codesys-anywhere open project/MyController.project --json

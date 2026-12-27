@@ -5,6 +5,7 @@ import {
   ThreeWaySyncEngine,
   WorkspaceConfig,
   deployCodesysAgentToWorkspace,
+  launchWindowsCodesysDaemon,
   normalizeGuid,
   parseStProjection,
 } from '@codesys-anywhere/core';
@@ -231,5 +232,17 @@ export class CodesysAgentToolService {
   }) {
     const engine = this.getEngine(args?.workspace);
     return engine.saveProject(args?.createBackup ?? true);
+  }
+
+  public async launchDaemon(args?: {
+    workspace?: string;
+    headless?: boolean;
+    waitOnlineMs?: number;
+  }) {
+    const ws = this.resolveWorkspace(args?.workspace);
+    return launchWindowsCodesysDaemon(ws, {
+      headless: args?.headless ?? false,
+      waitOnlineMs: args?.waitOnlineMs ?? 45000,
+    });
   }
 }

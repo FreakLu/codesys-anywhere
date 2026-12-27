@@ -88,6 +88,23 @@ export class PathMapper {
       return posixCandidate;
     }
 
+    // Handle Parallels Desktop / VMware shared-home aliases (\\Mac\Home\..., C:\Mac\Home\..., Z:\..., Y:\...)
+    const macUsersMatch = this.macRootNorm.match(/^(\/Users\/[^/]+)(\/.*)?$/);
+    if (macUsersMatch) {
+      const macHome = macUsersMatch[1];
+      const normSlash = posixCandidate.replace(/^\/\/+/i, '//');
+      const sharePrefixes = ['//mac/home/', 'c:/mac/home/', 'z:/', 'y:/'];
+      const lowerSlash = normSlash.toLowerCase();
+      for (const sp of sharePrefixes) {
+        if (lowerSlash === sp.slice(0, -1)) {
+          return macHome;
+        }
+        if (lowerSlash.startsWith(sp)) {
+          return `${macHome}/${normSlash.slice(sp.length)}`;
+        }
+      }
+    }
+
     if (
       !/^[A-Za-z]:/.test(windowsOrRelativePath) &&
       !windowsOrRelativePath.startsWith('\\\\') &&

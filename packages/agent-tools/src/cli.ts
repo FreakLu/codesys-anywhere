@@ -81,6 +81,7 @@ export async function runCli(
         '  codesys-anywhere build [--workspace <dir>] [--json]',
         '  codesys-anywhere resolve <relPath|guid> --strategy <accept-local|accept-remote> [--json]',
         '  codesys-anywhere save [--workspace <dir>] [--json]',
+        '  codesys-anywhere launch-daemon [--headless] [--wait-ms <ms>] [--workspace <dir>] [--json]',
       ].join('\n')
     );
     return 0;
@@ -175,6 +176,15 @@ export async function runCli(
       case 'save':
         payload = await service.saveProject({ workspace });
         break;
+      case 'launch-daemon': {
+        const waitStr = flagString(flags, 'wait-ms');
+        payload = await service.launchDaemon({
+          workspace,
+          headless: Boolean(flags.headless),
+          waitOnlineMs: waitStr ? Number(waitStr) : 45000,
+        });
+        break;
+      }
       default:
         throw new Error(`Unknown command "${command}". Run "codesys-anywhere help" for usage.`);
     }

@@ -183,6 +183,123 @@ class TestCodesysAnywhereAgent(unittest.TestCase):
         self.assertFalse(mut["ok"])
         self.assertEqual(mut["code"], "PLC_ONLINE")
 
+    def test_real_sp15_void_create_folder_localized_diagnostics_and_vm_paths(self):
+        from codesys_anywhere_agent.agent_core import (
+            _parse_codesys_position_text,
+            _paths_equivalent_on_windows_vm,
+        )
+
+        # 1. Parallels shared folder path equivalence (Z:\ <-> \\Mac\Home\ <-> C:\Mac\Home\)
+        self.assertTrue(
+            _paths_equivalent_on_windows_vm(
+                r"Z:\projects\Demo\project\A.project",
+                r"\\Mac\Home\projects\Demo\project\A.project",
+            )
+        )
+        self.assertTrue(
+            _paths_equivalent_on_windows_vm(
+                r"C:\Mac\Home\projects\Demo\project\A.project",
+                r"Y:\projects\Demo\project\A.project",
+            )
+        )
+
+        # 2. Real Chinese & English CODESYS SP15 position_text parsing
+        cn_pos = _parse_codesys_position_text("2行,1列 (Impl)")
+        self.assertEqual(cn_pos, {"section": "implementation", "line": 2, "column": 1})
+        en_pos = _parse_codesys_position_text("Line 7, Column 4 (Decl)")
+        self.assertEqual(en_pos, {"section": "declaration", "line": 7, "column": 4})
+
+        # 3. Simulate real SP15 create_folder returning None + real IScriptMessageObject attributes
+        proj_path = os.path.join(self.temp_dir, "RealSp15Quirks.project")
+        self.runtime.seed_project_file(proj_path, [])
+        self.agent.dispatch_request(
+            {"id": "o", "action": "open_project", "params": {"projectPath": proj_path}}
+        )
+
+        live_proj = self.runtime.projects.primary
+        orig_create_folder = live_proj.create_folder
+
+        def void_create_folder(folder_name):
+            orig_create_folder(folder_name)
+            return None  # Real CODESYS V3.5 SP15 create_folder returns None!
+
+        live_proj.create_folder = void_create_folder
+
+        create_res = self.agent.dispatch_request(
+            {
+                "id": "c1",
+                "action": "apply_changes",
+                "params": {
+                    "txId": "tx-void-folder",
+                    "updates": [],
+                    "creates": [
+                        {
+                            "relPath": "Motion/FC_RealTest.st",
+                            "containerPath": "Motion",
+                            "name": "FC_RealTest",
+                            "kind": "FUNCTION",
+                            "returnType": "DINT",
+                            "declaration": "FUNCTION FC_RealTest : DINT\nVAR_INPUT\n    V : DINT;\nEND_VAR",
+                            "implementation": "FC_RealTest := V + 1;",
+                        }
+                    ],
+                    "deletes": [],
+                },
+            }
+        )
+        self.assertTrue(create_res["ok"], create_res.get("error"))
+        created_guid = create_res["data"]["createdObjects"][0]["guid"]
+
+        # Simulate real CODESYS system.get_message_objects returning Severity.Text banner + prefix/number/object/position_text
+        class RealSp15Msg(object):
+            def __init__(self, severity, text, prefix="C", number=None, obj=None, pos_text=None):
+                self.severity = severity
+                self.text = text
+                self.prefix = prefix
+                self.number = number
+                self.object = obj
+                self.position_text = pos_text
+
+        # Simulate real CODESYS project.active_application throwing ValueError when no Application exists!
+        class DevicelessProjectProxy(object):
+            def __init__(self, inner):
+                self._inner = inner
+
+            @property
+            def active_application(self):
+                raise ValueError("脚本对象需要一个非空的Guid!")
+
+            def check_all_pool_objects(self):
+                return self._inner.active_application.rebuild()
+
+            def __getattr__(self, item):
+                return getattr(self._inner, item)
+
+        self.runtime.projects.primary = DevicelessProjectProxy(live_proj)
+
+        fc_obj = [o for o in live_proj.get_children(True) if o.get_name() == "FC_RealTest"][0]
+        orig_get_msgs = self.runtime.system.get_message_objects
+        self.runtime.system.get_message_objects = lambda _cat: [
+            RealSp15Msg("Text", "------ 开始构建应用程序 -------"),
+            RealSp15Msg("Error", "没有定义标识符'BadVar'", "C", 46, fc_obj, "2行,1列 (Impl)"),
+            RealSp15Msg("Text", "完整编译 -- 1 错误, 0 警告"),
+        ]
+        try:
+            b_res = self.agent.dispatch_request({"id": "b1", "action": "build", "params": {}})
+            self.assertTrue(b_res["ok"], b_res.get("error"))
+            self.assertEqual(b_res["data"]["mode"], "check_all_pool_objects")
+            self.assertEqual(b_res["data"]["errors"], 1)
+            self.assertEqual(len(b_res["data"]["messages"]), 1)
+            msg0 = b_res["data"]["messages"][0]
+            self.assertEqual(msg0["code"], "C0046")
+            self.assertEqual(msg0["objectGuid"], created_guid)
+            self.assertEqual(msg0["objectName"], "FC_RealTest")
+            self.assertEqual(msg0["section"], "implementation")
+            self.assertEqual(msg0["line"], 2)
+            self.assertEqual(msg0["column"], 1)
+        finally:
+            self.runtime.system.get_message_objects = orig_get_msgs
+
 
 if __name__ == "__main__":
     unittest.main()

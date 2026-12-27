@@ -147,6 +147,15 @@ export function renderTelemetryHtml(snap: TelemetryViewSnapshot): string {
     ? `<div class="err-strip">${esc(state.lastError)}</div>`
     : '';
 
+  const launchDaemonStrip =
+    !heartbeat
+      ? `
+    <div style="margin-bottom:6px;">
+      <button class="btn btn-primary" style="width:100%;" data-cmd="launchDaemon">▸ LAUNCH WINDOWS CODESYS DAEMON</button>
+    </div>
+  `
+      : '';
+
   const configuredBody = `
     <div class="bento-grid">
       <div class="cell cell-wide">
@@ -173,6 +182,7 @@ export function renderTelemetryHtml(snap: TelemetryViewSnapshot): string {
 
     ${errorBanner}
     ${conflictSection}
+    ${launchDaemonStrip}
 
     <div class="action-grid">
       <button class="btn btn-primary" data-cmd="syncNow">⇄ SYNC</button>
