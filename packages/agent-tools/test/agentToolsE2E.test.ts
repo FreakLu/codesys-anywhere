@@ -1,0 +1,169 @@
+import { ChildProcess, execFileSync, spawn } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { afterEach, describe, expect, it } from 'vitest';
+import { FileQueueTransport } from '@codesys-anywhere/core';
+import { CodesysMcpServer, runCli } from '../src';
+
+describe('AI Agent Toolchain (@codesys-anywhere/agent-tools): MCP Server + Structured JSON CLI', () => {
+  const tempDirs: string[] = [];
+  const daemons: ChildProcess[] = [];
+
+  afterEach(async () => {
+    for (const p of daemons.splice(0)) {
+      if (!p.killed) p.kill('SIGTERM');
+    }
+    await new Promise((r) => setTimeout(r, 60));
+    for (const d of tempDirs.splice(0)) {
+      fs.rmSync(d, { recursive: true, force: true });
+    }
+  });
+
+  it('drives complete autonomous PLC closed-loop over MCP JSON-RPC and JSON CLI against live Python daemon', async () => {
+    const ws = fs.mkdtempSync(path.join(os.tmpdir(), 'cds-mcp-e2e-'));
+    tempDirs.push(ws);
+
+    // 1. CLI `init --json` initializes workspace and deploys Python agent scripts
+    const cliLogs: string[] = [];
+    const initCode = await runCli(
+      ['init', '--workspace', ws, '--source-dir', 'src', '--json'],
+      {
+        stdout: (s) => cliLogs.push(s),
+        stderr: (s) => cliLogs.push(s),
+      }
+    );
+    expect(initCode).toBe(0);
+    const initOut = JSON.parse(cliLogs.join('\n'));
+    expect(initOut.ok).toBe(true);
+
+    const agentDir = initOut.data.agentDeployment.targetAgentDir as string;
+    const projFile = path.join(ws, 'project', 'AutonomousVCU.project');
+
+    // Seed clean-room synthetic .project
+    const seedPy = [
+      'import sys',
+      `sys.path.insert(0, ${JSON.stringify(agentDir)})`,
+      'from codesys_anywhere_agent.mock_runtime import MockCodesysRuntime',
+      'rt = MockCodesysRuntime(xml_format="sp15_lines")',
+      `rt.seed_project_file(${JSON.stringify(projFile)}, [`,
+      '  {"kind": "PROGRAM", "name": "PRG_Control", "declaration": "PROGRAM PRG_Control\\nVAR\\n    Tick : DINT := 0;\\nEND_VAR", "implementation": "Tick := Tick + 1;"}',
+      '])',
+    ].join('\n');
+    execFileSync('python3', ['-c', seedPy]);
+
+    // Launch live Python daemon with NO project open (empty window)
+    const daemon = spawn(
+      'python3',
+      ['-m', 'codesys_anywhere_agent.daemon_runner', '--workspace', ws, '--poll-ms', '25'],
+      { cwd: agentDir, stdio: 'pipe' }
+    );
+    daemons.push(daemon);
+
+    const transport = new FileQueueTransport(ws, { pollIntervalMs: 25 });
+    const deadline = Date.now() + 6000;
+    while (!transport.isAgentOnline() && Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 35));
+    }
+    expect(transport.isAgentOnline()).toBe(true);
+
+    // 2. Test MCP Server protocol: initialize -> tools/list -> codesys_open_project -> codesys_create_object -> codesys_build -> codesys_save_project
+    const mcp = new CodesysMcpServer(ws);
+
+    const initRpc = await mcp.handleJsonRpcMessage({
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'initialize',
+      params: { protocolVersion: '2024-11-05' },
+    });
+    expect((initRpc?.result as { serverInfo: { name: string } }).serverInfo.name).toBe(
+      'codesys-anywhere'
+    );
+
+    const listRpc = await mcp.handleJsonRpcMessage({
+      jsonrpc: '2.0',
+      id: 2,
+      method: 'tools/list',
+    });
+    const tools = (listRpc?.result as { tools: Array<{ name: string }> }).tools;
+    expect(tools.map((t) => t.name)).toContain('codesys_open_project');
+    expect(tools.map((t) => t.name)).toContain('codesys_build');
+
+    // Open project directly via MCP tool!
+    const openRpc = await mcp.handleJsonRpcMessage({
+      jsonrpc: '2.0',
+      id: 3,
+      method: 'tools/call',
+      params: {
+        name: 'codesys_open_project',
+        arguments: { projectPath: 'project/AutonomousVCU.project' },
+      },
+    });
+    const openPayload = JSON.parse(
+      (openRpc?.result as { content: Array<{ text: string }> }).content[0].text
+    );
+    expect(openPayload.openResult.projectOpen).toBe(true);
+    expect(openPayload.openResult.objectCount).toBe(1);
+
+    // Create a new FUNCTION with an intentional compiler error via MCP tool!
+    const createRpc = await mcp.handleJsonRpcMessage({
+      jsonrpc: '2.0',
+      id: 4,
+      method: 'tools/call',
+      params: {
+        name: 'codesys_create_object',
+        arguments: {
+          name: 'FC_ComputeTorque',
+          kind: 'FUNCTION',
+          returnType: 'REAL',
+          containerPath: 'Application',
+          declaration: 'FUNCTION FC_ComputeTorque : REAL\nVAR_INPUT\n    Gain : REAL;\nEND_VAR',
+          implementation: 'FC_ComputeTorque := Gain * 2.0;\n@ERROR_C0046(TypoVar);',
+        },
+      },
+    });
+    const createPayload = JSON.parse(
+      (createRpc?.result as { content: Array<{ text: string }> }).content[0].text
+    );
+    expect(createPayload.relPath).toBe('Application/FC_ComputeTorque.st');
+
+    // Run real build via MCP tool -> AI agent receives exact .st file & line error!
+    const build1Rpc = await mcp.handleJsonRpcMessage({
+      jsonrpc: '2.0',
+      id: 5,
+      method: 'tools/call',
+      params: {
+        name: 'codesys_build',
+        arguments: {},
+      },
+    });
+    const build1 = JSON.parse(
+      (build1Rpc?.result as { content: Array<{ text: string }> }).content[0].text
+    );
+    expect(build1.errors).toBe(1);
+    expect(build1.diagnostics[0].code).toBe('C0046');
+    expect(build1.diagnostics[0].relPath).toBe('src/Application/FC_ComputeTorque.st');
+
+    // AI Agent edits the .st file to fix the error, then runs CLI `sync --build --save --json`!
+    const fcAbsPath = build1.diagnostics[0].absPath as string;
+    fs.writeFileSync(
+      fcAbsPath,
+      fs.readFileSync(fcAbsPath, 'utf8').replace('@ERROR_C0046(TypoVar);', ''),
+      'utf8'
+    );
+
+    const syncLogs: string[] = [];
+    const syncExit = await runCli(
+      ['sync', '--workspace', ws, '--build', '--save', '--json'],
+      {
+        stdout: (s) => syncLogs.push(s),
+        stderr: (s) => syncLogs.push(s),
+      }
+    );
+    expect(syncExit).toBe(0);
+    const syncOut = JSON.parse(syncLogs.join('\n'));
+    expect(syncOut.ok).toBe(true);
+    expect(syncOut.data.status).toBe('synced');
+    expect(syncOut.data.buildResult.errors).toBe(0);
+  });
+});

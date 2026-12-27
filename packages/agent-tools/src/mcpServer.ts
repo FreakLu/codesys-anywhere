@@ -1,0 +1,463 @@
+import { Readable, Writable } from 'node:stream';
+import { StObjectKind } from '@codesys-anywhere/core';
+import { CodesysAgentToolService } from './toolService';
+
+interface JsonRpcRequest {
+  jsonrpc: '2.0';
+  id?: string | number | null;
+  method: string;
+  params?: Record<string, unknown>;
+}
+
+interface JsonRpcResponse {
+  jsonrpc: '2.0';
+  id: string | number | null;
+  result?: unknown;
+  error?: {
+    code: number;
+    message: string;
+  };
+}
+
+export const MCP_TOOL_DEFINITIONS = [
+  {
+    name: 'codesys_status',
+    description:
+      'Get live CODESYS daemon heartbeat, currently open .project/.library, sync baseline SHA, conflict count, queued offline edits, and compiler status.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        workspace: {
+          type: 'string',
+          description: 'Optional workspace root path (defaults to current working directory).',
+        },
+      },
+    },
+  },
+  {
+    name: 'codesys_init_workspace',
+    description:
+      'Initialize a CODESYS Anywhere workspace (.codesys-anywhere/config.json) and deploy the Windows CODESYS Python daemon & launcher scripts.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        workspace: { type: 'string' },
+        sourceDir: { type: 'string', description: 'Directory for projected .st files (default "src").' },
+        projectFile: { type: 'string', description: 'Relative path to .project or .library.' },
+        macWorkspacePath: { type: 'string', description: 'Host workspace path on macOS/Linux.' },
+        windowsWorkspacePath: { type: 'string', description: 'Mapped Windows drive path, e.g. Z:\\projects\\MyPLC.' },
+      },
+    },
+  },
+  {
+    name: 'codesys_open_project',
+    description:
+      'Directly instruct the running CODESYS daemon to open or switch to a .project or .library file (projects.open), export all ST POUs/DUTs/GVLs/Actions, and initialize the Git 3-way baseline.',
+    inputSchema: {
+      type: 'object',
+      required: ['projectPath'],
+      properties: {
+        workspace: { type: 'string' },
+        projectPath: {
+          type: 'string',
+          description: 'Relative or host/Windows path to the target .project or .library file.',
+        },
+        saveCurrentIfDirty: {
+          type: 'boolean',
+          description: 'Automatically backup and save any currently open dirty project before switching (default true).',
+        },
+      },
+    },
+  },
+  {
+    name: 'codesys_list_objects',
+    description:
+      'List all tracked IEC 61131-3 ST objects (PROGRAM, FUNCTION_BLOCK, FUNCTION, DUT, GVL, ACTION) with their GUIDs and relative .st file paths.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        workspace: { type: 'string' },
+        kind: {
+          type: 'string',
+          enum: ['PROGRAM', 'FUNCTION_BLOCK', 'FUNCTION', 'DUT', 'GVL', 'ACTION', 'METHOD', 'PROPERTY'],
+        },
+        query: { type: 'string', description: 'Optional case-insensitive substring filter.' },
+      },
+    },
+  },
+  {
+    name: 'codesys_read_object',
+    description:
+      'Read an ST object by relative path, POU name, or GUID, returning its declaration, implementation, and line offsets.',
+    inputSchema: {
+      type: 'object',
+      required: ['target'],
+      properties: {
+        workspace: { type: 'string' },
+        target: { type: 'string', description: 'Relative .st path, object name (e.g. PRG_Main), or GUID.' },
+      },
+    },
+  },
+  {
+    name: 'codesys_sync',
+    description:
+      'Run 3-way synchronization between workspace .st files, Git baseline (refs/codesys-anywhere/base), and live CODESYS IDE memory. Auto-merges non-overlapping edits and verifies read-back.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        workspace: { type: 'string' },
+        saveProject: {
+          type: 'boolean',
+          description: 'Save the CODESYS .project/.library binary on disk after syncing.',
+        },
+        buildAfterSync: {
+          type: 'boolean',
+          description: 'Trigger real CODESYS build / library pool check immediately after syncing.',
+        },
+      },
+    },
+  },
+  {
+    name: 'codesys_create_object',
+    description:
+      'Create a new IEC 61131-3 ST object (PROGRAM, FUNCTION_BLOCK, FUNCTION, DUT, GVL, ACTION) on disk and register it in CODESYS with a real GUID.',
+    inputSchema: {
+      type: 'object',
+      required: ['name', 'kind'],
+      properties: {
+        workspace: { type: 'string' },
+        name: { type: 'string', description: 'Object identifier, e.g. FB_WheelController or ACT_Step.' },
+        kind: {
+          type: 'string',
+          enum: ['PROGRAM', 'FUNCTION_BLOCK', 'FUNCTION', 'DUT', 'GVL', 'ACTION'],
+        },
+        containerPath: {
+          type: 'string',
+          description: 'Container folder under sourceDir, e.g. "Application" or "Application/Control".',
+        },
+        parentName: {
+          type: 'string',
+          description: 'Required when kind is ACTION: name of the owning PROGRAM or FUNCTION_BLOCK.',
+        },
+        returnType: {
+          type: 'string',
+          description: 'Return type when kind is FUNCTION, e.g. REAL, BOOL, DINT.',
+        },
+        declaration: { type: 'string', description: 'Optional initial ST declaration section.' },
+        implementation: { type: 'string', description: 'Optional initial ST implementation body.' },
+      },
+    },
+  },
+  {
+    name: 'codesys_delete_object',
+    description: 'Delete an ST object from both disk and CODESYS by relative .st path or GUID.',
+    inputSchema: {
+      type: 'object',
+      required: ['target'],
+      properties: {
+        workspace: { type: 'string' },
+        target: { type: 'string' },
+      },
+    },
+  },
+  {
+    name: 'codesys_build',
+    description:
+      'Trigger real CODESYS compilation (active_application.rebuild() for .project, check_all_pool_objects() for .library) and return structured diagnostics mapped to exact .st file paths and 1-based line numbers.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        workspace: { type: 'string' },
+      },
+    },
+  },
+  {
+    name: 'codesys_resolve_conflict',
+    description: 'Resolve a 3-way sync conflict for an ST object.',
+    inputSchema: {
+      type: 'object',
+      required: ['target', 'strategy'],
+      properties: {
+        workspace: { type: 'string' },
+        target: { type: 'string', description: 'Conflicted .st relative path or GUID.' },
+        strategy: {
+          type: 'string',
+          enum: ['accept-local', 'accept-remote', 'merged-text'],
+        },
+        mergedText: { type: 'string', description: 'Required when strategy is merged-text.' },
+      },
+    },
+  },
+  {
+    name: 'codesys_save_project',
+    description: 'Create a rolling backup and save the open CODESYS .project or .library to disk.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        workspace: { type: 'string' },
+      },
+    },
+  },
+];
+
+export class CodesysMcpServer {
+  private readonly service: CodesysAgentToolService;
+  private framingMode: 'newline' | 'content-length' = 'newline';
+
+  constructor(defaultWorkspaceRoot = process.cwd()) {
+    this.service = new CodesysAgentToolService(defaultWorkspaceRoot);
+  }
+
+  public async handleJsonRpcMessage(msg: JsonRpcRequest): Promise<JsonRpcResponse | null> {
+    if (msg.id === undefined) {
+      // JSON-RPC notification (e.g. notifications/initialized)
+      return null;
+    }
+
+    try {
+      if (msg.method === 'initialize') {
+        const clientVersion =
+          typeof msg.params?.protocolVersion === 'string'
+            ? msg.params.protocolVersion
+            : '2024-11-05';
+        return {
+          jsonrpc: '2.0',
+          id: msg.id,
+          result: {
+            protocolVersion: clientVersion,
+            capabilities: {
+              tools: {},
+            },
+            serverInfo: {
+              name: 'codesys-anywhere',
+              version: '0.1.0',
+            },
+          },
+        };
+      }
+
+      if (msg.method === 'ping') {
+        return {
+          jsonrpc: '2.0',
+          id: msg.id,
+          result: {},
+        };
+      }
+
+      if (msg.method === 'tools/list') {
+        return {
+          jsonrpc: '2.0',
+          id: msg.id,
+          result: {
+            tools: MCP_TOOL_DEFINITIONS,
+          },
+        };
+      }
+
+      if (msg.method === 'tools/call') {
+        const toolName = String(msg.params?.name || '');
+        const rawArgs = (msg.params?.arguments ?? {}) as Record<string, unknown>;
+        try {
+          const toolResult = await this.invokeTool(toolName, rawArgs);
+          return {
+            jsonrpc: '2.0',
+            id: msg.id,
+            result: {
+              content: [
+                {
+                  type: 'text',
+                  text: JSON.stringify(toolResult, null, 2),
+                },
+              ],
+              isError: false,
+            },
+          };
+        } catch (toolErr) {
+          const errMsg = toolErr instanceof Error ? toolErr.message : String(toolErr);
+          return {
+            jsonrpc: '2.0',
+            id: msg.id,
+            result: {
+              content: [
+                {
+                  type: 'text',
+                  text: JSON.stringify({ error: errMsg }, null, 2),
+                },
+              ],
+              isError: true,
+            },
+          };
+        }
+      }
+
+      return {
+        jsonrpc: '2.0',
+        id: msg.id,
+        error: {
+          code: -32601,
+          message: `Method not found: ${msg.method}`,
+        },
+      };
+    } catch (err) {
+      return {
+        jsonrpc: '2.0',
+        id: msg.id,
+        error: {
+          code: -32603,
+          message: err instanceof Error ? err.message : String(err),
+        },
+      };
+    }
+  }
+
+  private async invokeTool(name: string, args: Record<string, unknown>): Promise<unknown> {
+    const ws = typeof args.workspace === 'string' ? args.workspace : undefined;
+    switch (name) {
+      case 'codesys_status':
+        return this.service.getStatus({ workspace: ws });
+      case 'codesys_init_workspace':
+        return this.service.initWorkspace({
+          workspace: ws,
+          sourceDir: typeof args.sourceDir === 'string' ? args.sourceDir : undefined,
+          projectFile: typeof args.projectFile === 'string' ? args.projectFile : undefined,
+          macWorkspacePath:
+            typeof args.macWorkspacePath === 'string' ? args.macWorkspacePath : undefined,
+          windowsWorkspacePath:
+            typeof args.windowsWorkspacePath === 'string'
+              ? args.windowsWorkspacePath
+              : undefined,
+        });
+      case 'codesys_open_project':
+        return this.service.openProject({
+          workspace: ws,
+          projectPath: String(args.projectPath || ''),
+          saveCurrentIfDirty:
+            typeof args.saveCurrentIfDirty === 'boolean'
+              ? args.saveCurrentIfDirty
+              : true,
+        });
+      case 'codesys_list_objects':
+        return this.service.listObjects({
+          workspace: ws,
+          kind: typeof args.kind === 'string' ? (args.kind as StObjectKind) : undefined,
+          query: typeof args.query === 'string' ? args.query : undefined,
+        });
+      case 'codesys_read_object':
+        return this.service.readObject({
+          workspace: ws,
+          target: String(args.target || ''),
+        });
+      case 'codesys_sync':
+        return this.service.sync({
+          workspace: ws,
+          saveProject: typeof args.saveProject === 'boolean' ? args.saveProject : undefined,
+          buildAfterSync:
+            typeof args.buildAfterSync === 'boolean' ? args.buildAfterSync : undefined,
+        });
+      case 'codesys_create_object':
+        return this.service.createObject({
+          workspace: ws,
+          name: String(args.name || ''),
+          kind: String(args.kind || 'PROGRAM') as StObjectKind,
+          containerPath:
+            typeof args.containerPath === 'string' ? args.containerPath : undefined,
+          parentName: typeof args.parentName === 'string' ? args.parentName : undefined,
+          returnType: typeof args.returnType === 'string' ? args.returnType : undefined,
+          declaration: typeof args.declaration === 'string' ? args.declaration : undefined,
+          implementation:
+            typeof args.implementation === 'string' ? args.implementation : undefined,
+        });
+      case 'codesys_delete_object':
+        return this.service.deleteObject({
+          workspace: ws,
+          target: String(args.target || ''),
+        });
+      case 'codesys_build':
+        return this.service.build({ workspace: ws });
+      case 'codesys_resolve_conflict':
+        return this.service.resolveConflict({
+          workspace: ws,
+          target: String(args.target || ''),
+          strategy: String(args.strategy) as
+            | 'accept-local'
+            | 'accept-remote'
+            | 'merged-text',
+          mergedText: typeof args.mergedText === 'string' ? args.mergedText : undefined,
+        });
+      case 'codesys_save_project':
+        return this.service.saveProject({ workspace: ws });
+      default:
+        throw new Error(`Unknown MCP tool "${name}"`);
+    }
+  }
+
+  public attachStreams(input: Readable = process.stdin, output: Writable = process.stdout): void {
+    let buffer = Buffer.alloc(0);
+
+    const sendResponse = (res: JsonRpcResponse): void => {
+      const json = JSON.stringify(res);
+      if (this.framingMode === 'content-length') {
+        const byteLen = Buffer.byteLength(json, 'utf8');
+        output.write(`Content-Length: ${byteLen}\r\n\r\n${json}`);
+      } else {
+        output.write(`${json}\n`);
+      }
+    };
+
+    const processAvailable = async (): Promise<void> => {
+      while (buffer.length > 0) {
+        const preview = buffer.subarray(0, Math.min(buffer.length, 64)).toString('utf8');
+        if (/^Content-Length:/i.test(preview)) {
+          this.framingMode = 'content-length';
+          const headerEnd = buffer.indexOf('\r\n\r\n');
+          if (headerEnd === -1) {
+            return;
+          }
+          const headerText = buffer.subarray(0, headerEnd).toString('utf8');
+          const match = headerText.match(/Content-Length:\s*(\d+)/i);
+          if (!match) {
+            buffer = buffer.subarray(headerEnd + 4);
+            continue;
+          }
+          const bodyLen = Number(match[1]);
+          const frameEnd = headerEnd + 4 + bodyLen;
+          if (buffer.length < frameEnd) {
+            return;
+          }
+          const bodyStr = buffer.subarray(headerEnd + 4, frameEnd).toString('utf8');
+          buffer = buffer.subarray(frameEnd);
+          const parsed = JSON.parse(bodyStr) as JsonRpcRequest;
+          const reply = await this.handleJsonRpcMessage(parsed);
+          if (reply) {
+            sendResponse(reply);
+          }
+        } else {
+          const nlIdx = buffer.indexOf('\n');
+          if (nlIdx === -1) {
+            return;
+          }
+          const lineStr = buffer.subarray(0, nlIdx).toString('utf8').trim();
+          buffer = buffer.subarray(nlIdx + 1);
+          if (!lineStr) {
+            continue;
+          }
+          this.framingMode = 'newline';
+          const parsed = JSON.parse(lineStr) as JsonRpcRequest;
+          const reply = await this.handleJsonRpcMessage(parsed);
+          if (reply) {
+            sendResponse(reply);
+          }
+        }
+      }
+    };
+
+    let queue = Promise.resolve();
+    input.on('data', (chunk: Buffer | string) => {
+      const buf = typeof chunk === 'string' ? Buffer.from(chunk, 'utf8') : chunk;
+      buffer = Buffer.concat([buffer, buf]);
+      queue = queue.then(() => processAvailable()).catch((err) => {
+        process.stderr.write(`[codesys-anywhere mcp] Stream parse error: ${String(err)}\n`);
+      });
+    });
+  }
+}

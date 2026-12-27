@@ -1,0 +1,67 @@
+---
+name: codesys-anywhere
+description: Autonomous CODESYS V3.5 (.project and .library) engineering workflow via CODESYS Anywhere MCP tools or structured JSON CLI — open/switch projects, inspect/create/edit IEC 61131-3 ST POUs/DUTs/GVLs/Actions, run 3-way Git-backed sync, execute real CODESYS compilation, and fix mapped .st line diagnostics.
+---
+
+# CODESYS Anywhere — AI Agent Engineering Skill
+
+Use this skill whenever working on a CODESYS V3.5 controller `.project` or `.library` workspace configured with **CODESYS Anywhere** (`.codesys-anywhere/config.json`).
+
+## 1. Capabilities & Safety Firewall
+
+`CODESYS Anywhere` connects macOS/Linux/Windows workspaces to a background daemon running inside Windows CODESYS V3.5 (SP15–SP22+):
+- **Direct Project Opening (`codesys_open_project` / `open`)**: Even when CODESYS starts with an empty window (`start_codesys_daemon.bat`), you can directly open or switch between `.project` and `.library` files without asking the user to click CODESYS menus.
+- **Git-Isolated Three-Way Sync (`codesys_sync` / `sync`)**: Tracks common baseline state in `refs/codesys-anywhere/base` (never touching `HEAD` or `.git/index`), auto-merges non-overlapping edits, and verifies every IDE mutation via read-back.
+- **Real CODESYS Compiler Loop (`codesys_build` / `build`)**: Executes `active_application.rebuild()` on `.project` or `project.check_all_pool_objects()` on `.library`, mapping compiler errors and warnings back to exact `.st` file paths and 1-based line numbers.
+- **Hard Physical-Safety Firewall**: Offline engineering ONLY. `login`, `download`, `start_plc`, `stop_plc`, `online_change`, and `write_variable` are physically excluded from the daemon. If an engineer logs into a live PLC, mutating requests return `queued_plc_online` and queue safely on disk.
+
+---
+
+## 2. Standard Closed-Loop Workflow
+
+### Prefer MCP Tools (if `codesys-anywhere` MCP server is connected)
+1. **Preflight Status**: Call `codesys_status` to check `agentOnline`, `activeProjectPath`, `plcOnline`, and `conflictCount`.
+2. **Open or Switch Target Project (if needed)**: Call `codesys_open_project({ projectPath: "project/Controller.project" })`. This opens the project in CODESYS, exports all `.st` files into `sourceDir` (default `src/`), and initializes `refs/codesys-anywhere/base`.
+3. **Author or Create ST Objects**:
+   - Edit existing `.st` files directly in `src/` (preserving `// --- implementation ---` between declaration and implementation).
+   - To add a new `PROGRAM`, `FUNCTION_BLOCK`, `FUNCTION`, `DUT`, `GVL`, or `ACTION`, call `codesys_create_object` (pass `returnType` for `FUNCTION`, and `parentName` for `ACTION`).
+4. **Sync & Compile**:
+   - Call `codesys_sync({ buildAfterSync: true })` (or `codesys_sync` followed by `codesys_build`).
+   - Inspect `diagnostics`: each entry provides `relPath`, `absPath`, 1-based `line`, `code`, and `message`.
+   - Fix all compiler errors and re-run until `errors === 0`.
+5. **Persist Binary**: Once `errors === 0`, call `codesys_save_project` to create a rolling backup and save the `.project` / `.library` binary.
+
+### Fallback Structured JSON CLI (when running via terminal)
+```bash
+# Check daemon heartbeat & sync status
+npx codesys-anywhere status --json
+
+# Open or switch active .project / .library in Windows CODESYS
+npx codesys-anywhere open project/MyController.project --json
+
+# Create a new FUNCTION_BLOCK or ACTION
+npx codesys-anywhere create --name FB_AxisCtrl --kind FUNCTION_BLOCK --container Application --json
+npx codesys-anywhere create --name ACT_Update --kind ACTION --parent FB_AxisCtrl --container Application --json
+
+# 3-way sync + trigger real CODESYS compiler + output mapped .st line diagnostics
+npx codesys-anywhere sync --build --json
+
+# Save .project / .library after 0-error build
+npx codesys-anywhere save --json
+```
+
+---
+
+## 3. MCP Configuration Snippet
+
+Add to your agent's MCP configuration (`mcp_config.json` / `.cursor/mcp.json`):
+```json
+{
+  "mcpServers": {
+    "codesys-anywhere": {
+      "command": "node",
+      "args": ["/path/to/codesys-anywhere.cjs", "mcp"]
+    }
+  }
+}
+```

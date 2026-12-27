@@ -322,7 +322,7 @@ class CodesysAnywhereAgent(object):
     def build_status_payload(self):
         project = self._primary_project()
         now_ts = time.time()
-        iso_now = datetime.datetime.utcfromtimestamp(now_ts).strftime("%Y-%m-%dT%H:%M:%SZ")
+        iso_now = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now_ts))
         codesys_ver = str(getattr(self.system, "version", None) or getattr(self.system, "executable_filename", None) or "CODESYS V3.5")
         return {
             "pid": os.getpid(),

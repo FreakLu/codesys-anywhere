@@ -1,0 +1,235 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import {
+  StObjectKind,
+  ThreeWaySyncEngine,
+  WorkspaceConfig,
+  deployCodesysAgentToWorkspace,
+  normalizeGuid,
+  parseStProjection,
+} from '@codesys-anywhere/core';
+
+export class CodesysAgentToolService {
+  constructor(private readonly defaultWorkspaceRoot = process.cwd()) {}
+
+  private resolveWorkspace(workspace?: string): string {
+    return path.resolve(workspace || this.defaultWorkspaceRoot);
+  }
+
+  private getEngine(workspace?: string): ThreeWaySyncEngine {
+    return new ThreeWaySyncEngine(this.resolveWorkspace(workspace));
+  }
+
+  public async initWorkspace(args: {
+    workspace?: string;
+    sourceDir?: string;
+    projectFile?: string;
+    macWorkspacePath?: string;
+    windowsWorkspacePath?: string;
+    autoSyncOnSave?: boolean;
+    autoSaveProject?: boolean;
+    autoBuildOnSync?: boolean;
+  }) {
+    const ws = this.resolveWorkspace(args.workspace);
+    const engine = new ThreeWaySyncEngine(ws);
+    const patch: Partial<WorkspaceConfig> = {};
+    if (args.sourceDir !== undefined) patch.sourceDir = args.sourceDir;
+    if (args.projectFile !== undefined) patch.projectFile = args.projectFile;
+    if (args.macWorkspacePath !== undefined) patch.macWorkspacePath = args.macWorkspacePath;
+    if (args.windowsWorkspacePath !== undefined) patch.windowsWorkspacePath = args.windowsWorkspacePath;
+    if (args.autoSyncOnSave !== undefined) patch.autoSyncOnSave = args.autoSyncOnSave;
+    if (args.autoSaveProject !== undefined) patch.autoSaveProject = args.autoSaveProject;
+    if (args.autoBuildOnSync !== undefined) patch.autoBuildOnSync = args.autoBuildOnSync;
+
+    const config = engine.updateConfig(patch);
+    engine.gitStore.ensureGitRepo();
+    const deployed = deployCodesysAgentToWorkspace(ws);
+
+    return {
+      workspaceRoot: ws,
+      config,
+      agentDeployment: deployed,
+    };
+  }
+
+  public async getStatus(args?: { workspace?: string }) {
+    const ws = this.resolveWorkspace(args?.workspace);
+    const engine = new ThreeWaySyncEngine(ws);
+    const config = engine.getConfig();
+    const state = engine.getState();
+    const heartbeat = engine.transport.getHeartbeat();
+    const objectMap = engine.getObjectMap();
+
+    return {
+      workspaceRoot: ws,
+      agentOnline: heartbeat !== null,
+      heartbeat,
+      syncState: state.syncState,
+      projectSaveState: state.projectSaveState,
+      buildState: state.buildState,
+      activeProjectPath: heartbeat?.openProjectPath || state.activeProjectPath || config.projectFile,
+      baseCommitSha: engine.gitStore.getBaselineCommitSha() || state.baseCommitSha,
+      trackedObjectCount: Object.keys(objectMap.objectsByGuid).length,
+      queuedRelPaths: state.queuedRelPaths,
+      conflictCount: Object.keys(state.conflicts).length,
+      conflicts: Object.values(state.conflicts).map((c) => ({
+        guid: c.guid,
+        relPath: c.relPath,
+        name: c.name,
+        reason: c.reason,
+      })),
+      buildErrors: state.buildErrors,
+      buildWarnings: state.buildWarnings,
+      safetyFirewall: 'offline_only_no_plc_execution',
+      config,
+    };
+  }
+
+  public async openProject(args: {
+    workspace?: string;
+    projectPath: string;
+    saveCurrentIfDirty?: boolean;
+    forceCloseDirty?: boolean;
+  }) {
+    const engine = this.getEngine(args.workspace);
+    return engine.openAndInitializeProject(args.projectPath, {
+      saveCurrentIfDirty: args.saveCurrentIfDirty,
+      forceCloseDirty: args.forceCloseDirty,
+    });
+  }
+
+  public async listObjects(args?: {
+    workspace?: string;
+    kind?: StObjectKind;
+    query?: string;
+  }) {
+    const engine = this.getEngine(args?.workspace);
+    const map = engine.getObjectMap();
+    const q = (args?.query || '').trim().toLowerCase();
+
+    const objects = Object.values(map.objectsByGuid)
+      .filter((entry) => {
+        if (args?.kind && entry.kind !== args.kind) {
+          return false;
+        }
+        if (q) {
+          const hay = `${entry.name} ${entry.relPath} ${entry.kind} ${entry.parentName || ''}`.toLowerCase();
+          return hay.includes(q);
+        }
+        return true;
+      })
+      .sort((a, b) => a.relPath.localeCompare(b.relPath));
+
+    return {
+      projectFile: map.projectFile,
+      total: objects.length,
+      objects,
+    };
+  }
+
+  public async readObject(args: {
+    workspace?: string;
+    target: string;
+  }) {
+    const engine = this.getEngine(args.workspace);
+    const config = engine.getConfig();
+    const map = engine.getObjectMap();
+    const targetNorm = args.target.trim();
+    const targetLower = targetNorm.toLowerCase();
+
+    const entry =
+      map.objectsByGuid[normalizeGuid(targetNorm)] ||
+      Object.values(map.objectsByGuid).find(
+        (e) =>
+          e.relPath.toLowerCase() === targetLower ||
+          e.name.toLowerCase() === targetLower ||
+          (e.parentName && `${e.parentName}.${e.name}`.toLowerCase() === targetLower)
+      );
+
+    const relPath = entry ? entry.relPath : targetNorm.replace(/^src\//, '');
+    const absPath = path.join(engine.getSourceRoot(config), relPath);
+    if (!fs.existsSync(absPath)) {
+      throw new Error(`ST object file not found for target "${args.target}" (checked ${absPath})`);
+    }
+
+    const content = fs.readFileSync(absPath, 'utf8');
+    const parsed = parseStProjection(
+      content,
+      entry
+        ? {
+            kind: entry.kind,
+            name: entry.name,
+            hasDeclaration: entry.hasDeclaration,
+            hasImplementation: entry.hasImplementation,
+          }
+        : undefined
+    );
+
+    return {
+      entry,
+      relPath,
+      absPath,
+      content,
+      parsed,
+    };
+  }
+
+  public async sync(args?: {
+    workspace?: string;
+    saveProject?: boolean;
+    buildAfterSync?: boolean;
+  }) {
+    const engine = this.getEngine(args?.workspace);
+    return engine.sync({
+      saveProject: args?.saveProject,
+      buildAfterSync: args?.buildAfterSync,
+    });
+  }
+
+  public async createObject(args: {
+    workspace?: string;
+    name: string;
+    kind: StObjectKind;
+    containerPath?: string;
+    parentName?: string;
+    returnType?: string;
+    declaration?: string;
+    implementation?: string;
+    syncImmediately?: boolean;
+  }) {
+    const engine = this.getEngine(args.workspace);
+    return engine.createStObject(args);
+  }
+
+  public async deleteObject(args: {
+    workspace?: string;
+    target: string;
+    syncImmediately?: boolean;
+  }) {
+    const engine = this.getEngine(args.workspace);
+    return engine.deleteStObject(args.target, args.syncImmediately ?? true);
+  }
+
+  public async build(args?: { workspace?: string }) {
+    const engine = this.getEngine(args?.workspace);
+    return engine.build();
+  }
+
+  public async resolveConflict(args: {
+    workspace?: string;
+    target: string;
+    strategy: 'accept-local' | 'accept-remote' | 'merged-text';
+    mergedText?: string;
+  }) {
+    const engine = this.getEngine(args.workspace);
+    return engine.resolveConflict(args.target, args.strategy, args.mergedText);
+  }
+
+  public async saveProject(args?: {
+    workspace?: string;
+    createBackup?: boolean;
+  }) {
+    const engine = this.getEngine(args?.workspace);
+    return engine.saveProject(args?.createBackup ?? true);
+  }
+}
