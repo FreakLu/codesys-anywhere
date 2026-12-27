@@ -5,6 +5,10 @@
   "version": "0.1.0",
   "publisher": "freaklu",
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/FreakLu/codesys-anywhere.git"
+  },
   "icon": "resources/icons/extension-icon.png",
   "engines": {
     "vscode": "^1.90.0"
@@ -21,14 +25,201 @@
     "structured-text",
     "st",
     "mcp",
-    "automation"
+    "ai-agent"
   ],
-  "extensionDependencies": [],
   "activationEvents": [
     "workspaceContains:.codesys-anywhere/config.json",
-    "onLanguage:st"
+    "onLanguage:st",
+    "onView:codesysAnywhere.telemetryView",
+    "onView:codesysAnywhere.objectsView"
   ],
   "main": "./dist/extension.js",
+  "contributes": {
+    "languages": [
+      {
+        "id": "st",
+        "aliases": [
+          "Structured Text (IEC 61131-3)",
+          "ST"
+        ],
+        "extensions": [
+          ".st",
+          ".iecst"
+        ],
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "codesys-anywhere",
+          "title": "CODESYS Anywhere",
+          "icon": "resources/icons/activity-bar.svg"
+        }
+      ]
+    },
+    "views": {
+      "codesys-anywhere": [
+        {
+          "type": "webview",
+          "id": "codesysAnywhere.telemetryView",
+          "name": "Telemetry & Control"
+        },
+        {
+          "id": "codesysAnywhere.objectsView",
+          "name": "Object Topology"
+        }
+      ]
+    },
+    "commands": [
+      {
+        "command": "codesysAnywhere.initWorkspace",
+        "title": "Initialize Workspace & Deploy Agent",
+        "category": "CODESYS Anywhere",
+        "icon": "$(terminal)"
+      },
+      {
+        "command": "codesysAnywhere.openProject",
+        "title": "Open / Switch CODESYS Project",
+        "category": "CODESYS Anywhere",
+        "icon": "$(folder-opened)"
+      },
+      {
+        "command": "codesysAnywhere.syncNow",
+        "title": "Sync Now (3-Way)",
+        "category": "CODESYS Anywhere",
+        "icon": "$(sync)"
+      },
+      {
+        "command": "codesysAnywhere.build",
+        "title": "Build / Check Project",
+        "category": "CODESYS Anywhere",
+        "icon": "$(play)"
+      },
+      {
+        "command": "codesysAnywhere.saveProject",
+        "title": "Save CODESYS Project",
+        "category": "CODESYS Anywhere",
+        "icon": "$(save)"
+      },
+      {
+        "command": "codesysAnywhere.createObject",
+        "title": "New ST Object...",
+        "category": "CODESYS Anywhere",
+        "icon": "$(add)"
+      },
+      {
+        "command": "codesysAnywhere.deleteObject",
+        "title": "Delete ST Object",
+        "category": "CODESYS Anywhere",
+        "icon": "$(trash)"
+      },
+      {
+        "command": "codesysAnywhere.openConflictDiff",
+        "title": "Open Conflict Diff",
+        "category": "CODESYS Anywhere",
+        "icon": "$(diff)"
+      },
+      {
+        "command": "codesysAnywhere.acceptLocal",
+        "title": "Resolve Conflict: Accept Local (VS Code)",
+        "category": "CODESYS Anywhere"
+      },
+      {
+        "command": "codesysAnywhere.acceptRemote",
+        "title": "Resolve Conflict: Accept Remote (CODESYS IDE)",
+        "category": "CODESYS Anywhere"
+      },
+      {
+        "command": "codesysAnywhere.copyMcpConfig",
+        "title": "Copy AI Agent MCP Configuration",
+        "category": "CODESYS Anywhere",
+        "icon": "$(sparkle)"
+      },
+      {
+        "command": "codesysAnywhere.showOutput",
+        "title": "Show Telemetry Output Log",
+        "category": "CODESYS Anywhere",
+        "icon": "$(output)"
+      }
+    ],
+    "menus": {
+      "view/title": [
+        {
+          "command": "codesysAnywhere.createObject",
+          "when": "view == codesysAnywhere.objectsView",
+          "group": "navigation@1"
+        },
+        {
+          "command": "codesysAnywhere.syncNow",
+          "when": "view == codesysAnywhere.objectsView",
+          "group": "navigation@2"
+        },
+        {
+          "command": "codesysAnywhere.build",
+          "when": "view == codesysAnywhere.objectsView",
+          "group": "navigation@3"
+        }
+      ],
+      "view/item/context": [
+        {
+          "command": "codesysAnywhere.openConflictDiff",
+          "when": "view == codesysAnywhere.objectsView && viewItem == stObjectConflict",
+          "group": "inline@1"
+        },
+        {
+          "command": "codesysAnywhere.acceptLocal",
+          "when": "view == codesysAnywhere.objectsView && viewItem == stObjectConflict",
+          "group": "1_conflict@1"
+        },
+        {
+          "command": "codesysAnywhere.acceptRemote",
+          "when": "view == codesysAnywhere.objectsView && viewItem == stObjectConflict",
+          "group": "1_conflict@2"
+        },
+        {
+          "command": "codesysAnywhere.deleteObject",
+          "when": "view == codesysAnywhere.objectsView && (viewItem == stObject || viewItem == stObjectConflict)",
+          "group": "9_manage@1"
+        }
+      ]
+    },
+    "configuration": {
+      "title": "CODESYS Anywhere",
+      "properties": {
+        "codesysAnywhere.autoSyncOnSave": {
+          "type": "boolean",
+          "default": true,
+          "description": "Automatically run 3-way sync into CODESYS when saving .st files."
+        },
+        "codesysAnywhere.debounceMs": {
+          "type": "number",
+          "default": 300,
+          "description": "Debounce window in milliseconds for coalescing rapid .st file saves."
+        },
+        "codesysAnywhere.autoSaveProject": {
+          "type": "boolean",
+          "default": false,
+          "description": "Automatically save the .project/.library binary on disk after each sync."
+        },
+        "codesysAnywhere.autoBuildOnSync": {
+          "type": "boolean",
+          "default": false,
+          "description": "Automatically trigger CODESYS compiler check after each sync."
+        },
+        "codesysAnywhere.macWorkspacePath": {
+          "type": "string",
+          "default": "",
+          "description": "Host workspace root path (e.g. /Users/you/projects/MyPLC)."
+        },
+        "codesysAnywhere.windowsWorkspacePath": {
+          "type": "string",
+          "default": "",
+          "description": "Mapped Windows workspace root path inside VM/host (e.g. Z:\\projects\\MyPLC)."
+        }
+      }
+    }
+  },
   "scripts": {
     "build": "node esbuild.mjs",
     "package:vsix": "node esbuild.mjs && npx vsce package --no-dependencies --allow-missing-repository -o ../../codesys-anywhere-0.1.0.vsix"

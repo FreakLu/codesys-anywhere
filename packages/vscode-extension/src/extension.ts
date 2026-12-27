@@ -1,0 +1,729 @@
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import * as vscode from 'vscode';
+import {
+  AutoSyncScheduler,
+  CONFIG_REL_PATH,
+  MappedDiagnostic,
+  StObjectKind,
+  ThreeWaySyncEngine,
+  deployCodesysAgentToWorkspace,
+} from '@codesys-anywhere/core';
+import { formatStatusBarPills } from './ui/statusFormatter';
+import { ObjectTreeNode, buildObjectTreeNodes } from './ui/objectTreeModel';
+import { renderTelemetryHtml } from './ui/telemetryRenderer';
+
+const REMOTE_CONFLICT_SCHEME = 'codesys-anywhere-remote';
+
+class RemoteConflictContentProvider implements vscode.TextDocumentContentProvider {
+  private readonly emitter = new vscode.EventEmitter<vscode.Uri>();
+  public readonly onDidChange = this.emitter.event;
+
+  constructor(private readonly getEngine: () => ThreeWaySyncEngine | null) {}
+
+  public refresh(uri: vscode.Uri): void {
+    this.emitter.fire(uri);
+  }
+
+  public provideTextDocumentContent(uri: vscode.Uri): string {
+    const engine = this.getEngine();
+    if (!engine) {
+      return '// Workspace not initialized';
+    }
+    const relPath = decodeURIComponent(uri.path.replace(/^\/+/, ''));
+    const conflict = engine.getState().conflicts[relPath];
+    if (!conflict) {
+      return `// No active conflict for ${relPath}`;
+    }
+    return conflict.remoteContent || '// [Deleted in CODESYS IDE]';
+  }
+}
+
+class ObjectsTreeDataProvider implements vscode.TreeDataProvider<ObjectTreeNode> {
+  private readonly emitter = new vscode.EventEmitter<ObjectTreeNode | undefined | void>();
+  public readonly onDidChangeTreeData = this.emitter.event;
+
+  constructor(
+    private readonly extensionUri: vscode.Uri,
+    private readonly getEngine: () => ThreeWaySyncEngine | null
+  ) {}
+
+  public refresh(): void {
+    this.emitter.fire();
+  }
+
+  public getTreeItem(element: ObjectTreeNode): vscode.TreeItem {
+    const collapsibleState =
+      element.children.length > 0
+        ? element.nodeType === 'folder'
+          ? vscode.TreeItemCollapsibleState.Expanded
+          : vscode.TreeItemCollapsibleState.Collapsed
+        : vscode.TreeItemCollapsibleState.None;
+
+    const item = new vscode.TreeItem(element.label, collapsibleState);
+    item.id = element.id;
+    item.description = element.description;
+    item.tooltip = element.tooltip;
+    item.contextValue = element.contextValue;
+    item.iconPath = {
+      light: vscode.Uri.joinPath(
+        this.extensionUri,
+        'resources',
+        'icons',
+        'light',
+        `${element.iconKey}.svg`
+      ),
+      dark: vscode.Uri.joinPath(
+        this.extensionUri,
+        'resources',
+        'icons',
+        'dark',
+        `${element.iconKey}.svg`
+      ),
+    };
+
+    const engine = this.getEngine();
+    if (element.nodeType === 'object' && element.relPath && engine) {
+      const absFile = path.join(engine.getSourceRoot(), element.relPath);
+      item.command = {
+        command: 'vscode.open',
+        title: 'Open ST Source',
+        arguments: [vscode.Uri.file(absFile)],
+      };
+    }
+
+    return item;
+  }
+
+  public getChildren(element?: ObjectTreeNode): ObjectTreeNode[] {
+    if (element) {
+      return element.children;
+    }
+    const engine = this.getEngine();
+    if (!engine) {
+      return [];
+    }
+    return buildObjectTreeNodes(engine.getObjectMap(), engine.getState());
+  }
+}
+
+class TelemetryWebviewProvider implements vscode.WebviewViewProvider {
+  private view?: vscode.WebviewView;
+
+  constructor(
+    private readonly getWorkspaceRoot: () => string | null,
+    private readonly getEngine: () => ThreeWaySyncEngine | null
+  ) {}
+
+  public resolveWebviewView(webviewView: vscode.WebviewView): void {
+    this.view = webviewView;
+    webviewView.webview.options = {
+      enableScripts: true,
+    };
+    webviewView.webview.onDidReceiveMessage((msg: { command?: string; arg?: string }) => {
+      if (!msg?.command) {
+        return;
+      }
+      const cmdId = `codesysAnywhere.${msg.command}`;
+      void vscode.commands.executeCommand(cmdId, msg.arg);
+    });
+    this.refresh();
+  }
+
+  public refresh(): void {
+    if (!this.view) {
+      return;
+    }
+    const ws = this.getWorkspaceRoot();
+    const engine = this.getEngine();
+    if (!ws || !engine) {
+      return;
+    }
+    const isConfigured = fs.existsSync(path.join(ws, CONFIG_REL_PATH));
+    const nonce = crypto.randomBytes(16).toString('hex');
+    const objectCount = Object.keys(engine.getObjectMap().objectsByGuid || {}).length;
+
+    this.view.webview.html = renderTelemetryHtml({
+      nonce,
+      isConfigured,
+      config: engine.getConfig(),
+      state: engine.getState(),
+      heartbeat: engine.transport.getHeartbeat(),
+      objectCount,
+    });
+  }
+}
+
+export function activate(context: vscode.ExtensionContext): void {
+  const output = vscode.window.createOutputChannel('CODESYS Anywhere');
+  const diagnostics = vscode.languages.createDiagnosticCollection('codesys-anywhere');
+
+  const syncStatusBar = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 100);
+  syncStatusBar.command = 'codesysAnywhere.syncNow';
+  const buildStatusBar = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 99);
+  buildStatusBar.command = 'codesysAnywhere.build';
+
+  context.subscriptions.push(output, diagnostics, syncStatusBar, buildStatusBar);
+
+  const getWorkspaceRoot = (): string | null => {
+    const folders = vscode.workspace.workspaceFolders;
+    return folders && folders.length > 0 ? folders[0].uri.fsPath : null;
+  };
+
+  let engine: ThreeWaySyncEngine | null = null;
+  let scheduler: AutoSyncScheduler | null = null;
+
+  const isWorkspaceConfigured = (): boolean => {
+    const ws = getWorkspaceRoot();
+    return Boolean(ws && fs.existsSync(path.join(ws, CONFIG_REL_PATH)));
+  };
+
+  const getDirtyBufferRelPaths = (): Set<string> => {
+    const result = new Set<string>();
+    if (!engine) {
+      return result;
+    }
+    const srcRoot = path.resolve(engine.getSourceRoot());
+    for (const doc of vscode.workspace.textDocuments) {
+      if (!doc.isDirty || doc.uri.scheme !== 'file') {
+        continue;
+      }
+      const absDoc = path.resolve(doc.uri.fsPath);
+      if (absDoc.startsWith(`${srcRoot}${path.sep}`)) {
+        result.add(path.relative(srcRoot, absDoc).replace(/\\/g, '/'));
+      }
+    }
+    return result;
+  };
+
+  const applyDiagnosticsToEditor = (items: MappedDiagnostic[]): void => {
+    diagnostics.clear();
+    const byUri = new Map<string, { uri: vscode.Uri; list: vscode.Diagnostic[] }>();
+
+    for (const item of items) {
+      if (!item.absPath) {
+        continue;
+      }
+      const uri = vscode.Uri.file(item.absPath);
+      const key = uri.toString();
+      if (!byUri.has(key)) {
+        byUri.set(key, { uri, list: [] });
+      }
+      const zeroLine = Math.max(0, item.line - 1);
+      const zeroCol = Math.max(0, item.column - 1);
+      const range = new vscode.Range(zeroLine, zeroCol, zeroLine, 200);
+      const severity =
+        item.severity === 'error'
+          ? vscode.DiagnosticSeverity.Error
+          : item.severity === 'warning'
+            ? vscode.DiagnosticSeverity.Warning
+            : vscode.DiagnosticSeverity.Information;
+
+      const vsDiag = new vscode.Diagnostic(range, item.message, severity);
+      vsDiag.source = 'CODESYS';
+      if (item.code) {
+        vsDiag.code = item.code;
+      }
+      byUri.get(key)!.list.push(vsDiag);
+    }
+
+    for (const { uri, list } of byUri.values()) {
+      diagnostics.set(uri, list);
+    }
+  };
+
+  const treeProvider = new ObjectsTreeDataProvider(context.extensionUri, () => engine);
+  const telemetryProvider = new TelemetryWebviewProvider(getWorkspaceRoot, () => engine);
+  const conflictProvider = new RemoteConflictContentProvider(() => engine);
+
+  context.subscriptions.push(
+    vscode.window.registerTreeDataProvider('codesysAnywhere.objectsView', treeProvider),
+    vscode.window.registerWebviewViewProvider('codesysAnywhere.telemetryView', telemetryProvider),
+    vscode.workspace.registerTextDocumentContentProvider(REMOTE_CONFLICT_SCHEME, conflictProvider)
+  );
+
+  const refreshAllUi = (): void => {
+    const ws = getWorkspaceRoot();
+    if (!ws || !engine) {
+      syncStatusBar.hide();
+      buildStatusBar.hide();
+      return;
+    }
+
+    const configured = isWorkspaceConfigured();
+    const state = engine.getState();
+    const hb = engine.transport.getHeartbeat();
+    const pills = formatStatusBarPills(configured, state, hb);
+
+    syncStatusBar.text = pills.syncText;
+    syncStatusBar.tooltip = pills.syncTooltip;
+    syncStatusBar.command = configured ? 'codesysAnywhere.syncNow' : 'codesysAnywhere.initWorkspace';
+    syncStatusBar.backgroundColor =
+      pills.syncSeverity === 'error'
+        ? new vscode.ThemeColor('statusBarItem.errorBackground')
+        : pills.syncSeverity === 'warning'
+          ? new vscode.ThemeColor('statusBarItem.warningBackground')
+          : undefined;
+    syncStatusBar.show();
+
+    buildStatusBar.text = pills.buildText;
+    buildStatusBar.tooltip = pills.buildTooltip;
+    buildStatusBar.backgroundColor =
+      pills.buildSeverity === 'error'
+        ? new vscode.ThemeColor('statusBarItem.errorBackground')
+        : undefined;
+    if (configured) {
+      buildStatusBar.show();
+    } else {
+      buildStatusBar.hide();
+    }
+
+    applyDiagnosticsToEditor(state.diagnostics || []);
+    treeProvider.refresh();
+    telemetryProvider.refresh();
+  };
+
+  const syncSettingsFromVsCodeConfig = (): void => {
+    if (!engine || !isWorkspaceConfigured()) {
+      return;
+    }
+    const vsCfg = vscode.workspace.getConfiguration('codesysAnywhere');
+    engine.updateConfig({
+      autoSyncOnSave: vsCfg.get<boolean>('autoSyncOnSave', true),
+      debounceMs: vsCfg.get<number>('debounceMs', 300),
+      autoSaveProject: vsCfg.get<boolean>('autoSaveProject', false),
+      autoBuildOnSync: vsCfg.get<boolean>('autoBuildOnSync', false),
+      ...(vsCfg.get<string>('macWorkspacePath')
+        ? { macWorkspacePath: vsCfg.get<string>('macWorkspacePath')! }
+        : {}),
+      ...(vsCfg.get<string>('windowsWorkspacePath')
+        ? { windowsWorkspacePath: vsCfg.get<string>('windowsWorkspacePath')! }
+        : {}),
+    });
+  };
+
+  const attachWorkspaceEngine = (): void => {
+    if (scheduler) {
+      scheduler.dispose();
+      scheduler = null;
+    }
+    const ws = getWorkspaceRoot();
+    if (!ws) {
+      engine = null;
+      return;
+    }
+    engine = new ThreeWaySyncEngine(ws);
+    engine.onStateChanged(() => refreshAllUi());
+    scheduler = new AutoSyncScheduler(engine, {
+      getDirtyBufferRelPaths,
+      onSyncCompleted: (summary) => {
+        output.appendLine(
+          `[SYNC] status=${summary.status} ↑${summary.pushed.length} ↓${summary.pulled.length} ⇄${summary.merged.length} conflicts=${summary.conflicts.length}`
+        );
+        refreshAllUi();
+      },
+      onSyncError: (err) => {
+        output.appendLine(`[SYNC ERROR] ${err.message}`);
+        refreshAllUi();
+      },
+    });
+    scheduler.startReconnectMonitor();
+    refreshAllUi();
+  };
+
+  attachWorkspaceEngine();
+
+  // Periodic lightweight UI heartbeat refresh
+  const uiPollTimer = setInterval(() => {
+    if (engine && isWorkspaceConfigured()) {
+      refreshAllUi();
+    }
+  }, 4000);
+  context.subscriptions.push({ dispose: () => clearInterval(uiPollTimer) });
+
+  // Hook save & file watcher events
+  const handlePossibleStChange = (uri: vscode.Uri): void => {
+    if (!engine || !scheduler || !isWorkspaceConfigured() || uri.scheme !== 'file') {
+      return;
+    }
+    if (!uri.fsPath.toLowerCase().endsWith('.st')) {
+      return;
+    }
+    const srcRoot = path.resolve(engine.getSourceRoot());
+    const absFile = path.resolve(uri.fsPath);
+    if (!absFile.startsWith(`${srcRoot}${path.sep}`)) {
+      return;
+    }
+    const relPath = path.relative(srcRoot, absFile).replace(/\\/g, '/');
+    scheduler.notifyFileSavedOrChanged(relPath);
+  };
+
+  const stWatcher = vscode.workspace.createFileSystemWatcher('**/*.st');
+  context.subscriptions.push(
+    stWatcher,
+    vscode.workspace.onDidSaveTextDocument((doc) => handlePossibleStChange(doc.uri)),
+    stWatcher.onDidCreate((uri) => handlePossibleStChange(uri)),
+    stWatcher.onDidDelete((uri) => handlePossibleStChange(uri)),
+    vscode.workspace.onDidChangeConfiguration((ev) => {
+      if (ev.affectsConfiguration('codesysAnywhere')) {
+        syncSettingsFromVsCodeConfig();
+        refreshAllUi();
+      }
+    }),
+    vscode.workspace.onDidChangeWorkspaceFolders(() => attachWorkspaceEngine())
+  );
+
+  const resolveConflictTargetArg = async (arg?: string | ObjectTreeNode): Promise<string | undefined> => {
+    if (typeof arg === 'string' && arg) {
+      return arg;
+    }
+    if (arg && typeof arg === 'object' && arg.relPath) {
+      return arg.relPath;
+    }
+    if (!engine) {
+      return undefined;
+    }
+    const conflicts = Object.values(engine.getState().conflicts || {});
+    if (conflicts.length === 0) {
+      void vscode.window.showInformationMessage('No active CODESYS sync conflicts.');
+      return undefined;
+    }
+    if (conflicts.length === 1) {
+      return conflicts[0].relPath;
+    }
+    const picked = await vscode.window.showQuickPick(
+      conflicts.map((c) => ({ label: c.name, description: c.relPath, relPath: c.relPath })),
+      { placeHolder: 'Select conflicted ST object' }
+    );
+    return picked?.relPath;
+  };
+
+  // Register Commands
+  context.subscriptions.push(
+    vscode.commands.registerCommand('codesysAnywhere.initWorkspace', async () => {
+      const ws = getWorkspaceRoot();
+      if (!ws || !engine) {
+        void vscode.window.showErrorMessage('Open a workspace folder first.');
+        return;
+      }
+
+      const defaultWinPath = ws.startsWith('/Users/')
+        ? `Z:\\${ws.split('/').slice(3).join('\\')}`
+        : ws;
+
+      const winPath = await vscode.window.showInputBox({
+        title: 'CODESYS Anywhere — Windows Mapped Workspace Path',
+        prompt: 'Path to this workspace inside your Windows VM / CODESYS host',
+        value: engine.getConfig().windowsWorkspacePath !== ws ? engine.getConfig().windowsWorkspacePath : defaultWinPath,
+      });
+      if (winPath === undefined) {
+        return;
+      }
+
+      const sourceDir = await vscode.window.showInputBox({
+        title: 'CODESYS Anywhere — Structured Text Source Directory',
+        prompt: 'Relative folder where projected .st files live',
+        value: engine.getConfig().sourceDir || 'src',
+      });
+      if (!sourceDir) {
+        return;
+      }
+
+      const bundledAgentDir = path.join(context.extensionPath, 'dist', 'agent-bundle');
+      const deployed = deployCodesysAgentToWorkspace(
+        ws,
+        fs.existsSync(bundledAgentDir) ? bundledAgentDir : undefined
+      );
+
+      engine.updateConfig({
+        sourceDir,
+        macWorkspacePath: ws,
+        windowsWorkspacePath: winPath,
+      });
+      engine.gitStore.ensureGitRepo();
+
+      // Recommend Serhioromano.vscode-st cleanly in .vscode/extensions.json without clobbering existing settings
+      const vsDir = path.join(ws, '.vscode');
+      const extJsonPath = path.join(vsDir, 'extensions.json');
+      try {
+        fs.mkdirSync(vsDir, { recursive: true });
+        const current = fs.existsSync(extJsonPath)
+          ? (JSON.parse(fs.readFileSync(extJsonPath, 'utf8')) as { recommendations?: string[] })
+          : {};
+        const recs = new Set(current.recommendations || []);
+        recs.add('Serhioromano.vscode-st');
+        current.recommendations = Array.from(recs);
+        fs.writeFileSync(extJsonPath, `${JSON.stringify(current, null, 2)}\n`, 'utf8');
+      } catch {
+        // ignore optional recommendation write failure
+      }
+
+      output.appendLine(`[INIT] Deployed CODESYS agent bundle to ${deployed.targetAgentDir}`);
+      refreshAllUi();
+      void vscode.window.showInformationMessage(
+        `Initialized CODESYS Anywhere. Start "${path.basename(deployed.windowsLauncherPath)}" in Windows CODESYS.`
+      );
+    }),
+
+    vscode.commands.registerCommand('codesysAnywhere.openProject', async () => {
+      const ws = getWorkspaceRoot();
+      if (!ws || !engine) {
+        return;
+      }
+      const uris = await vscode.window.showOpenDialog({
+        defaultUri: vscode.Uri.file(ws),
+        canSelectMany: false,
+        openLabel: 'Open in CODESYS',
+        filters: {
+          'CODESYS Projects & Libraries': ['project', 'library'],
+        },
+      });
+      if (!uris || uris.length === 0) {
+        return;
+      }
+      try {
+        await vscode.window.withProgress(
+          {
+            location: vscode.ProgressLocation.Notification,
+            title: 'Opening target in CODESYS & exporting ST baseline...',
+          },
+          async () => {
+            const res = await engine!.openAndInitializeProject(uris[0].fsPath);
+            output.appendLine(
+              `[OPEN] Opened ${res.openResult.openProjectPath} (${res.openResult.objectCount} ST objects)`
+            );
+          }
+        );
+        refreshAllUi();
+      } catch (err) {
+        void vscode.window.showErrorMessage(`Open Project failed: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    }),
+
+    vscode.commands.registerCommand('codesysAnywhere.syncNow', async () => {
+      if (!scheduler || !engine) {
+        return;
+      }
+      try {
+        const summary = await scheduler.triggerNow();
+        refreshAllUi();
+        if (summary.status === 'conflict') {
+          void vscode.window.showWarningMessage(
+            `Sync completed with ${summary.conflicts.length} conflict(s). Review in Telemetry panel.`
+          );
+        }
+      } catch (err) {
+        void vscode.window.showErrorMessage(`Sync failed: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    }),
+
+    vscode.commands.registerCommand('codesysAnywhere.build', async () => {
+      if (!engine) {
+        return;
+      }
+      try {
+        const res = await vscode.window.withProgress(
+          {
+            location: vscode.ProgressLocation.Notification,
+            title: 'Running CODESYS compiler check...',
+          },
+          () => engine!.build()
+        );
+        output.appendLine(`[BUILD] mode=${res.mode} errors=${res.errors} warnings=${res.warnings}`);
+        refreshAllUi();
+        if (res.errors > 0) {
+          void vscode.commands.executeCommand('workbench.actions.view.problems');
+        }
+      } catch (err) {
+        void vscode.window.showErrorMessage(`Build failed: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    }),
+
+    vscode.commands.registerCommand('codesysAnywhere.saveProject', async () => {
+      if (!engine) {
+        return;
+      }
+      try {
+        await engine.saveProject(true);
+        output.appendLine('[SAVE] Saved CODESYS project with rolling backup.');
+        refreshAllUi();
+        void vscode.window.showInformationMessage('CODESYS project saved.');
+      } catch (err) {
+        void vscode.window.showErrorMessage(`Save failed: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    }),
+
+    vscode.commands.registerCommand('codesysAnywhere.createObject', async () => {
+      if (!engine) {
+        return;
+      }
+      const kindPick = await vscode.window.showQuickPick(
+        [
+          { label: 'PROGRAM', description: 'PRG — Top-level cyclic/freewheeling program' },
+          { label: 'FUNCTION_BLOCK', description: 'FB — Stateful function block' },
+          { label: 'FUNCTION', description: 'FC — Stateless function with return type' },
+          { label: 'DUT', description: 'DUT — Struct / Enum data unit type' },
+          { label: 'GVL', description: 'GVL — Global variable list' },
+          { label: 'ACTION', description: 'ACT — Child action attached to an existing POU' },
+        ],
+        { placeHolder: 'Select IEC 61131-3 ST Object Type' }
+      );
+      if (!kindPick) {
+        return;
+      }
+      const kind = kindPick.label as StObjectKind;
+
+      const name = await vscode.window.showInputBox({
+        prompt: `Enter ${kind} identifier`,
+        placeHolder: kind === 'ACTION' ? 'ACT_Step' : kind === 'FUNCTION_BLOCK' ? 'FB_Controller' : 'PRG_Task',
+      });
+      if (!name) {
+        return;
+      }
+
+      let parentName: string | undefined;
+      if (kind === 'ACTION') {
+        parentName = await vscode.window.showInputBox({
+          prompt: 'Enter owning PROGRAM or FUNCTION_BLOCK name',
+          placeHolder: 'PRG_Main',
+        });
+        if (!parentName) {
+          return;
+        }
+      }
+
+      let returnType: string | undefined;
+      if (kind === 'FUNCTION') {
+        returnType = await vscode.window.showInputBox({
+          prompt: 'Enter FUNCTION return type',
+          value: 'BOOL',
+        });
+        if (!returnType) {
+          return;
+        }
+      }
+
+      const containerPath = await vscode.window.showInputBox({
+        prompt: 'Container folder inside CODESYS project',
+        value: 'Application',
+      });
+      if (containerPath === undefined) {
+        return;
+      }
+
+      try {
+        const created = await engine.createStObject({
+          name,
+          kind,
+          containerPath,
+          parentName,
+          returnType,
+        });
+        refreshAllUi();
+        const doc = await vscode.workspace.openTextDocument(vscode.Uri.file(created.absPath));
+        await vscode.window.showTextDocument(doc);
+      } catch (err) {
+        void vscode.window.showErrorMessage(`Create Object failed: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    }),
+
+    vscode.commands.registerCommand('codesysAnywhere.deleteObject', async (node?: ObjectTreeNode) => {
+      if (!engine || !node?.relPath) {
+        return;
+      }
+      const confirm = await vscode.window.showWarningMessage(
+        `Delete "${node.label}" from disk and CODESYS?`,
+        { modal: true },
+        'Delete'
+      );
+      if (confirm !== 'Delete') {
+        return;
+      }
+      try {
+        await engine.deleteStObject(node.relPath);
+        refreshAllUi();
+      } catch (err) {
+        void vscode.window.showErrorMessage(`Delete failed: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    }),
+
+    vscode.commands.registerCommand('codesysAnywhere.openConflictDiff', async (arg?: string | ObjectTreeNode) => {
+      if (!engine) {
+        return;
+      }
+      const relPath = await resolveConflictTargetArg(arg);
+      if (!relPath) {
+        return;
+      }
+      const remoteUri = vscode.Uri.parse(`${REMOTE_CONFLICT_SCHEME}:/${encodeURIComponent(relPath)}`);
+      conflictProvider.refresh(remoteUri);
+      const localUri = vscode.Uri.file(path.join(engine.getSourceRoot(), relPath));
+      await vscode.commands.executeCommand(
+        'vscode.diff',
+        remoteUri,
+        localUri,
+        `CODESYS IDE ↔ Local VS Code (${relPath})`
+      );
+    }),
+
+    vscode.commands.registerCommand('codesysAnywhere.acceptLocal', async (arg?: string | ObjectTreeNode) => {
+      if (!engine) {
+        return;
+      }
+      const relPath = await resolveConflictTargetArg(arg);
+      if (!relPath) {
+        return;
+      }
+      try {
+        await engine.resolveConflict(relPath, 'accept-local');
+        refreshAllUi();
+      } catch (err) {
+        void vscode.window.showErrorMessage(`Conflict resolution failed: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    }),
+
+    vscode.commands.registerCommand('codesysAnywhere.acceptRemote', async (arg?: string | ObjectTreeNode) => {
+      if (!engine) {
+        return;
+      }
+      const relPath = await resolveConflictTargetArg(arg);
+      if (!relPath) {
+        return;
+      }
+      try {
+        await engine.resolveConflict(relPath, 'accept-remote');
+        refreshAllUi();
+      } catch (err) {
+        void vscode.window.showErrorMessage(`Conflict resolution failed: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    }),
+
+    vscode.commands.registerCommand('codesysAnywhere.copyMcpConfig', async () => {
+      const ws = getWorkspaceRoot() || '${workspaceFolder}';
+      const mcpBin = path.join(context.extensionPath, 'dist', 'codesys-anywhere.cjs');
+      const snippet = JSON.stringify(
+        {
+          mcpServers: {
+            'codesys-anywhere': {
+              command: 'node',
+              args: [mcpBin, 'mcp', '--workspace', ws],
+            },
+          },
+        },
+        null,
+        2
+      );
+      await vscode.env.clipboard.writeText(snippet);
+      void vscode.window.showInformationMessage('Copied AI Agent MCP Server JSON configuration to clipboard.');
+    }),
+
+    vscode.commands.registerCommand('codesysAnywhere.showOutput', () => {
+      output.show();
+    })
+  );
+}
+
+export function deactivate(): void {
+  // Subscriptions clean up timers and watchers automatically
+}

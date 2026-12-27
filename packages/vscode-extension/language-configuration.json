@@ -1,0 +1,25 @@
+{
+  "comments": {
+    "lineComment": "//",
+    "blockComment": ["(*", "*)"]
+  },
+  "brackets": [
+    ["(", ")"],
+    ["[", "]"],
+    ["{", "}"]
+  ],
+  "autoClosingPairs": [
+    { "open": "(", "close": ")" },
+    { "open": "[", "close": "]" },
+    { "open": "{", "close": "}" },
+    { "open": "(*", "close": "*)" },
+    { "open": "'", "close": "'", "notIn": ["string", "comment"] },
+    { "open": "\"", "close": "\"", "notIn": ["string", "comment"] }
+  ],
+  "folding": {
+    "markers": {
+      "start": "^\\s*(VAR(?:_INPUT|_OUTPUT|_IN_OUT|_GLOBAL|_TEMP|_STAT)?|IF|CASE|FOR|WHILE|REPEAT|STRUCT|TYPE)\\b",
+      "end": "^\\s*(END_VAR|END_IF|END_CASE|END_FOR|END_WHILE|END_REPEAT|END_STRUCT|END_TYPE)\\b"
+    }
+  }
+}
