@@ -1,0 +1,1000 @@
+# -*- coding: utf-8 -*-
+"""
+agent_core.py - Core request processor for CODESYS Anywhere Agent.
+Compatible with both CODESYS IronPython 2.7 (SP15-SP22+) and CPython 3.x.
+
+Physical Safety Firewall:
+  - Strictly offline engineering operations ONLY (status, open_project, export_snapshot,
+    read_objects, apply_changes, build, save_project).
+  - PLC actuation commands (login, download, start, stop, reset, online_change, write_variable)
+    are physically absent and explicitly rejected if requested.
+  - Mutating project actions automatically abort with code='PLC_ONLINE' whenever an engineer
+    has logged CODESYS into a live PLC.
+"""
+from __future__ import print_function
+
+import datetime
+import hashlib
+import io
+import json
+import os
+import re
+import shutil
+import time
+import traceback
+
+from . import __version__
+from .xml_compat import (
+    ZERO_GUID,
+    canonical_section,
+    detect_xml_format_from_file,
+    normalize_guid,
+    normalize_newlines,
+)
+
+BUILD_CATEGORY_GUID = "97F48D64-A2A3-4856-B640-75C046E37EA9"
+TRANSPARENT_CONTAINERS = set(["plc logic", "plc 逻辑", "pous"])
+
+FORBIDDEN_PLC_ACTIONS = frozenset(
+    [
+        "login",
+        "logout",
+        "connect",
+        "disconnect",
+        "download",
+        "online_change",
+        "start_plc",
+        "stop_plc",
+        "reset_plc",
+        "write_variable",
+        "force_variable",
+        "create_boot_app",
+        "install_library",
+    ]
+)
+
+TYPE_GUID_TO_KIND = {
+    "2db5746d-d284-4425-9f7f-2663a34b0ebc": "DUT",
+    "ffbfa93a-b94d-45fc-a329-229860183b1d": "GVL",
+    "261bd6e6-249c-4232-bb6f-84c2fbeef430": "GVL",
+    "3183921b-cc91-4712-9781-c3b6555122b5": "GVL",
+    "8ac092e5-3128-4e26-9e7e-11016c6684f2": "ACTION",
+    "f8a58466-d7f6-439f-bbb8-d4600e41d099": "METHOD",
+    "5a3b8626-d3e9-4f37-98b5-66420063d91e": "PROPERTY",
+    "738bea1e-99bb-4f04-90bb-a7a567e74e3a": "FOLDER",
+}
+
+
+class AgentError(Exception):
+    def __init__(self, code, message):
+        super(AgentError, self).__init__(message)
+        self.code = code
+        self.message = message
+
+
+def atomic_write_json(target_path, payload):
+    folder = os.path.dirname(os.path.abspath(target_path))
+    if folder and not os.path.isdir(folder):
+        os.makedirs(folder)
+    tmp_path = "{0}.{1}.tmp".format(target_path, os.getpid())
+    serialized = json.dumps(payload, ensure_ascii=False, indent=2)
+    if not isinstance(serialized, type(u"")):
+        serialized = serialized.decode("utf-8")
+    with io.open(tmp_path, "w", encoding="utf-8") as handle:
+        handle.write(serialized + u"\n")
+
+    if hasattr(os, "replace"):
+        os.replace(tmp_path, target_path)
+    else:
+        if os.path.exists(target_path):
+            try:
+                os.remove(target_path)
+            except Exception:
+                pass
+        os.rename(tmp_path, target_path)
+
+
+def read_json_file(path):
+    with io.open(path, "r", encoding="utf-8-sig") as handle:
+        return json.load(handle)
+
+
+def sha256_file(path):
+    digest = hashlib.sha256()
+    with open(path, "rb") as handle:
+        while True:
+            chunk = handle.read(65536)
+            if not chunk:
+                break
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _to_guid_arg(guid_str):
+    try:
+        from System import Guid
+
+        return Guid(str(guid_str).strip("{}"))
+    except Exception:
+        return str(guid_str).strip("{}")
+
+
+def _obj_name(obj):
+    if obj is None:
+        return ""
+    getter = getattr(obj, "get_name", None)
+    if callable(getter):
+        try:
+            val = getter()
+            if val:
+                return str(val)
+        except Exception:
+            pass
+    val = getattr(obj, "name", None)
+    return str(val) if val is not None else ""
+
+
+def _obj_type_guid(obj):
+    try:
+        t = getattr(obj, "type", None)
+        if t is not None:
+            return normalize_guid(t)
+    except Exception:
+        pass
+    return ZERO_GUID
+
+
+def _strip_leading_comments_and_pragmas(text):
+    rem = normalize_newlines(text).lstrip()
+    changed = True
+    while changed and rem:
+        changed = False
+        if rem.startswith("//"):
+            nl = rem.find("\n")
+            rem = "" if nl == -1 else rem[nl + 1 :].lstrip()
+            changed = True
+        elif rem.startswith("(*"):
+            end = rem.find("*)")
+            rem = "" if end == -1 else rem[end + 2 :].lstrip()
+            changed = True
+        elif rem.startswith("{"):
+            end = rem.find("}")
+            rem = "" if end == -1 else rem[end + 1 :].lstrip()
+            changed = True
+    return rem
+
+
+def _infer_object_kind(obj, decl_text, has_decl, has_impl, type_guid):
+    explicit_kind = getattr(obj, "kind", None)
+    if explicit_kind in (
+        "PROGRAM",
+        "FUNCTION_BLOCK",
+        "FUNCTION",
+        "DUT",
+        "GVL",
+        "ACTION",
+        "METHOD",
+        "PROPERTY",
+    ):
+        return explicit_kind
+
+    stripped = _strip_leading_comments_and_pragmas(decl_text)
+    first_line = (stripped.split("\n")[0] if stripped else "").strip().upper()
+    if first_line.startswith("FUNCTION_BLOCK"):
+        return "FUNCTION_BLOCK"
+    if first_line.startswith("FUNCTION"):
+        return "FUNCTION"
+    if first_line.startswith("PROGRAM"):
+        return "PROGRAM"
+    if first_line.startswith("METHOD"):
+        return "METHOD"
+    if first_line.startswith("PROPERTY"):
+        return "PROPERTY"
+    if first_line.startswith("TYPE"):
+        return "DUT"
+    if first_line.startswith("VAR_GLOBAL") or first_line.startswith("VAR_CONFIG"):
+        return "GVL"
+
+    mapped = TYPE_GUID_TO_KIND.get(type_guid)
+    if mapped:
+        return mapped
+    if not has_decl and has_impl:
+        return "ACTION"
+    if has_decl and not has_impl:
+        return "GVL"
+    return "PROGRAM"
+
+
+def _extract_function_return_type(declaration):
+    stripped = _strip_leading_comments_and_pragmas(declaration)
+    first_line = (stripped.split("\n")[0] if stripped else "").strip()
+    match = re.match(r"^FUNCTION\s+[A-Za-z_][A-Za-z0-9_]*\s*:\s*(.+?)\s*$", first_line, re.IGNORECASE)
+    if not match:
+        return None
+    ret = match.group(1)
+    for marker in ("//", "(*"):
+        idx = ret.find(marker)
+        if idx != -1:
+            ret = ret[:idx]
+    return ret.strip() or None
+
+
+def _replace_doc_text(doc, new_text):
+    normalized = normalize_newlines(new_text)
+    if canonical_section(doc.text) == canonical_section(normalized):
+        return False
+    try:
+        doc.replace(new_text=normalized)
+    except TypeError:
+        try:
+            doc.replace(normalized)
+        except Exception:
+            doc.text = normalized
+    except Exception:
+        doc.text = normalized
+    return True
+
+
+class CodesysAnywhereAgent(object):
+    def __init__(self, workspace_root, projects_api, system_api, online_api=None, pou_type_enum=None):
+        self.workspace_root = os.path.abspath(workspace_root)
+        self.projects = projects_api
+        self.system = system_api
+        self.online = online_api
+        self.pou_type_enum = pou_type_enum
+
+        self.meta_dir = os.path.join(self.workspace_root, ".codesys-anywhere")
+        self.transport_dir = os.path.join(self.meta_dir, "transport")
+        self.requests_dir = os.path.join(self.transport_dir, "requests")
+        self.responses_dir = os.path.join(self.transport_dir, "responses")
+        self.heartbeat_path = os.path.join(self.transport_dir, "agent-heartbeat.json")
+        self.backups_root = os.path.join(self.meta_dir, "backups")
+        self._cached_xml_format = None
+
+        for folder in (self.requests_dir, self.responses_dir, self.backups_root):
+            if not os.path.isdir(folder):
+                os.makedirs(folder)
+
+    def _primary_project(self):
+        return getattr(self.projects, "primary", None)
+
+    def _project_kind(self, project):
+        if project is None:
+            return "none"
+        p = getattr(project, "path", "") or ""
+        ext = os.path.splitext(p)[1].lower()
+        if ext == ".library":
+            return "library"
+        return "project"
+
+    def _project_dirty(self, project):
+        if project is None:
+            return False
+        for attr in ("dirty", "is_dirty"):
+            val = getattr(project, attr, None)
+            if callable(val):
+                try:
+                    return bool(val())
+                except Exception:
+                    pass
+            elif val is not None:
+                return bool(val)
+        return False
+
+    def is_plc_online(self):
+        if self.online is None:
+            return False
+        project = self._primary_project()
+        if project is None:
+            return False
+        try:
+            app = getattr(project, "active_application", None)
+            online_app = self.online.create_online_application(app)
+            if online_app is not None and bool(getattr(online_app, "is_logged_in", False)):
+                return True
+        except Exception:
+            pass
+        return False
+
+    def _detect_xml_format(self, project):
+        if project is None:
+            return self._cached_xml_format or "sp15_lines"
+        explicit_fmt = getattr(project, "xml_format", None)
+        if explicit_fmt in ("sp15_lines", "sp16_blob"):
+            self._cached_xml_format = explicit_fmt
+            return explicit_fmt
+        if self._cached_xml_format:
+            return self._cached_xml_format
+        tmp_export = os.path.join(self.transport_dir, ".probe-format.export")
+        try:
+            project.export_native(project.get_children(False), tmp_export, recursive=True)
+            self._cached_xml_format = detect_xml_format_from_file(tmp_export)
+        except Exception:
+            self._cached_xml_format = "sp15_lines"
+        finally:
+            if os.path.exists(tmp_export):
+                try:
+                    os.remove(tmp_export)
+                except Exception:
+                    pass
+        return self._cached_xml_format
+
+    def build_status_payload(self):
+        project = self._primary_project()
+        now_ts = time.time()
+        iso_now = datetime.datetime.utcfromtimestamp(now_ts).strftime("%Y-%m-%dT%H:%M:%SZ")
+        codesys_ver = str(getattr(self.system, "version", None) or getattr(self.system, "executable_filename", None) or "CODESYS V3.5")
+        return {
+            "pid": os.getpid(),
+            "timestamp": now_ts,
+            "isoTime": iso_now,
+            "agentVersion": __version__,
+            "codesysVersion": codesys_ver,
+            "xmlFormat": self._detect_xml_format(project),
+            "projectOpen": project is not None,
+            "openProjectPath": getattr(project, "path", "") if project is not None else "",
+            "projectKind": self._project_kind(project),
+            "projectDirty": self._project_dirty(project),
+            "plcOnline": self.is_plc_online(),
+            "safetyFirewall": "offline_only_no_plc_execution",
+        }
+
+    def write_heartbeat(self):
+        payload = self.build_status_payload()
+        atomic_write_json(self.heartbeat_path, payload)
+        return payload
+
+    def process_pending_requests(self, max_requests=10):
+        self.write_heartbeat()
+        if not os.path.isdir(self.requests_dir):
+            return 0
+        files = sorted(
+            name
+            for name in os.listdir(self.requests_dir)
+            if name.startswith("req-") and name.endswith(".json")
+        )
+        processed = 0
+        for filename in files[:max_requests]:
+            req_path = os.path.join(self.requests_dir, filename)
+            if not os.path.isfile(req_path):
+                continue
+            try:
+                req = read_json_file(req_path)
+            except Exception:
+                continue
+            try:
+                os.remove(req_path)
+            except Exception:
+                pass
+
+            res = self.dispatch_request(req)
+            req_id = req.get("id", filename[4:-5])
+            res_path = os.path.join(self.responses_dir, "res-{0}.json".format(req_id))
+            atomic_write_json(res_path, res)
+            processed += 1
+
+        if processed > 0:
+            self.write_heartbeat()
+        return processed
+
+    def dispatch_request(self, req):
+        req_id = req.get("id", "unknown")
+        action = str(req.get("action", "")).strip()
+        params = req.get("params") or {}
+
+        if action.lower() in FORBIDDEN_PLC_ACTIONS:
+            return {
+                "id": req_id,
+                "ok": False,
+                "code": "FORBIDDEN_BY_SAFETY_FIREWALL",
+                "error": "Action '{0}' is physically blocked by the CODESYS Anywhere offline safety firewall.".format(action),
+                "timestamp": int(time.time() * 1000),
+            }
+
+        handlers = {
+            "ping": self._handle_ping,
+            "get_status": self._handle_get_status,
+            "open_project": self._handle_open_project,
+            "export_snapshot": self._handle_export_snapshot,
+            "read_objects": self._handle_read_objects,
+            "apply_changes": self._handle_apply_changes,
+            "build": self._handle_build,
+            "save_project": self._handle_save_project,
+        }
+
+        handler = handlers.get(action)
+        if handler is None:
+            return {
+                "id": req_id,
+                "ok": False,
+                "code": "UNKNOWN_ACTION",
+                "error": "Unknown agent action: {0}".format(action),
+                "timestamp": int(time.time() * 1000),
+            }
+
+        try:
+            data = handler(params)
+            return {
+                "id": req_id,
+                "ok": True,
+                "data": data,
+                "timestamp": int(time.time() * 1000),
+            }
+        except AgentError as err:
+            return {
+                "id": req_id,
+                "ok": False,
+                "code": err.code,
+                "error": err.message,
+                "timestamp": int(time.time() * 1000),
+            }
+        except Exception as err:
+            return {
+                "id": req_id,
+                "ok": False,
+                "code": "INTERNAL_ERROR",
+                "error": "{0}\n{1}".format(err, traceback.format_exc()),
+                "timestamp": int(time.time() * 1000),
+            }
+
+    def _require_offline(self):
+        if self.is_plc_online():
+            raise AgentError(
+                "PLC_ONLINE",
+                "CODESYS is currently logged into a live PLC. Offline mutations are locked out.",
+            )
+
+    def _require_open_project(self, expected_path=None):
+        project = self._primary_project()
+        if project is None:
+            raise AgentError("NO_PROJECT_OPEN", "No project or library is currently open in CODESYS.")
+        if expected_path:
+            actual_norm = os.path.normcase(os.path.abspath(project.path))
+            expect_norm = os.path.normcase(os.path.abspath(expected_path))
+            if actual_norm != expect_norm:
+                raise AgentError(
+                    "PROJECT_MISMATCH",
+                    "Open project '{0}' does not match expected '{1}'.".format(project.path, expected_path),
+                )
+        return project
+
+    def _handle_ping(self, _params):
+        return self.build_status_payload()
+
+    def _handle_get_status(self, _params):
+        return self.build_status_payload()
+
+    def _handle_open_project(self, params):
+        self._require_offline()
+        target_path = params.get("projectPath")
+        if not target_path:
+            raise AgentError("INVALID_PARAMS", "projectPath is required for open_project")
+        if not os.path.isfile(target_path):
+            raise AgentError("PROJECT_NOT_FOUND", "Project file does not exist: {0}".format(target_path))
+
+        ext = os.path.splitext(target_path)[1].lower()
+        if ext not in (".project", ".library"):
+            raise AgentError("UNSUPPORTED_PROJECT_TYPE", "Expected .project or .library, got: {0}".format(ext))
+
+        current = self._primary_project()
+        switched_from = None
+        if current is not None:
+            cur_norm = os.path.normcase(os.path.abspath(current.path))
+            tgt_norm = os.path.normcase(os.path.abspath(target_path))
+            if cur_norm == tgt_norm:
+                objs = self._collect_live_st_objects(current)
+                return {
+                    "projectOpen": True,
+                    "openProjectPath": current.path,
+                    "projectKind": self._project_kind(current),
+                    "objectCount": len(objs),
+                }
+
+            switched_from = current.path
+            if self._project_dirty(current):
+                if params.get("saveCurrentIfDirty", True):
+                    self._create_rolling_backup(current, "pre-switch")
+                    current.save()
+                elif not params.get("forceCloseDirty", False):
+                    raise AgentError(
+                        "CURRENT_PROJECT_DIRTY",
+                        "Current project '{0}' has unsaved changes in CODESYS.".format(current.path),
+                    )
+            current.close()
+
+        self._cached_xml_format = None
+        opened = self.projects.open(target_path)
+        objs = self._collect_live_st_objects(opened)
+        result = {
+            "projectOpen": True,
+            "openProjectPath": opened.path,
+            "projectKind": self._project_kind(opened),
+            "objectCount": len(objs),
+        }
+        if switched_from:
+            result["switchedFrom"] = switched_from
+        return result
+
+    def _collect_live_st_objects(self, project):
+        results = []
+
+        def walk_children(children, ancestors):
+            for obj in children:
+                name = _obj_name(obj)
+                decl_doc = getattr(obj, "textual_declaration", None)
+                impl_doc = getattr(obj, "textual_implementation", None)
+                has_decl = decl_doc is not None
+                has_impl = impl_doc is not None
+                is_st_obj = has_decl or has_impl
+
+                if is_st_obj:
+                    guid = normalize_guid(getattr(obj, "guid", None))
+                    parent_obj = ancestors[-1] if ancestors else None
+                    parent_guid = (
+                        normalize_guid(getattr(parent_obj, "guid", None))
+                        if parent_obj is not None
+                        else ZERO_GUID
+                    )
+                    type_guid = _obj_type_guid(obj)
+                    decl_text = canonical_section(decl_doc.text) if has_decl else ""
+                    impl_text = canonical_section(impl_doc.text) if has_impl else ""
+                    kind = _infer_object_kind(obj, decl_text, has_decl, has_impl, type_guid)
+
+                    parent_is_pou = False
+                    if parent_obj is not None:
+                        parent_is_pou = (
+                            getattr(parent_obj, "textual_declaration", None) is not None
+                            or getattr(parent_obj, "textual_implementation", None) is not None
+                        )
+
+                    container_nodes = ancestors[:-1] if parent_is_pou else ancestors
+                    container_parts = [
+                        _obj_name(a)
+                        for a in container_nodes
+                        if _obj_name(a).lower() not in TRANSPARENT_CONTAINERS
+                    ]
+
+                    dto = {
+                        "guid": guid,
+                        "parentGuid": parent_guid,
+                        "typeGuid": type_guid,
+                        "name": name,
+                        "kind": kind,
+                        "containerPath": "/".join([p for p in container_parts if p]),
+                        "hasDeclaration": has_decl,
+                        "hasImplementation": has_impl,
+                        "declaration": decl_text,
+                        "implementation": impl_text,
+                    }
+                    if parent_is_pou and parent_obj is not None:
+                        dto["parentName"] = _obj_name(parent_obj)
+                    results.append(dto)
+
+                try:
+                    sub_children = obj.get_children(False)
+                except TypeError:
+                    sub_children = obj.get_children()
+                except Exception:
+                    sub_children = []
+                if sub_children:
+                    walk_children(sub_children, ancestors + [obj])
+
+        try:
+            top_children = project.get_children(False)
+        except TypeError:
+            top_children = project.get_children()
+        walk_children(top_children, [])
+        return results
+
+    def _handle_read_objects(self, _params):
+        project = self._primary_project()
+        if project is None:
+            return {
+                "projectOpen": False,
+                "openProjectPath": "",
+                "projectKind": "none",
+                "projectDirty": False,
+                "plcOnline": False,
+                "xmlFormat": self._cached_xml_format or "sp15_lines",
+                "objects": [],
+            }
+        return {
+            "projectOpen": True,
+            "openProjectPath": project.path,
+            "projectKind": self._project_kind(project),
+            "projectDirty": self._project_dirty(project),
+            "plcOnline": self.is_plc_online(),
+            "xmlFormat": self._detect_xml_format(project),
+            "objects": self._collect_live_st_objects(project),
+        }
+
+    def _handle_export_snapshot(self, params):
+        project = self._require_open_project(params.get("expectedProjectPath"))
+        out_path = params.get("outputPath") or os.path.join(self.meta_dir, "snapshots", "latest.export")
+        out_dir = os.path.dirname(os.path.abspath(out_path))
+        if out_dir and not os.path.isdir(out_dir):
+            os.makedirs(out_dir)
+
+        tmp_path = out_path + ".writing"
+        project.export_native(project.get_children(False), tmp_path, recursive=True)
+        if hasattr(os, "replace"):
+            os.replace(tmp_path, out_path)
+        else:
+            if os.path.exists(out_path):
+                os.remove(out_path)
+            os.rename(tmp_path, out_path)
+
+        return {
+            "snapshotPath": out_path,
+            "sha256": sha256_file(out_path),
+            "xmlFormat": detect_xml_format_from_file(out_path),
+            "objectCount": len(self._collect_live_st_objects(project)),
+        }
+
+    def _create_rolling_backup(self, project, label="sync", max_keep=10):
+        stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S-%f")
+        folder = os.path.join(self.backups_root, "{0}-{1}".format(stamp, label))
+        os.makedirs(folder)
+
+        if os.path.isfile(project.path):
+            shutil.copy2(project.path, os.path.join(folder, os.path.basename(project.path)))
+
+        live_export = os.path.join(folder, "live-before.export")
+        try:
+            project.export_native(project.get_children(False), live_export, recursive=True)
+        except Exception:
+            pass
+
+        # Prune oldest backups beyond max_keep
+        try:
+            entries = sorted(
+                os.path.join(self.backups_root, d)
+                for d in os.listdir(self.backups_root)
+                if os.path.isdir(os.path.join(self.backups_root, d))
+            )
+            while len(entries) > max_keep:
+                oldest = entries.pop(0)
+                shutil.rmtree(oldest, ignore_errors=True)
+        except Exception:
+            pass
+        return folder
+
+    def _index_objects_by_guid(self, project):
+        by_guid = {}
+        for obj in project.get_children(True):
+            try:
+                g = normalize_guid(obj.guid)
+                if g and g != ZERO_GUID:
+                    by_guid[g] = obj
+            except Exception:
+                continue
+        return by_guid
+
+    def _find_child_case_insensitive(self, parent, target_name):
+        target_low = target_name.strip().lower()
+        try:
+            children = parent.get_children(False)
+        except TypeError:
+            children = parent.get_children()
+        except Exception:
+            children = []
+
+        for ch in children:
+            if _obj_name(ch).lower() == target_low:
+                return ch
+        for ch in children:
+            if _obj_name(ch).lower() in TRANSPARENT_CONTAINERS:
+                found = self._find_child_case_insensitive(ch, target_name)
+                if found is not None:
+                    return found
+        return None
+
+    def _resolve_or_create_container(self, project, container_path):
+        clean = str(container_path or "").replace("\\", "/").strip("/")
+        if not clean or clean == ".":
+            if getattr(project, "active_application", None) is not None:
+                return project.active_application
+            return project
+
+        cur = project
+        for part in [p for p in clean.split("/") if p]:
+            found = self._find_child_case_insensitive(cur, part)
+            if found is None:
+                creator = getattr(cur, "create_folder", None)
+                if callable(creator):
+                    found = creator(part)
+                else:
+                    raise AgentError("CONTAINER_ERROR", "Cannot create folder '{0}' under '{1}'".format(part, _obj_name(cur)))
+            cur = found
+        return cur
+
+    def _resolve_pou_type_enum(self):
+        if self.pou_type_enum is not None:
+            return self.pou_type_enum
+        try:
+            import __main__
+
+            if hasattr(__main__, "PouType"):
+                return __main__.PouType
+        except Exception:
+            pass
+        try:
+            from scriptengine import PouType
+
+            return PouType
+        except Exception:
+            pass
+        try:
+            from ScriptEngine import PouType as SEPouType
+
+            return SEPouType
+        except Exception:
+            pass
+        return None
+
+    def _create_single_st_object(self, project, spec, created_by_name):
+        container = self._resolve_or_create_container(project, spec.get("containerPath", ""))
+        parent_name = spec.get("parentName")
+        if parent_name:
+            parent_obj = created_by_name.get(parent_name.lower()) or self._find_child_case_insensitive(container, parent_name)
+            if parent_obj is None:
+                raise AgentError("PARENT_NOT_FOUND", "Parent POU '{0}' not found for '{1}'".format(parent_name, spec.get("name")))
+            container = parent_obj
+
+        name = spec["name"]
+        kind = str(spec.get("kind", "PROGRAM")).upper()
+        decl = spec.get("declaration", "")
+        impl = spec.get("implementation", "")
+
+        existing = self._find_child_case_insensitive(container, name)
+        if existing is not None:
+            obj = existing
+        elif kind in ("PROGRAM", "FUNCTION_BLOCK", "FUNCTION"):
+            pou_enum = self._resolve_pou_type_enum()
+            if kind == "FUNCTION_BLOCK":
+                pou_type = getattr(pou_enum, "FunctionBlock", None) or getattr(pou_enum, "Function_Block", "FUNCTION_BLOCK")
+            elif kind == "FUNCTION":
+                pou_type = getattr(pou_enum, "Function", "FUNCTION")
+            else:
+                pou_type = getattr(pou_enum, "Program", "PROGRAM")
+
+            target = container
+            while target is not None and not hasattr(target, "create_pou"):
+                target = getattr(target, "parent", None)
+            if target is None:
+                raise AgentError("CREATE_UNSUPPORTED", "Container does not support create_pou for '{0}'".format(name))
+
+            if kind == "FUNCTION":
+                ret_type = spec.get("returnType") or _extract_function_return_type(decl) or "BOOL"
+                try:
+                    obj = target.create_pou(name, pou_type, ret_type)
+                except TypeError:
+                    obj = target.create_pou(name, pou_type, return_type=ret_type)
+            else:
+                obj = target.create_pou(name, pou_type)
+        elif kind == "DUT":
+            target = container
+            while target is not None and not hasattr(target, "create_dut"):
+                target = getattr(target, "parent", None)
+            if target is None:
+                raise AgentError("CREATE_UNSUPPORTED", "Container does not support create_dut for '{0}'".format(name))
+            obj = target.create_dut(name)
+        elif kind == "GVL":
+            target = container
+            while target is not None and not hasattr(target, "create_gvl"):
+                target = getattr(target, "parent", None)
+            if target is None:
+                raise AgentError("CREATE_UNSUPPORTED", "Container does not support create_gvl for '{0}'".format(name))
+            obj = target.create_gvl(name)
+        elif kind == "ACTION":
+            if not hasattr(container, "create_action"):
+                raise AgentError("CREATE_UNSUPPORTED", "Parent '{0}' does not support create_action".format(_obj_name(container)))
+            obj = container.create_action(name)
+        elif kind == "METHOD":
+            if not hasattr(container, "create_method"):
+                raise AgentError("CREATE_UNSUPPORTED", "Parent '{0}' does not support create_method".format(_obj_name(container)))
+            obj = container.create_method(name)
+        else:
+            raise AgentError("UNSUPPORTED_KIND", "Unsupported ST object creation kind: {0}".format(kind))
+
+        if getattr(obj, "textual_declaration", None) is not None and kind != "ACTION":
+            _replace_doc_text(obj.textual_declaration, decl)
+            if canonical_section(obj.textual_declaration.text) != canonical_section(decl):
+                raise AgentError("READBACK_MISMATCH", "Declaration read-back mismatch after creating '{0}'".format(name))
+
+        if getattr(obj, "textual_implementation", None) is not None and kind not in ("DUT", "GVL"):
+            _replace_doc_text(obj.textual_implementation, impl)
+            if canonical_section(obj.textual_implementation.text) != canonical_section(impl):
+                raise AgentError("READBACK_MISMATCH", "Implementation read-back mismatch after creating '{0}'".format(name))
+
+        created_by_name[name.lower()] = obj
+        parent_obj = getattr(obj, "parent", None)
+        return {
+            "relPath": spec["relPath"],
+            "guid": normalize_guid(obj.guid),
+            "parentGuid": normalize_guid(parent_obj.guid) if parent_obj is not None else ZERO_GUID,
+            "typeGuid": _obj_type_guid(obj),
+            "name": _obj_name(obj),
+            "kind": kind,
+            "parentName": parent_name,
+            "containerPath": spec.get("containerPath", ""),
+            "hasDeclaration": getattr(obj, "textual_declaration", None) is not None,
+            "hasImplementation": getattr(obj, "textual_implementation", None) is not None,
+            "declaration": canonical_section(obj.textual_declaration.text) if getattr(obj, "textual_declaration", None) is not None else "",
+            "implementation": canonical_section(obj.textual_implementation.text) if getattr(obj, "textual_implementation", None) is not None else "",
+        }
+
+    def _handle_apply_changes(self, params):
+        self._require_offline()
+        project = self._require_open_project(params.get("expectedProjectPath"))
+
+        tx_id = params.get("txId", "tx")
+        updates = params.get("updates") or []
+        creates = params.get("creates") or []
+        deletes = params.get("deletes") or []
+
+        backup_dir = None
+        if params.get("createBackup", True) and (updates or creates or deletes):
+            backup_dir = self._create_rolling_backup(project, tx_id)
+
+        by_guid = self._index_objects_by_guid(project)
+        rollback_log = []
+        updated_guids = []
+        created_objects = []
+        deleted_guids = []
+
+        try:
+            # 1. Pre-check & apply textual updates on existing objects
+            for item in updates:
+                guid = normalize_guid(item["guid"])
+                obj = by_guid.get(guid)
+                if obj is None:
+                    raise AgentError("OBJECT_NOT_FOUND", "GUID '{0}' ({1}) not found in CODESYS".format(guid, item.get("name")))
+
+                expected_before = item.get("expectedBefore") or {}
+                if "declaration" in expected_before and expected_before["declaration"] is not None:
+                    doc = getattr(obj, "textual_declaration", None)
+                    if doc is None:
+                        raise AgentError("NO_DECLARATION", "Object '{0}' has no textual_declaration".format(item.get("name")))
+                    if canonical_section(doc.text) != canonical_section(expected_before["declaration"]):
+                        raise AgentError(
+                            "PREIMAGE_MISMATCH",
+                            "CODESYS declaration of '{0}' changed concurrently; refresh/merge required.".format(item.get("name")),
+                        )
+
+                if "implementation" in expected_before and expected_before["implementation"] is not None:
+                    doc = getattr(obj, "textual_implementation", None)
+                    if doc is None:
+                        raise AgentError("NO_IMPLEMENTATION", "Object '{0}' has no textual_implementation".format(item.get("name")))
+                    if canonical_section(doc.text) != canonical_section(expected_before["implementation"]):
+                        raise AgentError(
+                            "PREIMAGE_MISMATCH",
+                            "CODESYS implementation of '{0}' changed concurrently; refresh/merge required.".format(item.get("name")),
+                        )
+
+                after = item.get("after") or {}
+                if "declaration" in after and after["declaration"] is not None:
+                    doc = getattr(obj, "textual_declaration", None)
+                    if doc is not None:
+                        rollback_log.append((doc, doc.text))
+                        _replace_doc_text(doc, after["declaration"])
+                        if canonical_section(doc.text) != canonical_section(after["declaration"]):
+                            raise AgentError("READBACK_MISMATCH", "Read-back mismatch on declaration of '{0}'".format(item.get("name")))
+
+                if "implementation" in after and after["implementation"] is not None:
+                    doc = getattr(obj, "textual_implementation", None)
+                    if doc is not None:
+                        rollback_log.append((doc, doc.text))
+                        _replace_doc_text(doc, after["implementation"])
+                        if canonical_section(doc.text) != canonical_section(after["implementation"]):
+                            raise AgentError("READBACK_MISMATCH", "Read-back mismatch on implementation of '{0}'".format(item.get("name")))
+
+                updated_guids.append(guid)
+
+            # 2. Create new ST objects (create parent POUs before child Actions!)
+            ordered_creates = sorted(
+                creates,
+                key=lambda c: 1 if c.get("parentName") or str(c.get("kind", "")).upper() in ("ACTION", "METHOD", "PROPERTY") else 0,
+            )
+            created_by_name = {}
+            for spec in ordered_creates:
+                receipt = self._create_single_st_object(project, spec, created_by_name)
+                created_objects.append(receipt)
+
+            # 3. Delete removed ST objects
+            by_guid = self._index_objects_by_guid(project)
+            for del_item in deletes:
+                guid = normalize_guid(del_item["guid"])
+                obj = by_guid.get(guid)
+                if obj is not None and hasattr(obj, "remove"):
+                    obj.remove()
+                    deleted_guids.append(guid)
+
+            saved = False
+            if params.get("saveProject", False):
+                project.save()
+                saved = True
+
+            res = {
+                "txId": tx_id,
+                "updatedGuids": updated_guids,
+                "createdObjects": created_objects,
+                "deletedGuids": deleted_guids,
+                "readBackVerified": True,
+                "saved": saved,
+                "projectDirty": self._project_dirty(project),
+            }
+            if backup_dir:
+                res["backupDir"] = backup_dir
+            return res
+
+        except Exception:
+            for doc, old_text in reversed(rollback_log):
+                try:
+                    _replace_doc_text(doc, old_text)
+                except Exception:
+                    pass
+            raise
+
+    def _handle_build(self, params):
+        project = self._require_open_project(params.get("expectedProjectPath"))
+        category = _to_guid_arg(BUILD_CATEGORY_GUID)
+        self.system.clear_messages(category)
+
+        kind = self._project_kind(project)
+        if kind == "library":
+            project.check_all_pool_objects()
+            mode = "check_all_pool_objects"
+        else:
+            app = getattr(project, "active_application", None)
+            if app is None:
+                raise AgentError("NO_ACTIVE_APPLICATION", "No active application found in .project")
+            app.rebuild()
+            mode = "rebuild"
+
+        messages = []
+        errors = 0
+        warnings = 0
+        for m in self.system.get_message_objects(category):
+            sev = str(getattr(m, "severity", "Information"))
+            if sev in ("Error", "FatalError") or "error" in sev.lower():
+                errors += 1
+            elif sev == "Warning" or "warn" in sev.lower():
+                warnings += 1
+
+            dto = {
+                "severity": sev,
+                "text": str(getattr(m, "text", "")),
+            }
+            for src_attr, dst_key in (
+                ("code", "code"),
+                ("object_guid", "objectGuid"),
+                ("object_name", "objectName"),
+                ("section", "section"),
+                ("line", "line"),
+                ("column", "column"),
+            ):
+                val = getattr(m, src_attr, None)
+                if val is not None:
+                    dto[dst_key] = val
+            messages.append(dto)
+
+        return {
+            "mode": mode,
+            "projectPath": project.path,
+            "errors": errors,
+            "warnings": warnings,
+            "messages": messages,
+        }
+
+    def _handle_save_project(self, params):
+        self._require_offline()
+        project = self._require_open_project(params.get("expectedProjectPath"))
+        backup_dir = None
+        if params.get("createBackup", True):
+            backup_dir = self._create_rolling_backup(project, "manual-save")
+        project.save()
+        res = {"saved": True}
+        if backup_dir:
+            res["backupDir"] = backup_dir
+        return res
