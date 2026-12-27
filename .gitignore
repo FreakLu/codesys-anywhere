@@ -1,0 +1,29 @@
+# Dependencies
+node_modules/
+.pnpm-store/
+
+# Build outputs
+dist/
+out/
+build/
+*.tsbuildinfo
+*.vsix
+
+# Python / IronPython caches
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+
+# Test & coverage artifacts
+coverage/
+.nyc_output/
+.test-tmp/
+
+# OS & Editor noise
+.DS_Store
+Thumbs.db
+*~
+*.swp
+*.swo
+.vscode-test/

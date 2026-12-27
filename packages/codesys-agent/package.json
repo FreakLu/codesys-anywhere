@@ -1,0 +1,10 @@
+{
+  "name": "@codesys-anywhere/codesys-agent",
+  "version": "0.1.0",
+  "private": true,
+  "description": "CODESYS V3.5 SP15+ IronPython 2.7 / Python 3 IDE daemon, launcher scripts, and offline MockCodesysRuntime simulator",
+  "license": "MIT",
+  "scripts": {
+    "test": "python3 -m unittest discover -s tests -p 'test_*.py'"
+  }
+}

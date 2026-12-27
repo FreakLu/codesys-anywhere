@@ -1,0 +1,15 @@
+{
+  "name": "@codesys-anywhere/core",
+  "version": "0.1.0",
+  "description": "Cross-platform CODESYS V3.5 XML/ST codec, Git 3-way baseline engine, shared-folder queue transport, and diagnostic mapper",
+  "license": "MIT",
+  "type": "commonjs",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "scripts": {
+    "build": "tsc -p tsconfig.json"
+  },
+  "dependencies": {
+    "@xmldom/xmldom": "^0.9.6"
+  }
+}
