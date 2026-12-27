@@ -51,7 +51,24 @@ if (!fs.existsSync(demoProject)) {
   execFileSync('python3', ['-c', seedPy], { stdio: 'inherit' });
 }
 
-// 3. Start simulated CODESYS background daemon and bootstrap initial ST files if src/ is empty
+// 3. Guard against duplicate split-brain daemons on the same workspace
+const hbFile = path.join(demoWs, '.codesys-anywhere', 'transport', 'agent-heartbeat.json');
+if (fs.existsSync(hbFile)) {
+  try {
+    const hb = JSON.parse(fs.readFileSync(hbFile, 'utf8'));
+    const ageSec = Date.now() / 1000 - Number(hb.timestamp || 0);
+    if (hb.pid && ageSec < 5) {
+      process.kill(Number(hb.pid), 0);
+      console.log(`\n[Demo] Simulated CODESYS daemon is ALREADY running on ${demoWs} (PID ${hb.pid}).`);
+      console.log('[Demo] Keep that terminal open, or stop it first before launching a new daemon.\n');
+      process.exit(0);
+    }
+  } catch {
+    // Stale heartbeat or dead PID — safe to start a fresh daemon
+  }
+}
+
+// 4. Start simulated CODESYS background daemon and bootstrap initial ST files if src/ is empty
 console.log('[Demo] Starting simulated CODESYS V3.5 SP15 Daemon ...');
 const daemon = spawn(
   'python3',

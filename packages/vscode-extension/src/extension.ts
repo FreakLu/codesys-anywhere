@@ -45,14 +45,36 @@ class RemoteConflictContentProvider implements vscode.TextDocumentContentProvide
 class ObjectsTreeDataProvider implements vscode.TreeDataProvider<ObjectTreeNode> {
   private readonly emitter = new vscode.EventEmitter<ObjectTreeNode | undefined | void>();
   public readonly onDidChangeTreeData = this.emitter.event;
+  private lastTreeSignature = '';
 
   constructor(
     private readonly extensionUri: vscode.Uri,
     private readonly getEngine: () => ThreeWaySyncEngine | null
   ) {}
 
-  public refresh(): void {
+  public refresh(onlyIfChanged = false): void {
+    if (onlyIfChanged) {
+      const nextSig = JSON.stringify(this.computeRootNodes());
+      if (nextSig === this.lastTreeSignature) {
+        return;
+      }
+      this.lastTreeSignature = nextSig;
+    } else {
+      this.lastTreeSignature = '';
+    }
     this.emitter.fire();
+  }
+
+  private computeRootNodes(): ObjectTreeNode[] {
+    const engine = this.getEngine();
+    if (!engine) {
+      return [];
+    }
+    try {
+      return buildObjectTreeNodes(engine.getObjectMap(), engine.getState());
+    } catch {
+      return [];
+    }
   }
 
   public getTreeItem(element: ObjectTreeNode): vscode.TreeItem {
@@ -102,26 +124,28 @@ class ObjectsTreeDataProvider implements vscode.TreeDataProvider<ObjectTreeNode>
     if (element) {
       return element.children;
     }
-    const engine = this.getEngine();
-    if (!engine) {
-      return [];
-    }
-    return buildObjectTreeNodes(engine.getObjectMap(), engine.getState());
+    const roots = this.computeRootNodes();
+    this.lastTreeSignature = JSON.stringify(roots);
+    return roots;
   }
 }
 
 class TelemetryWebviewProvider implements vscode.WebviewViewProvider {
   private view?: vscode.WebviewView;
+  private lastTemplateWithoutNonce = '';
 
   constructor(
+    private readonly extensionUri: vscode.Uri,
     private readonly getWorkspaceRoot: () => string | null,
     private readonly getEngine: () => ThreeWaySyncEngine | null
   ) {}
 
   public resolveWebviewView(webviewView: vscode.WebviewView): void {
     this.view = webviewView;
+    this.lastTemplateWithoutNonce = '';
     webviewView.webview.options = {
       enableScripts: true,
+      localResourceRoots: [this.extensionUri],
     };
     webviewView.webview.onDidReceiveMessage(
       (msg: { command?: string; arg?: string; vscodeCommand?: string }) => {
@@ -136,45 +160,75 @@ class TelemetryWebviewProvider implements vscode.WebviewViewProvider {
         void vscode.commands.executeCommand(cmdId, msg.arg);
       }
     );
-    this.refresh();
+    webviewView.onDidDispose(() => {
+      if (this.view === webviewView) {
+        this.view = undefined;
+        this.lastTemplateWithoutNonce = '';
+      }
+    });
+    this.refresh(true);
   }
 
-  public refresh(): void {
+  public refresh(force = false): void {
     if (!this.view) {
       return;
     }
-    const ws = this.getWorkspaceRoot();
-    const engine = this.getEngine();
-    const nonce = crypto.randomBytes(16).toString('hex');
+    const placeholderNonce = '__CDS_ANYWHERE_NONCE__';
     const cspSource = this.view.webview.cspSource;
+    let template: string;
 
-    if (!ws || !engine) {
-      this.view.webview.html = renderTelemetryHtml({
-        nonce,
+    try {
+      const ws = this.getWorkspaceRoot();
+      const engine = this.getEngine();
+
+      if (!ws || !engine) {
+        template = renderTelemetryHtml({
+          nonce: placeholderNonce,
+          cspSource,
+          hasWorkspace: false,
+          isConfigured: false,
+          config: createDefaultWorkspaceConfig(''),
+          state: createInitialRuntimeState(),
+          heartbeat: null,
+          objectCount: 0,
+        });
+      } else {
+        const isConfigured = fs.existsSync(path.join(ws, CONFIG_REL_PATH));
+        const objectCount = Object.keys(engine.getObjectMap().objectsByGuid || {}).length;
+
+        template = renderTelemetryHtml({
+          nonce: placeholderNonce,
+          cspSource,
+          hasWorkspace: true,
+          isConfigured,
+          config: engine.getConfig(),
+          state: engine.getState(),
+          heartbeat: engine.transport.getHeartbeat(),
+          objectCount,
+        });
+      }
+    } catch (err) {
+      const fallbackState = createInitialRuntimeState();
+      fallbackState.syncState = 'error';
+      fallbackState.lastError = err instanceof Error ? err.message : String(err);
+      template = renderTelemetryHtml({
+        nonce: placeholderNonce,
         cspSource,
-        hasWorkspace: false,
-        isConfigured: false,
+        hasWorkspace: true,
+        isConfigured: true,
         config: createDefaultWorkspaceConfig(''),
-        state: createInitialRuntimeState(),
+        state: fallbackState,
         heartbeat: null,
         objectCount: 0,
       });
-      return;
     }
 
-    const isConfigured = fs.existsSync(path.join(ws, CONFIG_REL_PATH));
-    const objectCount = Object.keys(engine.getObjectMap().objectsByGuid || {}).length;
-
-    this.view.webview.html = renderTelemetryHtml({
-      nonce,
-      cspSource,
-      hasWorkspace: true,
-      isConfigured,
-      config: engine.getConfig(),
-      state: engine.getState(),
-      heartbeat: engine.transport.getHeartbeat(),
-      objectCount,
-    });
+    if (!force && template === this.lastTemplateWithoutNonce) {
+      return;
+    }
+    this.lastTemplateWithoutNonce = template;
+    const realNonce = crypto.randomBytes(16).toString('hex');
+    this.view.webview.html = template.split(placeholderNonce).join(realNonce);
   }
 }
 
@@ -257,7 +311,11 @@ export function activate(context: vscode.ExtensionContext): void {
   };
 
   const treeProvider = new ObjectsTreeDataProvider(context.extensionUri, () => engine);
-  const telemetryProvider = new TelemetryWebviewProvider(getWorkspaceRoot, () => engine);
+  const telemetryProvider = new TelemetryWebviewProvider(
+    context.extensionUri,
+    getWorkspaceRoot,
+    () => engine
+  );
   const conflictProvider = new RemoteConflictContentProvider(() => engine);
 
   context.subscriptions.push(
@@ -266,11 +324,13 @@ export function activate(context: vscode.ExtensionContext): void {
     vscode.workspace.registerTextDocumentContentProvider(REMOTE_CONFLICT_SCHEME, conflictProvider)
   );
 
-  const refreshAllUi = (): void => {
+  const refreshAllUi = (isBackgroundPoll = false): void => {
     const ws = getWorkspaceRoot();
     if (!ws || !engine) {
       syncStatusBar.hide();
       buildStatusBar.hide();
+      treeProvider.refresh(isBackgroundPoll);
+      telemetryProvider.refresh();
       return;
     }
 
@@ -303,7 +363,7 @@ export function activate(context: vscode.ExtensionContext): void {
     }
 
     applyDiagnosticsToEditor(state.diagnostics || []);
-    treeProvider.refresh();
+    treeProvider.refresh(isBackgroundPoll);
     telemetryProvider.refresh();
   };
 
@@ -357,12 +417,12 @@ export function activate(context: vscode.ExtensionContext): void {
 
   attachWorkspaceEngine();
 
-  // Periodic lightweight UI heartbeat refresh
+  // Periodic lightweight UI heartbeat & external CLI/MCP state refresh (diff-guarded, zero DOM flicker)
   const uiPollTimer = setInterval(() => {
-    if (engine && isWorkspaceConfigured()) {
-      refreshAllUi();
+    if (engine) {
+      refreshAllUi(true);
     }
-  }, 4000);
+  }, 2500);
   context.subscriptions.push({ dispose: () => clearInterval(uiPollTimer) });
 
   // Hook save & file watcher events
