@@ -61,6 +61,8 @@ TYPE_GUID_TO_KIND = {
     "8ac092e5-3128-4e26-9e7e-11016c6684f2": "ACTION",
     "f8a58466-d7f6-439f-bbb8-d4600e41d099": "METHOD",
     "5a3b8626-d3e9-4f37-98b5-66420063d91e": "PROPERTY",
+    "792f2eb6-721e-4e64-ba20-bc98351056db": "PROPERTY",
+    "28747452-a93d-4b34-8d05-d2c6018edd7d": "PROPERTY",
     "738bea1e-99bb-4f04-90bb-a7a567e74e3a": "FOLDER",
 }
 
@@ -341,6 +343,20 @@ class CodesysAnywhereAgent(object):
                 return bool(val)
         return False
 
+    def _wait_background_libraries(self, max_wait_sec=15.0):
+        deadline = time.time() + max_wait_sec
+        delay_fn = getattr(self.system, "delay", None)
+        while time.time() < deadline:
+            try:
+                if bool(getattr(self.system, "background_loading_of_libraries_finished", True)):
+                    return
+            except Exception:
+                return
+            if callable(delay_fn):
+                delay_fn(100)
+            else:
+                time.sleep(0.1)
+
     def _safe_active_application(self, project):
         if project is None:
             return None
@@ -572,6 +588,7 @@ class CodesysAnywhereAgent(object):
 
         self._cached_xml_format = None
         opened = self.projects.open(target_path)
+        self._wait_background_libraries()
         objs = self._collect_live_st_objects(opened)
         result = {
             "projectOpen": True,
@@ -608,14 +625,18 @@ class CodesysAnywhereAgent(object):
                     impl_text = canonical_section(impl_doc.text) if has_impl else ""
                     kind = _infer_object_kind(obj, decl_text, has_decl, has_impl, type_guid)
 
-                    parent_is_pou = False
-                    if parent_obj is not None:
-                        parent_is_pou = (
-                            getattr(parent_obj, "textual_declaration", None) is not None
-                            or getattr(parent_obj, "textual_implementation", None) is not None
+                    def _is_st_pou_node(node):
+                        return (
+                            getattr(node, "textual_declaration", None) is not None
+                            or getattr(node, "textual_implementation", None) is not None
                         )
 
-                    container_nodes = ancestors[:-1] if parent_is_pou else ancestors
+                    split_idx = len(ancestors)
+                    while split_idx > 0 and _is_st_pou_node(ancestors[split_idx - 1]):
+                        split_idx -= 1
+
+                    container_nodes = ancestors[:split_idx]
+                    pou_ancestors = ancestors[split_idx:]
                     container_parts = [
                         _obj_name(a)
                         for a in container_nodes
@@ -634,8 +655,10 @@ class CodesysAnywhereAgent(object):
                         "declaration": decl_text,
                         "implementation": impl_text,
                     }
-                    if parent_is_pou and parent_obj is not None:
-                        dto["parentName"] = _obj_name(parent_obj)
+                    if pou_ancestors:
+                        dto["parentName"] = ".".join(
+                            [_obj_name(p) for p in pou_ancestors if _obj_name(p)]
+                        )
                     results.append(dto)
 
                 try:
@@ -1024,6 +1047,7 @@ class CodesysAnywhereAgent(object):
 
     def _handle_build(self, params):
         project = self._require_open_project(params.get("expectedProjectPath"))
+        self._wait_background_libraries()
         category = _to_guid_arg(BUILD_CATEGORY_GUID)
         self.system.clear_messages(category)
 

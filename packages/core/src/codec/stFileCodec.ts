@@ -11,6 +11,8 @@ export const KNOWN_CODESYS_TYPE_GUIDS: Record<string, StObjectKind> = {
   '8ac092e5-3128-4e26-9e7e-11016c6684f2': 'ACTION',
   'f8a58466-d7f6-439f-bbb8-d4600e41d099': 'METHOD',
   '5a3b8626-d3e9-4f37-98b5-66420063d91e': 'PROPERTY',
+  '792f2eb6-721e-4e64-ba20-bc98351056db': 'PROPERTY', // Property Get accessor
+  '28747452-a93d-4b34-8d05-d2c6018edd7d': 'PROPERTY', // Property Set accessor
   '738bea1e-99bb-4f04-90bb-a7a567e74e3a': 'FOLDER',
 };
 

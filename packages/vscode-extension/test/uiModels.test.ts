@@ -78,6 +78,30 @@ describe('VS Code Extension UI Models (Telemetry Webview, Abstract Object Tree, 
           hasImplementation: true,
           format: 'sp15_lines',
         },
+        g3: {
+          guid: 'g3',
+          parentGuid: 'g1',
+          typeGuid: '5a3b8626-d3e9-4f37-98b5-66420063d91e',
+          name: 'SpeedLimit',
+          kind: 'PROPERTY',
+          parentName: 'FB_Wheel',
+          relPath: 'Application/Motion/FB_Wheel.SpeedLimit.st',
+          hasDeclaration: true,
+          hasImplementation: false,
+          format: 'sp15_lines',
+        },
+        g4: {
+          guid: 'g4',
+          parentGuid: 'g3',
+          typeGuid: '792f2eb6-721e-4e64-ba20-bc98351056db',
+          name: 'Get',
+          kind: 'PROPERTY',
+          parentName: 'FB_Wheel.SpeedLimit',
+          relPath: 'Application/Motion/FB_Wheel.SpeedLimit.Get.st',
+          hasDeclaration: true,
+          hasImplementation: true,
+          format: 'sp15_lines',
+        },
       },
     };
 
@@ -109,9 +133,12 @@ describe('VS Code Extension UI Models (Telemetry Webview, Abstract Object Tree, 
     expect(fbNode.iconKey).toBe('conflict');
     expect(fbNode.contextValue).toBe('stObjectConflict');
     expect(fbNode.description).toBe('FB · CONFLICT');
-    expect(fbNode.children).toHaveLength(1);
+    expect(fbNode.children).toHaveLength(2);
     expect(fbNode.children[0].label).toBe('ACT_Brake');
     expect(fbNode.children[0].iconKey).toBe('action');
+    expect(fbNode.children[1].label).toBe('SpeedLimit');
+    expect(fbNode.children[1].children).toHaveLength(1);
+    expect(fbNode.children[1].children[0].label).toBe('Get');
   });
 
   it('renders strict-CSP minimalist geek Telemetry HTML with conflict resolution controls and firewall indicator', () => {

@@ -258,7 +258,10 @@ export class ThreeWaySyncEngine {
       : projectFileOrPath;
 
     this.updateConfig({ projectFile: relProject });
-    const syncSummary = await this.initializeFromIde({ overwriteDisk: true });
+    const syncSummary = await this.initializeFromIde({
+      overwriteDisk: true,
+      cleanStaleDiskFiles: true,
+    });
 
     return {
       openResult: res.data,
@@ -273,9 +276,42 @@ export class ThreeWaySyncEngine {
   public async initializeFromIde(options?: {
     snapshotXmlPath?: string;
     overwriteDisk?: boolean;
+    cleanStaleDiskFiles?: boolean;
   }): Promise<SyncRunSummary> {
     const config = this.getConfig();
-    fs.mkdirSync(this.getSourceRoot(config), { recursive: true });
+    const sourceRoot = this.getSourceRoot(config);
+    fs.mkdirSync(sourceRoot, { recursive: true });
+
+    // If switching/re-initializing with cleanStaleDiskFiles, archive any dirty local .st edits first so user work is never lost!
+    if (options?.cleanStaleDiskFiles && this.gitStore.hasBaseline()) {
+      const existingDisk = walkStFiles(sourceRoot);
+      const oldBaseRaw = this.gitStore.readBaselineFiles();
+      const dirtyFiles: Array<{ relPath: string; content: string }> = [];
+      for (const [relPath, diskContent] of existingDisk.entries()) {
+        const baseGitKey = this.toBaselineGitPath(config, relPath);
+        const oldBase = oldBaseRaw.get(baseGitKey);
+        if (
+          oldBase === undefined ||
+          canonicalizeStFile(oldBase) !== canonicalizeStFile(diskContent)
+        ) {
+          dirtyFiles.push({ relPath, content: diskContent });
+        }
+      }
+      if (dirtyFiles.length > 0) {
+        const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+        const backupDir = path.join(
+          this.workspaceRoot,
+          '.codesys-anywhere',
+          'backups',
+          `${stamp}-pre-switch-src`
+        );
+        for (const df of dirtyFiles) {
+          const dst = path.join(backupDir, df.relPath);
+          fs.mkdirSync(path.dirname(dst), { recursive: true });
+          fs.writeFileSync(dst, df.content, 'utf8');
+        }
+      }
+    }
 
     let liveObjects: AgentLiveObjectDto[] = [];
     let xmlFormat = config.xmlFormatPreference;
@@ -323,6 +359,7 @@ export class ThreeWaySyncEngine {
     const baselineFiles = new Map<string, string>();
     const usedPaths = new Set<string>();
     const createdOnDisk: string[] = [];
+    const deletedOnDisk: string[] = [];
 
     const sortedObjects = [...liveObjects].sort((a, b) =>
       `${a.containerPath}/${a.parentName || ''}/${a.name}`.localeCompare(
@@ -365,6 +402,16 @@ export class ThreeWaySyncEngine {
       baselineFiles.set(this.toBaselineGitPath(config, relPath), canonicalizeStFile(stContent));
     }
 
+    if (options?.cleanStaleDiskFiles) {
+      const currentDiskFiles = walkStFiles(sourceRoot);
+      for (const existingRelPath of currentDiskFiles.keys()) {
+        if (!usedPaths.has(existingRelPath.toLowerCase())) {
+          this.deleteStFileFromDisk(config, existingRelPath);
+          deletedOnDisk.push(existingRelPath);
+        }
+      }
+    }
+
     const manifest: ObjectMapManifest = {
       version: 1,
       projectFile: config.projectFile || activeProjectPath,
@@ -401,7 +448,7 @@ export class ThreeWaySyncEngine {
       createdInIde: [],
       createdOnDisk,
       deletedInIde: [],
-      deletedOnDisk: [],
+      deletedOnDisk,
       conflicts: [],
       queued: [],
       baseCommitSha,
@@ -841,7 +888,7 @@ export class ThreeWaySyncEngine {
       let parentName: string | undefined;
       let inferredName = fileStem;
       if (fileStem.includes('.')) {
-        const dotIdx = fileStem.indexOf('.');
+        const dotIdx = fileStem.lastIndexOf('.');
         parentName = fileStem.slice(0, dotIdx);
         inferredName = fileStem.slice(dotIdx + 1);
       }

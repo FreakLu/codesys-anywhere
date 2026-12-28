@@ -153,9 +153,13 @@ describe('Cross-Process E2E: TypeScript Core <-> Shared-Folder FileQueueTranspor
     expect(unlockedSync.status).toBe('synced');
     expect(unlockedSync.pushed).toContain('Application/PRG_Supervisor.st');
 
-    // 8. Switch active target directly to DriveMath.library and verify check_all_pool_objects!
+    // 8. Switch active target directly to DriveMath.library, verify stale .st cleanup + zero-diff sync + check_all_pool_objects!
     const switchedLib = await engine.openAndInitializeProject('project/DriveMath.library');
     expect(switchedLib.openResult.projectKind).toBe('library');
+    expect(fs.existsSync(prgPath)).toBe(false);
+    const libZeroSync = await engine.sync();
+    expect(libZeroSync.status).toBe('synced');
+    expect(libZeroSync.createdInIde).toEqual([]);
     const libBuild = await engine.build();
     expect(libBuild.mode).toBe('check_all_pool_objects');
     expect(libBuild.errors).toBe(0);

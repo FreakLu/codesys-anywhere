@@ -171,12 +171,19 @@ export function buildObjectTreeNodes(
     }
   }
 
-  childEntries.sort((a, b) => a.relPath.localeCompare(b.relPath));
+  // Sort by nesting depth first so FB.Property registers before FB.Property.Get/Set!
+  childEntries.sort(
+    (a, b) =>
+      (a.parentName?.split('.').length || 0) - (b.parentName?.split('.').length || 0) ||
+      a.relPath.localeCompare(b.relPath)
+  );
   for (const entry of childEntries) {
     const dir = path.posix.dirname(entry.relPath);
     const parentKey = `${dir === '.' ? '' : dir}/${entry.parentName}`.toLowerCase();
     const parentPou = parentPouNodesByKey.get(parentKey);
     const childNode = makeObjectNode(entry);
+    const selfChainKey = `${dir === '.' ? '' : dir}/${entry.parentName}.${entry.name}`.toLowerCase();
+    parentPouNodesByKey.set(selfChainKey, childNode);
 
     if (parentPou) {
       parentPou.children.push(childNode);

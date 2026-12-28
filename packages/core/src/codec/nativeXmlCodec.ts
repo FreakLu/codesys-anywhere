@@ -314,13 +314,17 @@ export function parseNativeXmlSnapshot(xmlContent: string): ParsedNativeSnapshot
     const format = node.sections[0].format;
     const ancestry = computeAncestry(node);
 
-    // Determine if direct parent is itself an ST POU (e.g. ACTION/METHOD/PROPERTY belonging to a PROGRAM/FB)
-    const directParent = ancestry.length > 0 ? ancestry[ancestry.length - 1] : undefined;
-    const parentIsPou = Boolean(directParent && directParent.sections.length > 0);
+    // Walk all trailing ST POU ancestors (supports 2-level FB.Method/Action and 3-level FB.Property.Get/Set)
+    let splitIdx = ancestry.length;
+    while (splitIdx > 0 && ancestry[splitIdx - 1].sections.length > 0) {
+      splitIdx -= 1;
+    }
+    const containerAncestors = ancestry.slice(0, splitIdx);
+    const pouAncestors = ancestry.slice(splitIdx);
 
     const rawSegments =
       ancestry.length > 0
-        ? (parentIsPou ? ancestry.slice(0, -1) : ancestry).map((a) => a.name)
+        ? containerAncestors.map((a) => a.name)
         : node.svPathSegments;
 
     const containerSegments = rawSegments
@@ -329,10 +333,13 @@ export function parseNativeXmlSnapshot(xmlContent: string): ParsedNativeSnapshot
       .filter(Boolean);
 
     const containerPath = containerSegments.join('/');
-    const baseFileName =
-      parentIsPou && directParent
-        ? `${sanitizePathSegment(directParent.name)}.${sanitizePathSegment(node.name)}.st`
-        : `${sanitizePathSegment(node.name)}.st`;
+    const pouChainPrefix =
+      pouAncestors.length > 0
+        ? pouAncestors.map((p) => sanitizePathSegment(p.name)).join('.')
+        : '';
+    const baseFileName = pouChainPrefix
+      ? `${pouChainPrefix}.${sanitizePathSegment(node.name)}.st`
+      : `${sanitizePathSegment(node.name)}.st`;
 
     let relPath = containerPath ? `${containerPath}/${baseFileName}` : baseFileName;
     if (usedRelPaths.has(relPath.toLowerCase())) {
@@ -352,7 +359,10 @@ export function parseNativeXmlSnapshot(xmlContent: string): ParsedNativeSnapshot
       name: node.name,
       kind,
       relPath,
-      parentName: parentIsPou && directParent ? directParent.name : undefined,
+      parentName:
+        pouAncestors.length > 0
+          ? pouAncestors.map((p) => p.name).join('.')
+          : undefined,
       containerPath,
       hasDeclaration,
       hasImplementation,
