@@ -63,5 +63,12 @@ copyRecursive(bridgeSrc, bridgeDst);
 
 // 4. Mirror LICENSE, THIRD_PARTY_NOTICES.md, and README.md for VSIX compliance
 for (const fileName of ['LICENSE', 'THIRD_PARTY_NOTICES.md', 'README.md', 'README.zh-CN.md']) {
-  fs.copyFileSync(path.join(repoRoot, fileName), path.join(__dirname, fileName));
+  const dest = path.join(__dirname, fileName);
+  if (fileName.startsWith('README')) {
+    const markdown = fs.readFileSync(path.join(repoRoot, fileName), 'utf8');
+    fs.writeFileSync(dest, markdown.replaceAll('assets/brand/app-icon-256.png', 'resources/icons/extension-icon.png'));
+  } else {
+    fs.copyFileSync(path.join(repoRoot, fileName), dest);
+  }
 }
+fs.cpSync(path.join(repoRoot, 'docs/media'), path.join(__dirname, 'docs/media'), {recursive:true});

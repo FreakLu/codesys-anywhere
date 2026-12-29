@@ -1,16 +1,24 @@
+<p align="center"><img src="assets/brand/app-icon-256.png" width="104" alt="CODESYS Anywhere"></p>
+
 # CODESYS Anywhere
 
 English · [简体中文](README.zh-CN.md)
 
-Edit IEC 61131-3 Structured Text in VS Code on Windows, macOS or Linux. CODESYS Bridge runs inside Windows CODESYS and handles project access, compilation and saving. The VS Code extension, CLI and MCP tools share the same synchronization engine.
+If you spend most of your day in VS Code but still need CODESYS to check your work, you can keep both editors open. Save a Structured Text file in VS Code and the change appears in the open CODESYS project. Edit it there, save the project, and the change comes back.
 
-**Start with a copy.** The guided workflow keeps your original file untouched. Save changes to the working copy and explicitly decide when to adopt it. This is an independent community project, unaffiliated with CODESYS Group.
+VS Code can run on Windows, macOS or Linux. The Bridge runs inside Windows CODESYS, where your project, device packages and compiler already live. The CLI and MCP server use the same sync engine.
+
+[Set up a workspace](#first-project) · [Edit and save](#connect-edit-and-save) · [Resolve conflicts](#status-and-conflict-resolution) · [Inspect a project](#inspect-and-diagnose) · [CLI and MCP](#cli-and-ai-tools)
+
+![A variable changes in VS Code, a second change comes back from CODESYS, and the latest history entry opens a diff](docs/media/workflow.gif)
+
+*An illustrated example with made-up data. Prefer still images? See [sync](docs/media/sync.png) and [history](docs/media/history.png).*
+
+**Work on a copy.** The import wizard leaves the original where it is. Check the working copy before deciding whether to adopt it. This independent community project is unaffiliated with CODESYS Group.
 
 ## v0.5.5 · Project workspace and sync history
 
-Save an ST file in VS Code to update the open CODESYS working copy in memory. Save the project in CODESYS to bring its ST changes back to VS Code. Non-overlapping edits merge automatically. For a conflict, review both versions in the VS Code merge editor, save the result and choose **Apply** in the extension.
-
-[Set up a workspace](#first-project) · [Connect and sync](#connect-edit-and-save) · [Resolve conflicts](#status-and-conflict-resolution) · [CLI and MCP](#cli-and-ai-tools)
+The status line answers two different questions. **Synced** means the ST matched at the last comparison. **Project unsaved** means the working copy still needs to be written to disk. Both can be true at once.
 
 ### What has been verified
 
@@ -91,7 +99,26 @@ Auto-build and automatic binary saving are off by default. For a checked save, k
 
 ## Using the sidebar
 
-Open **Project** to switch working copies. **Project objects** provides search and creation. Expand **Sync history** to inspect up to 60 recent private baseline commits touching the source folder. Select a row, then a file for a read-only diff. Left is VS Code, right is CODESYS. A filled source and hollow receiver show known directions. Mixed changes and resolved conflicts are labeled on hover. Unsaved edits and conflicts without a baseline change have no history entry.
+Start with **Switch project** to choose a working copy. **Project objects** lets you find or create ST objects. Right-click a folder to create an object there and check both paths before confirming.
+
+### Follow a save across editors
+
+![A saved declaration is syncing to the open working copy](docs/media/sync.png)
+
+1. Change `sampleCount` in `Main.st` from 12 to 16 and save. The center of the mark turns amber while changes are pending. The surrounding faces light up in sequence during sync.
+2. A pulse on the line means the Bridge is responding. Check the status text for the result. **Sync now** compares saved ST with the open project on demand.
+3. In CODESYS, change `delayMs` from 250 to 500 and save the project. With automatic sync enabled, the edit comes back to VS Code. Save any unsaved ST buffers first.
+4. **Build and save** runs the CODESYS check and saves the working copy if there are no errors. A stale result belongs to an earlier state of the project.
+
+### See exactly what changed
+
+![The latest inbound entry opens a read-only diff of the delayMs declaration](docs/media/history.png)
+
+1. Look under **Sync history**. VS Code is the left rail and CODESYS the right. A filled dot marks the source when known. Follow the arrow to the receiving side.
+2. Hover over an entry for the time, change type, line counts and baseline ID. Expand it and select a file. In the example, the diff shows only the later change to `delayMs`.
+3. Drag the divider above history to give the list more room. Double-click it to restore the default split.
+
+The list draws from the last 60 private baseline commits touching the source directory. Only ST changes appear. Unsaved edits and unresolved conflicts that have not advanced the baseline have no entry. Use VS Code Source Control for your own commits.
 
 New imports append missing rules for `/.codesys-anywhere/`, `/project/`, `.DS_Store` and `Thumbs.db`. For older standard workspaces use **Tools and settings → Advanced → Exclude runtime files locally**. This updates local Git exclusions and leaves tracked files alone. Existing ignore overrides still apply. Use **Show or hide runtime files** for the workspace Explorer preference. Imports seed this preference only if no `.vscode` folder exists.
 
