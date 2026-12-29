@@ -1,6 +1,6 @@
 import { configureLanguage, tr } from './ui/language';
 import { renderReport } from './ui/report';
-import { getStarted } from './getStarted';
+import { getStarted, StartMode } from './getStarted';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -9,6 +9,7 @@ import {
   AutoSyncScheduler,
   ConflictRecord,
   CONFIG_REL_PATH,
+  excludeWorkspaceRuntime, checkDestination, localChild,
   MappedDiagnostic,
   StObjectKind,
   ThreeWaySyncEngine,
@@ -23,6 +24,7 @@ import { renderTelemetryHtml } from './ui/telemetryRenderer';
 
 
 let connecting = false;
+let settingUp = false;
 
 // Include unsaved source edits in all three views without adding drafts to the sync queue.
 function displayState(engine: ThreeWaySyncEngine) {
@@ -506,12 +508,23 @@ export function activate(context: vscode.ExtensionContext): void {
         }
       })
     ),
-    vscode.commands.registerCommand('codesysAnywhere.getStarted', async () => {
+    vscode.commands.registerCommand('codesysAnywhere.getStarted', async (mode?: StartMode) => {
+      if (settingUp) return;
+      settingUp = true;
       try {
-        await getStarted(context);
+        const ready = await getStarted(context,mode);
+        if (ready) {
+          attachWorkspaceEngine();
+          if (ready.connect) await vscode.commands.executeCommand('codesysAnywhere.connect');
+        }
       } catch (err) {
-        void vscode.window.showErrorMessage('Setup stopped. Original unchanged. ' + String(err));
-      }
+        void vscode.window.showErrorMessage(tr('Setup stopped. Original unchanged. Check Git, folder permissions and any partial copy before retrying. ') + String(err));
+      } finally { settingUp = false; }
+    }),
+    vscode.commands.registerCommand('codesysAnywhere.excludeRuntime', () => {
+      if (!engine || !isWorkspaceConfigured()) return;
+      excludeWorkspaceRuntime(engine.workspaceRoot,engine.getConfig().projectFile);
+      void vscode.window.showInformationMessage(tr('Local Git exclusions updated. Tracked files remain tracked.'));
     }),
     vscode.commands.registerCommand('codesysAnywhere.connect', async () => {
       if (connecting) return;
@@ -550,6 +563,7 @@ export function activate(context: vscode.ExtensionContext): void {
         return;
       }
 
+      if (!isWorkspaceConfigured()) checkDestination(ws);
       const defaultWinPath = ws.startsWith('/Users/')
         ? `Z:\\${ws.split('/').slice(3).join('\\')}`
         : ws;
@@ -572,6 +586,9 @@ export function activate(context: vscode.ExtensionContext): void {
         return;
       }
 
+      localChild(ws,sourceDir);
+      if (isWorkspaceConfigured() && sourceDir !== engine.getConfig().sourceDir && engine.gitStore.hasBaseline())
+        throw new Error(tr('Keep the existing source directory for this baseline.'));
       const bundledBridgeDir = path.join(context.extensionPath, 'dist', 'bridge-bundle');
       const deployed = deployCodesysBridgeToWorkspace(
         ws,
@@ -584,6 +601,7 @@ export function activate(context: vscode.ExtensionContext): void {
         windowsWorkspacePath: winPath,
       });
       engine.gitStore.ensureGitRepo();
+      excludeWorkspaceRuntime(ws, engine.getConfig().projectFile);
 
       scheduler?.startReconnectMonitor();
       output.appendLine(`[INIT] Deployed CODESYS Bridge bundle to ${deployed.targetBridgeDir}`);
@@ -995,6 +1013,13 @@ export function activate(context: vscode.ExtensionContext): void {
       }
     })
   );
+  const once = 'openOnce:' + getWorkspaceRoot();
+  const requested = context.globalState.get<number>(once);
+  if (requested && isWorkspaceConfigured()) {
+    void context.globalState.update(once,undefined).then(() => {
+      if (Date.now() - requested < 120000) return vscode.commands.executeCommand('codesysAnywhere.connect');
+    });
+  }
 }
 
 export function deactivate(): void {

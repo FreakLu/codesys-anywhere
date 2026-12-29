@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import * as vscode from 'vscode';
-import { CONFIG_REL_PATH, importProjectCopy } from '@codesys-anywhere/core';
+import { CONFIG_REL_PATH, checkDestination, importProjectCopy } from '@codesys-anywhere/core';
 
 async function chooseFolder(label: string): Promise<string | undefined> {
   const picked = await vscode.window.showOpenDialog({
@@ -13,15 +13,37 @@ async function chooseFolder(label: string): Promise<string | undefined> {
   return picked?.[0]?.fsPath;
 }
 
-export async function getStarted(context: vscode.ExtensionContext): Promise<void> {
-  const choice = await vscode.window.showQuickPick([
+export type StartMode = 'copy' | 'template' | 'new' | 'resume' | 'separate';
+
+export async function getStarted(context: vscode.ExtensionContext, mode?: StartMode) {
+  const choice = mode ? {id:mode} : await vscode.window.showQuickPick([
     { label: tr('Import an existing project or library'), id: 'copy', description: tr('Keep the original untouched') },
     { label: tr('Start from a template'), id: 'template', description: tr('Use a saved .project or .library as a starting point') },
     { label: tr('New project without a template'), id: 'new', description: tr('Choose the controller in Windows CODESYS') },
     { label: tr('Resume an existing workspace'), id: 'resume', description: tr('Keep unsynced edits and Git baseline') },
   ], { title: tr('CODESYS Anywhere — Get Started') });
   if (!choice) return;
-  if (choice.id === 'resume') {
+  const folders = vscode.workspace.workspaceFolders;
+  const folder = folders?.length === 1 && folders[0].uri.scheme === 'file' ? folders[0].uri.fsPath : undefined;
+  let current = folder && choice.id !== 'separate' && !fs.existsSync(path.join(folder, CONFIG_REL_PATH))
+    ? folder : undefined;
+  let resume = choice.id === 'resume';
+  if (!resume && current && fs.readdirSync(current).some(name => !/^(\.DS_Store|Thumbs\.db)$/i.test(name))) {
+    const options = [
+      {label:tr('Create a separate workspace'),id:'separate'},
+      {label:tr('Open existing workspace'),id:'resume'},
+    ];
+    let title = tr('This folder contains files');
+    try {
+      checkDestination(current);
+      options.unshift({label:tr('Initialize here and keep existing files'),id:'here'});
+    } catch (error) { title = tr('Use a separate folder to protect existing files') + ' · ' + String(error); }
+    const where = await vscode.window.showQuickPick(options,{title});
+    if (!where) return;
+    resume = where.id === 'resume';
+    if (where.id !== 'here') current = undefined;
+  }
+  if (resume) {
     const root = await chooseFolder(tr('Open workspace root'));
     if (!root) return;
     if (!fs.existsSync(path.join(root, CONFIG_REL_PATH))) {
@@ -42,18 +64,30 @@ export async function getStarted(context: vscode.ExtensionContext): Promise<void
   });
   if (!picked?.length) return;
   const source = picked[0].fsPath;
-  const parent = await chooseFolder(tr('Choose parent folder visible to Windows'));
-  if (!parent) return;
-  const stem = path.parse(source).name + '-workspace';
-  let root = path.join(parent, stem);
-  for (let i = 2; fs.existsSync(root); i++) root = path.join(parent, stem + '-' + i);
+  let root = current;
+  if (!root) {
+    const parent = await chooseFolder(tr('Choose parent folder visible to Windows'));
+    if (!parent) return;
+    const stem = path.parse(source).name + '-workspace';
+    let value = stem;
+    for (let i = 2; fs.existsSync(path.join(parent,value)); i++) value = stem + '-' + i;
+    const name = await vscode.window.showInputBox({
+      title:tr('Workspace name'), value, prompt:parent,
+      validateInput:s => !s.trim() || /[<>:"/\\|?*]|[. ]$/.test(s) || s.startsWith('.') ||
+        /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\.|$)/i.test(s) || fs.existsSync(path.join(parent,s))
+        ? tr('Choose an unused folder name valid on Windows.') : undefined,
+    });
+    if (!name) return;
+    root = path.join(parent,name);
+  }
+  checkDestination(root);
   let windowsRoot = root;
   if (process.platform !== 'win32') {
     const macShared = process.platform === 'darwin' && root.startsWith(os.homedir() + path.sep);
     const value = macShared ? path.win32.join('Z:\\', path.relative(os.homedir(), root)) : '';
     const input = await vscode.window.showInputBox({
       title: tr('Confirm the new folder as seen by Windows'),
-      prompt: root + ' — check the mapped drive or UNC share on your Windows host.',
+      prompt: root + tr(' — check the mapped drive or UNC share on your Windows host.'),
       value, validateInput: s => /^(?:[a-z]:[\\/]|\\\\[^\\]+\\[^\\]+)/i.test(s.trim())
         ? undefined : tr('Use a Windows drive or UNC share path.'),
     });
@@ -63,8 +97,14 @@ export async function getStarted(context: vscode.ExtensionContext): Promise<void
   const accepted = await vscode.window.showInformationMessage(
     tr('Create an independent copy in ') + root + '?',
     { modal: true, detail: tr('Save and close the original first. Copies only the selected file, not external devices, dependencies or libraries. All future saves target the working copy.') },
-    tr('Create Workspace'));
+    tr('Create and open in CODESYS'),tr('Create Workspace'));
   if (!accepted) return;
-  importProjectCopy(source, root, windowsRoot, path.join(context.extensionPath, 'dist', 'bridge-bundle'));
+  const destination = root;
+  await vscode.window.withProgress({location:vscode.ProgressLocation.Notification,title:tr('Creating working copy…')}, async () => {
+    importProjectCopy(source, destination, windowsRoot, path.join(context.extensionPath, 'dist', 'bridge-bundle'), !!current);
+  });
+  const connect = accepted === tr('Create and open in CODESYS');
+  if (current) return {connect};
+  if (connect) await context.globalState.update('openOnce:'+root, Date.now());
   await vscode.commands.executeCommand('vscode.openFolder', vscode.Uri.file(root), true);
 }

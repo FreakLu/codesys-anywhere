@@ -205,5 +205,18 @@
   "IDE_MESSAGES": "IDE 消息快照（可能含历史记录）",
   "Check the IDE Messages view.": "在 CODESYS 消息窗口按来源核对，不等同于当前应用构建失败。",
   "Check declaration, GVL qualification and library resolution. Trace task calls before changing shared POUs.": "核对标识符声明、GVL 限定名与库解析。在任务配置中追踪直接和间接调用，再决定是否修改共享 POU。",
-  "Bridge did not respond within 3 minutes. Check Windows dialogs, then choose Connect Workspace again.": "等待 Bridge 超过 3 分钟。请检查 Windows 弹窗，再点击连接工作区。"
+  "Bridge did not respond within 3 minutes. Check Windows dialogs, then choose Connect Workspace again.": "等待 Bridge 超过 3 分钟。请检查 Windows 弹窗，再点击连接工作区。",
+  "Create a separate workspace": "创建独立工作区",
+  "Open existing workspace": "打开已有工作区",
+  "This folder contains files": "当前目录已有文件",
+  "Initialize here and keep existing files": "在当前目录初始化，保留已有文件",
+  "Use a separate folder to protect existing files": "当前目录存在冲突，请使用独立工作区",
+  "Workspace name": "工作区名称",
+  "Choose an unused folder name valid on Windows.": "请输入未被占用的 Windows 有效文件夹名。",
+  " — check the mapped drive or UNC share on your Windows host.": "，请核对 Windows 映射盘符或 UNC 共享路径。",
+  "Create and open in CODESYS": "创建并在 CODESYS 中打开",
+  "Creating working copy…": "正在创建工作副本…",
+  "Setup stopped. Original unchanged. Check Git, folder permissions and any partial copy before retrying. ": "初始化中止，原件未改动。请检查 Git、目录权限和未完成的副本后重试。",
+  "Local Git exclusions updated. Tracked files remain tracked.": "已更新本地 Git 排除规则。已跟踪文件保持原样。",
+  "Keep the existing source directory for this baseline.": "已有同步基线，请保留原源码目录。"
 }
