@@ -6,6 +6,22 @@ Edit IEC 61131-3 Structured Text in VS Code on Windows, macOS or Linux. CODESYS 
 
 **Start with a copy.** The guided workflow keeps your original file untouched. Save changes to the working copy and explicitly decide when to adopt it. This is an independent community project, unaffiliated with CODESYS Group.
 
+## 0.4.0 preview — read before writing
+
+Upgrade both the VSIX and the workspace Bridge. Stop the old process, redeploy from the extension and restart. Use a private working copy. IDE writes are limited to detected 3.5.15.0 and the bundled simulator. Other builds are for read-only exploration. The new readers have synthetic test coverage, with real IDE acceptance pending. Older Bridge versions lack these tools.
+
+In **CODESYS Anywhere**, open **Inspect** for a timestamped, read-only snapshot. Use **Capabilities** for prerequisites and **Check ST** for a comparison of the saved ST files, IDE text and private Git baseline. Reopen reports to refresh. An ST match does not certify device configuration, compiled output or machine behavior.
+
+| CLI command | MCP tool |
+| --- | --- |
+| `capabilities` | `codesys_get_capabilities` |
+| `integrity` | `codesys_check_integrity` |
+| `inspect [section]` | `codesys_inspect_project` |
+
+Use the CLI bundle below with `--workspace <dir> --json`. Sections include `project`, `libraries`, `tasks`, `devices`, `buses`, `parameters`, and `io`. The report covers accessible project references and direct dependencies, task calls, device paths, connectors and mapped channels. Parameter values are limited to selected numeric bus fields. Vendor-specific configuration and installed library inventory are outside this preview. Only `empty` confirms an empty exposed collection. Check `issues` and `manual` for partial, failed or unavailable reads. Make configuration changes in CODESYS and run Inspect again. Reports can contain paths, library names and I/O data. Review them before sharing with an AI service.
+
+VS Code display language selects the main UI and reports. English is the fallback. Some prompts, technical fields and native diagnostics remain in their original language.
+
 ## What you need
 
 | Where | Requirements |
