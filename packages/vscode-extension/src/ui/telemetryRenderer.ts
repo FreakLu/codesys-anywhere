@@ -64,18 +64,32 @@ function project(snap:TelemetryViewSnapshot) {
   const conflicts = Object.values(s.conflicts);
   const saved = !config.projectFile || !h?.projectOpen || snap.mismatch || typeof h.projectDirty!=='boolean'
     ? 'Save unknown' : h.projectDirty ? 'Project unsaved' : 'Project saved';
-  const syncText = snap.dirty && !conflicts.length && sync.tone!=='orange' && sync.tone!=='rose' ? tr('Unsaved ST')+' · '+snap.dirty : translateStatus(sync.label);
+  const working = snap.connecting || snap.busy || snap.building || (h && s.syncState==='syncing');
+  const local = snap.dirty ? tr('Unsaved ST')+' · '+snap.dirty
+    : s.queuedRelPaths.length ? tr('PENDING')+' · '+s.queuedRelPaths.length
+    : !s.baseCommitSha ? tr('Not initialized') : tr('Local files');
+  const syncText = sync.label==='OFFLINE' ? tr(s.baseCommitSha?'Offline editing':'Not initialized')
+    : translateStatus(sync.label);
   const glyph = sync.tone==='emerald' ? 'M3 8l3 3 7-7' : sync.tone==='rose' || sync.tone==='orange'
     ? 'M8 2v7M8 12v2' : 'M2 6h12l-3-3m3 7H2l3 3';
+  const localTone = snap.dirty || s.queuedRelPaths.length ? 'amber' : !s.baseCommitSha ? 'standby' :
+    sync.tone==='emerald' ? 'emerald' : 'local';
+  const remoteTone = !h ? bridge.tone : sync.tone==='orange' || snap.mismatch ? sync.tone : bridge.tone;
+  const endpoint = (name:string,detail:string,tone:string,lit:boolean)=>
+    `<div class="endpoint"><strong><i aria-hidden="true" class="light ${tone} ${lit?'lit':''}"></i>${name}</strong><small>${esc(detail)}</small></div>`;
   const hint = conflicts.length ? snap.draftHint || tr('Choose an object to review.')
     : snap.mismatch ? tr('Check the open project in Windows.') :
       s.syncState==='error' ? tr('Sync stopped. Check the log before retrying.') :
       h?.projectOpen && h.plcOnline!==false ? tr('Writes paused. Check PLC status in CODESYS.') : '';
   return `<div class="target">${button('openProject',path.win32.basename(target),false,'',target+' · '+tr('Switch project'))}
     <svg viewBox="0 0 16 16"><path d="M4 6l4 4 4-4"/></svg></div>
-  <div class="ends"><span>VS Code</span><span class="${bridge.tone}">${translateStatus(bridge.label)}</span><span>CODESYS</span></div>
-  <div aria-hidden="true" class="track ${sync.tone} ${h?'':'offline'}"><i></i><b></b>
-    <svg viewBox="0 0 16 16"><path d="${glyph}"/></svg><b></b><i class="${bridge.tone}"></i></div>
+  <div class="channel ${working?'working':''} ${!h?'offline':''}" role="group" aria-label="${tr('Sync status')}">
+    ${endpoint('VS Code',local,working?'cyan':localTone,true)}
+    <div class="track ${working?'cyan':sync.tone}" aria-hidden="true">
+      <svg viewBox="0 0 16 16"><path d="${glyph}"/></svg>
+    </div>
+    ${endpoint('CODESYS',translateStatus(bridge.label),working?'cyan':remoteTone,!!h || !!snap.connecting)}
+  </div>
   <div class="status" role="status"><span class="${sync.tone}">${esc(syncText)}</span> · ${tr(saved)}</div>
   ${hint?`<div class="hint">${esc(hint)}</div>`:''}
   ${button(cmd,label,true)}
@@ -102,28 +116,39 @@ export function renderTelemetryHtml(snap:TelemetryViewSnapshot):string {
   button:disabled{cursor:default;color:var(--vscode-foreground);background:var(--vscode-button-secondaryBackground)}
   .link:hover{text-decoration:underline}
   .welcome .link{display:block;color:var(--vscode-textLink-foreground);text-align:left;margin:4px 0}
-  .target,.ends,.track{display:flex;align-items:center;justify-content:space-between}
+  .target{display:flex;align-items:center;justify-content:space-between}
   .target button{flex:1;min-width:0;white-space:nowrap;text-overflow:ellipsis;overflow:hidden;text-align:left;font-weight:600;padding-right:16px}
   svg{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.65;flex:none}
   .target svg{pointer-events:none;margin-left:-16px}
-  .ends{gap:4px;margin-top:4px;font-size:.94em}
-  .ends span:nth-child(2){font-size:.92em;text-align:center}
-  .track{margin:0 1.65em;gap:4px}
-  i{width:6px;height:6px;background:currentColor;border:1px solid currentColor;border-radius:50%}
-  i:first-child{color:var(--vscode-foreground)}
-  b{flex:1;border-top:1px solid currentColor}
-  .offline b{border-top-style:dashed}
-  .offline i:last-child{background:none}
+  .channel{display:grid;grid-template-columns:minmax(0,1fr) minmax(28px,.52fr) minmax(0,1fr);align-items:center;
+    margin:5px 0 7px;padding:8px 3px 6px;border-radius:5px;cursor:default;
+    background:color-mix(in srgb,var(--vscode-foreground) 5%,transparent);
+    border:1px solid var(--vscode-contrastBorder,color-mix(in srgb,var(--vscode-foreground) 12%,transparent))}
+  .endpoint{text-align:center;min-width:0}
+  .endpoint strong{display:flex;align-items:center;justify-content:center;gap:7px;font-size:.96em;font-weight:600}
+  .endpoint small{display:block;margin-top:2px;font-size:.9em;color:var(--vscode-descriptionForeground,inherit)}
+  .light{display:block;box-sizing:border-box;width:7px;height:7px;border:1px solid currentColor;border-radius:50%;flex:none;position:relative}
+  .local{color:var(--vscode-textLink-foreground,#61b6ff)}
+  .lit{background:radial-gradient(circle,#fff 0%,currentColor 75%);border-color:currentColor}
+  .lit::before{content:"";position:absolute;inset:-2px;background:currentColor;filter:blur(4px);opacity:.76;border-radius:50%}
+  .lit::after{content:"";position:absolute;inset:1px;background:#fff;border-radius:50%;opacity:.82}
+  .track{display:flex;align-items:center;gap:2px;justify-content:center}
+  .track:before,.track:after{content:"";flex:1;border-top:1px solid currentColor}
+  .offline .track:before,.offline .track:after{border-top-style:dashed}
+  @keyframes breathe{0%,100%{opacity:.38;transform:scale(.84)}50%{opacity:1;transform:scale(1.28)}}
+  @media(prefers-reduced-motion:no-preference){body:not(.vscode-reduce-motion) .working .lit::before{animation:breathe 2.4s ease-in-out infinite}}
+  @media(forced-colors:active){.lit{background:CanvasText}.lit::before,.lit::after{display:none}}
+  @media(max-width:240px){.channel{grid-template-columns:minmax(0,1fr) 28px minmax(0,1fr)}.endpoint strong{gap:5px;font-size:.91em}}
   .status,.hint,.build{text-align:center;font-size:.95em}
   .hint{margin:2px 0;color:var(--vscode-foreground)}
   .standby{color:var(--vscode-descriptionForeground)}
-  .emerald{color:var(--vscode-testing-iconPassed)}
-  .cyan{color:var(--vscode-terminal-ansiCyan,var(--vscode-charts-blue))}
+  .emerald{color:var(--vscode-testing-iconPassed,#4bb787)}
+  .cyan{color:var(--vscode-terminal-ansiCyan,var(--vscode-charts-blue,#3bbdd1))}
   .amber{color:var(--vscode-editorWarning-foreground)}
   .orange{color:var(--vscode-charts-orange)}
   .rose{color:var(--vscode-errorForeground)}
-  @media(max-width:240px){body{padding:3px 8px}.ends{font-size:.9em}}
-  @media(min-width:360px){body{padding-inline:18px}.track{margin-inline:2em}}
+  @media(max-width:240px){body{padding:3px 8px}}
+  @media(min-width:360px){body{padding-inline:18px}}
   </style></head><body>${body}
   <script nonce="${snap.nonce}">
   const api=acquireVsCodeApi();

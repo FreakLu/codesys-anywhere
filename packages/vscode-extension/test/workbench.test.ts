@@ -48,3 +48,13 @@ it('offers a direct import, alternate location and resume, escapes names and avo
     expect(offline).not.toContain('工程已保存');
   } finally {configureLanguage('en');}
 });
+
+it('lights only live endpoints and respects reduced motion',()=>{
+  const offline=renderTelemetryHtml({...base,heartbeat:null});
+  expect(offline).toContain('class="light standby "');
+  expect(offline).toContain('Offline editing');
+  const connecting=renderTelemetryHtml({...base,heartbeat:null,connecting:true});
+  expect(connecting).toContain('class="channel working offline"');
+  expect(connecting).toContain('prefers-reduced-motion:no-preference');
+  expect(renderTelemetryHtml(base).match(/light emerald lit/g)).toHaveLength(2);
+});

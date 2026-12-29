@@ -341,5 +341,9 @@
   "ACT — Child action attached to an existing POU": "ACT — 现有 POU 的子动作",
   "Bridge is already connected.": "Bridge 已连接，无需重复启动。",
   "Choose a separate workspace. Existing path: ": "请选择独立工作区，已有路径 ",
-  "Check Windows dialogs, libraries and the Bridge log, then reopen the project.": "请检查 Windows 对话框、依赖库和 Bridge 日志，再重新打开工程。"
+  "Check Windows dialogs, libraries and the Bridge log, then reopen the project.": "请检查 Windows 对话框、依赖库和 Bridge 日志，再重新打开工程。",
+  "Offline editing": "离线编辑",
+  "Not initialized": "未初始化",
+  "Local files": "本地文件",
+  "Sync status": "双端同步状态"
 }
