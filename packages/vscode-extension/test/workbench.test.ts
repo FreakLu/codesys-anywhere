@@ -67,3 +67,22 @@ it('suggests the mapped application and keeps actions beside their parent',()=>{
   for(const value of ['../a','bad name','con','a__b','1st']) expect(invalidName(value)).toBeTruthy();
   expect(invalidName('FB_Controller')).toBeUndefined();
 });
+
+it('names both project actions and attaches the signal only to a live matching project',()=>{
+  configureLanguage('zh');
+  try {
+    const html=renderTelemetryHtml(base);
+    expect(html).toContain('切换工程');
+    expect(html).toContain('立即同步');
+    expect(html).toContain('class="signal"');
+    expect(html).toContain('class="editorMark"');
+    expect(html).toContain('class="ideMark"');
+    expect(html).not.toMatch(/data-command="syncNow"[^>]*disabled/);
+    for (const snap of [{heartbeat:null},{mismatch:true},{heartbeat:{...heartbeat,projectOpen:false}},
+      {heartbeat:{...heartbeat,plcOnline:true}},{heartbeat:{...heartbeat,plcOnline:null}}]) {
+      const inactive=renderTelemetryHtml({...base,...snap});
+      expect(inactive).not.toContain('class="signal"');
+      expect(inactive).toMatch(/data-command="syncNow"[^>]*disabled/);
+    }
+  } finally { configureLanguage('en'); }
+});

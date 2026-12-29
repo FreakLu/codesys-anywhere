@@ -156,6 +156,7 @@ function findNode(nodes:ObjectTreeNode[], key:string):ObjectTreeNode|undefined {
 
 class TelemetryWebviewProvider implements vscode.WebviewViewProvider {
   private view?: vscode.WebviewView;
+  private lastHeartbeat?:number;
   private readonly initialShare:number;
   private readonly session = crypto.randomBytes(8).toString('hex');
   private lastTemplateWithoutNonce = '';
@@ -204,7 +205,7 @@ class TelemetryWebviewProvider implements vscode.WebviewViewProvider {
           void vscode.commands.executeCommand(msg.command.includes('.')?msg.command:'codesysAnywhere.'+msg.command);
           return;
         }
-        if (!msg?.command || !['createObject','search','openProject','getStarted','connect','review','capabilities','verifyAndSave','diagnose','problems'].includes(msg.command)) return;
+        if (!msg?.command || !['syncNow','createObject','search','openProject','getStarted','connect','review','capabilities','verifyAndSave','diagnose','problems'].includes(msg.command)) return;
         const cmdId = `codesysAnywhere.${msg.command}`;
         void vscode.commands.executeCommand(cmdId, msg.arg);
       }
@@ -226,6 +227,7 @@ class TelemetryWebviewProvider implements vscode.WebviewViewProvider {
     const placeholderNonce = '__CDS_ANYWHERE_NONCE__';
     const cspSource = this.view.webview.cspSource;
     let template: string;
+    let heartbeatTime:number|undefined;
 
     try {
       const ws = this.getWorkspaceRoot();
@@ -244,6 +246,8 @@ class TelemetryWebviewProvider implements vscode.WebviewViewProvider {
         });
       } else {
         const isConfigured = fs.existsSync(path.join(ws, CONFIG_REL_PATH));
+        const heartbeat=engine.transport.getHeartbeat();
+        heartbeatTime=heartbeat?.timestamp;
         const objectCount = Object.keys(engine.getObjectMap().objectsByGuid || {}).length;
 
         template = renderTelemetryHtml({
@@ -259,7 +263,7 @@ class TelemetryWebviewProvider implements vscode.WebviewViewProvider {
           }:undefined,
           config: engine.getConfig(),
           state: displayState(engine),
-          heartbeat: engine.transport.getHeartbeat(), building: engine.building, connecting:connecting||launching,
+          heartbeat, building: engine.building, connecting:connecting||launching,
           draftHint:this.draftHint(engine),busy:verifying,mismatch:mismatch(engine),
           dirty:vscode.workspace.textDocuments.filter(d=>d.isDirty && d.uri.scheme==='file' && /\.st$/i.test(d.uri.fsPath) && d.uri.fsPath.startsWith(engine.getSourceRoot()+path.sep)).length,
           objectCount,
@@ -281,7 +285,11 @@ class TelemetryWebviewProvider implements vscode.WebviewViewProvider {
       });
     }
 
+    // Signal only a new Bridge sample. Never rerender the tree just to show a pulse.
+    const advanced = heartbeatTime!==undefined && this.lastHeartbeat!==undefined && heartbeatTime>this.lastHeartbeat;
+    this.lastHeartbeat=heartbeatTime;
     if (!force && template === this.lastTemplateWithoutNonce) {
+      if (advanced && this.view.visible) void this.view.webview.postMessage({command:'heartbeat'});
       return;
     }
     this.history.embed();

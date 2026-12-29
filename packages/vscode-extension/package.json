@@ -251,11 +251,6 @@
           "group": "navigation@1"
         },
         {
-          "command": "codesysAnywhere.syncNow",
-          "when": "view == codesysAnywhere.telemetryView && codesysAnywhere.configured",
-          "group": "navigation@2"
-        },
-        {
           "command": "codesysAnywhere.search",
           "when": "view == codesysAnywhere.objectsView",
           "group": "navigation@3"

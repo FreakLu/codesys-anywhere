@@ -376,5 +376,10 @@
   "Sync to load project objects.": "完成同步后，这里会显示工程对象。",
   "Loading history…": "正在读取同步历史…",
   "Resize project objects and history": "调整工程对象与同步历史的高度",
-  "Drag to resize · Double-click to reset": "拖动调整高度 · 双击恢复默认比例"
+  "Drag to resize · Double-click to reset": "拖动调整高度 · 双击恢复默认比例",
+  "Choose project": "选择工程",
+  "Sync now": "立即同步",
+  "Choose a project or library in this workspace": "在当前工作区选择工程或库的工作副本",
+  "Sync saved ST changes between VS Code and CODESYS": "双向同步 VS Code 与 CODESYS 中已保存的 ST 修改",
+  "Check the connection, save ST and resolve any write restrictions first.": "请检查连接、保存 ST，并确认当前工程允许写入且没有冲突。"
 }
