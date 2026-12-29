@@ -57,6 +57,34 @@ export function primaryAction(snap:TelemetryViewSnapshot):[string,string] {
   return ['verifyAndSave','Build and save'];
 }
 
+// Clockwise from the back of the top plane. Shared vertices keep the seams thin at 18px.
+export const facets = [
+  'M12 2 17.5 5 12 8 6.5 5Z',
+  'M17.5 5 23 8 17.5 11 12 8Z',
+  'M23 8v6.5l-5.5 3V11Z',
+  'M17.5 11v6.5L12 20.5V14Z',
+  'M12 14v6.5l-5.5-3V11Z',
+  'M6.5 11v6.5L1 14.5V8Z',
+  'M1 8 6.5 5 12 8 6.5 11Z',
+];
+export const centerFace = 'M12 8 17.5 11 12 14 6.5 11Z';
+
+function bridgeMark(tone:string, syncing:boolean) {
+  return `<svg class="ideMark" viewBox="0 0 24 24" aria-hidden="true" data-syncing="${syncing}">
+    ${facets.map(d=>'<path class="facet" d="'+d+'"/>').join('')}
+    <path class="centerFace ${tone}" d="${centerFace}"/></svg>`;
+}
+
+function statusGlyph(label:string, tone:string) {
+  const glyph = label==='SYNCED' ? 'M2.5 8.5 6 12 13.5 4'
+    : label==='OFFLINE' ? 'M2 2l12 12M3 8H1m14 0h-2M5 6a3 3 0 0 0 4 5M7 5a3 3 0 0 1 4 4'
+    : tone==='orange' ? 'M3.5 7h9v7h-9ZM5 7V5a3 3 0 0 1 6 0v2'
+    : tone==='rose' ? 'M8 1.5 15 14H1ZM8 6v3m0 2.5v.1'
+    : tone==='amber' ? 'M14.5 8a6.5 6.5 0 1 1-13 0 6.5 6.5 0 1 1 13 0M8 4v4l3 2'
+    : 'M2 5h12l-3-3m3 9H2l3 3';
+  return `<svg class="statusGlyph" viewBox="0 0 16 16" aria-hidden="true"><path d="${glyph}"/></svg>`;
+}
+
 function project(snap:TelemetryViewSnapshot) {
   const {state:s,heartbeat:h,config} = snap;
   const {bridge,sync,build} = indicators(s,h,snap.building,snap.connecting,snap.mismatch);
@@ -75,9 +103,12 @@ function project(snap:TelemetryViewSnapshot) {
   const linkLabel = 'VS Code · '+local+' ↔ CODESYS · '+connection;
   const urgent = sync.tone==='orange' || sync.tone==='rose';
   const activity = !h && sync.label!=='OFFLINE' || bridge.label==='MOCK' ? connection+' · '+syncText
-    : snap.dirty && !urgent ? local : syncText;
+    : snap.dirty && !urgent && sync.label!=='SYNCING' ? local : syncText;
   const healthy = bridge.label==='ONLINE' && h?.projectOpen && config.projectFile && !snap.mismatch &&
     (sync.tone==='emerald' || sync.tone==='cyan' || sync.tone==='amber');
+  const syncing = !!healthy && sync.label==='SYNCING' && !snap.building;
+  const tone = snap.dirty && !urgent && sync.label!=='SYNCING' ? 'amber' : sync.tone;
+  const centerTone = !h ? (snap.connecting?'cyan':'disconnected') : tone;
   const localTone = snap.dirty || s.queuedRelPaths.length ? 'amber' : !s.baseCommitSha ? 'standby' :
     sync.tone==='emerald' ? 'emerald' : 'local';
   const remoteTone = !h ? bridge.tone : sync.tone==='orange' || snap.mismatch ? sync.tone : bridge.tone;
@@ -98,17 +129,15 @@ function project(snap:TelemetryViewSnapshot) {
   </div>
   <div class="channel ${working?'working':''} ${!h?'offline':''}" role="group" aria-label="${esc(linkLabel)}" title="${esc(linkLabel)}">
     <span class="endpoint"><svg class="editorMark" viewBox="0 0 16 16" aria-hidden="true">
-      <path d="M1 5 3 3.5 12.2 10.4V5.6L3 12.5 1 11 11.7 1 15 2.5V13.5L11.7 15Z" fill="currentColor" stroke="none"/>
-      <path d="M11.7 1V15L15 13.5V2.5Z" fill="currentColor" stroke="none"/></svg>VS Code</span>
+      <path d="M1 5 3 3.5 5.8 5.7 11.8 1 15 2.5V13.5L11.8 15 5.8 10.3 3 12.5 1 11 4 8Z M7.6 8 11.8 5V11Z M11.8 1V15"/></svg>VS Code</span>
     <div class="track ${!h?'standby':sync.tone}" aria-hidden="true">
       <i class="light ${localTone} lit"></i>
       <div class="wire">${healthy?'<i class="signal"></i>':''}</div>
       <i class="light ${remoteTone} ${h?'lit':''}"></i>
     </div>
-    <span class="endpoint"><svg class="ideMark" viewBox="0 0 16 16" aria-hidden="true">
-      <path fill="currentColor" stroke="none" d="M1 1h6v6H1zM9 1h6v6H9zM1 9h6v6H1zM9 9h6v6H9z"/></svg>CODESYS</span>
+    <span class="endpoint">${bridgeMark(centerTone,syncing)}CODESYS</span>
   </div>
-  <div class="status" role="status"><span class="${snap.dirty && !urgent?'amber':sync.tone}">${esc(activity)}</span> · ${tr(saved)}</div>
+  <div class="status" role="status"><span class="${tone}">${statusGlyph(tone==='amber'?'PENDING':sync.label,tone)}${esc(activity)}</span> · ${tr(saved)}</div>
   ${hint?`<div class="hint">${esc(hint)}</div>`:''}
   ${button(cmd,label,true)}
   <div class="build ${build.tone}" title="${esc([s.lastBuildAt,s.baseCommitSha].filter(Boolean).join(' · '))}">
@@ -144,8 +173,19 @@ export function renderTelemetryHtml(snap:TelemetryViewSnapshot):string {
   .action:disabled{background:transparent;color:var(--vscode-disabledForeground)}
   .channel{gap:8px;margin:7px 0 3px;cursor:default}
   .endpoint{gap:5px;font-weight:500;font-size:.93em;white-space:nowrap}
-  .editorMark{color:var(--vscode-charts-blue,#339bff)}
-  .ideMark{color:var(--vscode-charts-red,#e75c61)}
+  .editorMark,.ideMark,.statusGlyph{stroke-linecap:round;stroke-linejoin:round}
+  .editorMark{color:var(--vscode-charts-blue,#339bff);stroke-width:1.12}
+  .endpoint .ideMark{width:22px;height:22px;stroke-width:1.14;color:var(--vscode-foreground)}
+  .facet{fill:currentColor;fill-opacity:0;stroke-opacity:.8}
+  .centerFace{fill:currentColor;stroke:currentColor;stroke-width:.75}
+  .disconnected{color:#e03239}
+  .statusGlyph{width:14px;height:14px;margin-right:4px;vertical-align:-2px;stroke-width:1.8}
+  @keyframes orbit{0%,32%,100%{fill-opacity:0}9%{fill-opacity:1}19%{fill-opacity:.46}}
+  @media(prefers-reduced-motion:no-preference) and (forced-colors:none){
+    body:not(.vscode-reduce-motion) [data-syncing=true] .facet{fill:#fff;animation:orbit 1.96s linear var(--delay,0ms) infinite}
+    body.vscode-light [data-syncing=true] .facet,body.vscode-high-contrast-light [data-syncing=true] .facet{fill:currentColor}
+    ${facets.map((_,i)=>'.facet:nth-child('+(i+1)+'){--delay:'+i*280+'ms}').join('')}
+  }
   @media(max-width:250px){.endpoint{gap:3px;font-size:.86em}.channel{gap:5px}.endpoint svg{width:14px;height:14px}.actions{gap:5px}}
   .light{box-sizing:border-box;width:5px;height:5px;border:1px solid currentColor;border-radius:50%;position:relative}
   .local{color:var(--vscode-textLink-foreground,#61b6ff)}
@@ -178,10 +218,10 @@ export function renderTelemetryHtml(snap:TelemetryViewSnapshot):string {
     if(data?.command!=='heartbeat' || document.hidden || document.body.classList.contains('vscode-reduce-motion') ||
        !matchMedia('(prefers-reduced-motion:no-preference)').matches) return;
     signal.animate([{transform:'translateX(80%)',opacity:0},{opacity:1,offset:.3},
-      {opacity:.85,offset:.68},{transform:'translateX(-80%)',opacity:0}],{duration:1150,easing:'ease-in-out'});
+      {opacity:.85,offset:.68},{transform:'translateX(-80%)',opacity:0}],{duration:2150,easing:'ease-in-out'});
     for(const lamp of document.querySelectorAll('.track .lit')){
       lamp.animate([{boxShadow:'0 0 0 transparent'},{boxShadow:'0 0 5px currentColor'},{boxShadow:'0 0 0 transparent'}],
-        {duration:640,delay:lamp.previousElementSibling?0:650});
+        {duration:1050,delay:lamp.previousElementSibling?0:1180});
     }
   });
   ${snap.sidebar?.script||''}

@@ -86,3 +86,18 @@ it('names both project actions and attaches the signal only to a live matching p
     }
   } finally { configureLanguage('en'); }
 });
+
+it('uses one status face and lights the seven perimeter faces only while synchronizing',()=>{
+  const live=renderTelemetryHtml(base);
+  expect(live.match(/class="facet"/g)).toHaveLength(7);
+  expect(live).toContain('class="centerFace emerald"');
+  expect(live).toContain('class="statusGlyph"');
+  expect(live).toContain('data-syncing="false"');
+  const syncing={...base,state:{...base.state,syncState:'syncing' as const}};
+  expect(renderTelemetryHtml(syncing)).toContain('data-syncing="true"');
+  expect(renderTelemetryHtml({...syncing,building:true})).toContain('data-syncing="false"');
+  const offline=renderTelemetryHtml({...syncing,heartbeat:null});
+  expect(offline).toContain('class="centerFace disconnected"');
+  expect(offline).toContain('data-syncing="false"');
+  expect(renderTelemetryHtml({...base,heartbeat:{...heartbeat,plcOnline:true}})).toContain('class="centerFace orange"');
+});
