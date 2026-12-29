@@ -21,6 +21,8 @@ export class CodesysAgentToolService {
     return new ThreeWaySyncEngine(this.resolveWorkspace(workspace));
   }
 
+  public diagnose(workspace?: string) { return this.getEngine(workspace).diagnoseProject(); }
+
   public async inspect(workspace?: string, section?: string) {
     return this.getEngine(workspace).inspectProject(section);
   }

@@ -1,3 +1,4 @@
+import { diagnose } from '../diagnostics/projectDiagnosis';
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
@@ -204,6 +205,26 @@ export class ThreeWaySyncEngine {
     this.emitState({ ...this.getState(), syncState: 'error', lastError: reason,
       buildState: 'stale', diagnostics: [], buildWarnings: 0, buildErrors: 0 });
     throw new Error(reason);
+  }
+
+  public async diagnoseProject() {
+    const config = this.getConfig();
+    const target = config.projectFile || this.getState().activeProjectPath || '';
+    if (!target) throw new Error('Select a working copy first.');
+    const before = this.getState().baseCommitSha;
+    const caps = this.capabilities();
+    let snapshot;
+    let gap = caps.online ? 'Check open project and workspace target' : 'Bridge offline';
+    if (caps.stRead) {
+      try { snapshot = await this.inspectProject(); }
+      catch (err) { gap = String(err); }
+    }
+    const state = this.presentationState();
+    if (state.baseCommitSha !== before || config.projectFile !== this.getConfig().projectFile ||
+        (state.activeProjectPath && !this.sameProject(target, state.activeProjectPath))) {
+      throw new Error('Workspace changed or target mismatch. Review the workspace before retrying.');
+    }
+    return diagnose(state, target, snapshot, gap);
   }
 
   public async inspectProject(section?: string) {
