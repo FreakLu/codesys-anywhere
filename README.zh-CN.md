@@ -6,27 +6,17 @@
 
 **首次使用建议从副本开始。** 向导保留原文件，日常保存写入独立的工作副本。验收后再决定是否采用这个副本。本项目由社区独立维护，与 CODESYS Group 没有隶属关系。
 
-## 0.5.0 预览版 · 工程诊断
+## v0.5.4 · 双端保存自动同步
 
-在 CODESYS Anywhere 面板点“工程诊断”，或用 CLI 的 `diagnose` 和 MCP 的 `codesys_diagnose_project`。离线仅检查工作区与已有编译记录。连接匹配的 Bridge 后可核对直接库依赖、版本差异、未列出程序调用的任务、重复 IEC 地址与读取缺口。相同地址可能属于不同设备，需结合设备路径人工核对。诊断不会触发同步、编译或保存。升级时请同时更新工作区 Bridge。
+在 VS Code 保存 ST 文件，修改会写入 CODESYS 工作副本的内存。在 CODESYS 保存工程，ST 修改会自动回到 VS Code。两端改动互不重叠时自动合并。遇到冲突，在 VS Code 三方编辑器中核对两端内容，保存结果后回到插件点 **应用**。
 
-## 0.4.0 预览版
+[建立工作区](#第一次打开工程) · [连接与同步](#连接编辑和保存) · [解决冲突](#状态与冲突处理) · [CLI 和 MCP](#cli-和-ai-agent)
 
-升级时先关闭旧 Bridge，安装新版 VSIX，再用“初始化工作区并部署 Bridge”按原映射重新部署、重启。请使用私有工程副本。仅检测到 3.5.15.0 或内置模拟器时才允许写回 IDE。其他版本仅供只读探索。新增读取接口已通过模拟测试，尚待真实 IDE 验收。
+### 已验证的范围
 
-在独立侧栏选择“工程配置”查看可展开的只读快照，重新执行即可刷新。“当前能力”检查连接和写入前提。“检查 ST”按 GUID 对比已保存 ST、IDE 文本和私有 Git 基线，不验证设备配置、机器码或硬件行为。
-
-| CLI 命令 | MCP 工具 |
-| --- | --- |
-| `capabilities` | `codesys_get_capabilities` |
-| `integrity` | `codesys_check_integrity` |
-| `inspect [分区]` | `codesys_inspect_project` |
-
-CLI 路径见下文，可附加 `--workspace <工作区> --json`。分区包括工程 project、库引用 libraries、任务 tasks、设备 devices、总线连接器 buses、参数 parameters 和映射 io。可读取接口暴露的直接依赖与任务调用。参数值仅显示部分总线数字字段，不包含完整厂商配置和本机安装库清单。
-
-仅 empty 表示确认暴露的集合为空。部分读取、失败或接口不可用时，查看 issues 和 manual，按提示在 CODESYS 中核对或手动修改，再重新读取。报告可能包含工程路径、库名和 I/O 信息，交给外部 AI 服务前请确认授权。
-
-主要面板、菜单和报告跟随 VS Code 显示语言，未支持的语言回退英文。部分提示、技术字段和原生诊断保留原文。
+- **真实工程副本验收通过**。环境为 macOS 上的 VS Code、Parallels、Windows 11 和 CODESYS V3.5 SP15（3.5.15.0）。Bridge 运行时可正常操作 IDE。双向保存同步、自动合并、冲突检测以及手动合并结果写回两端均已验证。
+- **写入范围**仅限识别为 3.5.15.0 的 IDE 和内置模拟器。其他版本仅供只读探索。Windows 本机双端同机运行和 Linux 环境仍待完整验收。
+- **仅用于离线工程开发**。检测到 PLC 已登录或登录状态未知时暂停写入。本次实测在未登录 PLC 的环境下进行，尚未验证真实硬件登录时的保护效果和设备运行行为。
 
 ## 使用前准备
 
@@ -71,10 +61,24 @@ VS Code 要打开**整个工作区根目录**。向导默认将工程二进制�
 
 ## 连接、编辑和保存
 
-1. 在命令面板或插件面板选择 **Connect Workspace**。首次建议用 **Interactive** 模式，方便查看设备和缺库弹窗。Windows 本机和使用 Parallels 的 macOS 可以辅助启动。Linux 或其他虚拟机环境先在 Windows 运行 `.codesys-anywhere\bridge\start_codesys_daemon.bat`，再连接。每个工作区只运行一个 Bridge，也可选无界面的 Headless 模式。
-2. 核对工程名和对象树。首次连接会导出 ST，再次连接同一工程会核对离线修改。开发另一个工程建议另开工作区。**Open / Switch CODESYS Project** 用于切换当前工作区内已有的工作副本。
-3. 编辑 `src/**/*.st`。默认保存后稍等片刻会自动同步。Windows 端改了代码，可点 **Sync Now (3-Way)** 拉取。首次导出完成后，可以关闭虚拟机继续编辑，等 Windows 启动再连接。
-4. 点 **Sync, Build & Save**。插件依次同步代码、重建应用或检查库对象。无冲突且编译零错误时，才会保存工作副本。请在 **问题（Problems）** 面板检查警告。编译失败时，修改可能仍留在 CODESYS 内存里。
+### 打开绑定的工程
+
+在 VS Code 打开工作区根目录，执行 **CODESYS Anywhere: Connect Workspace（连接工作区）**。插件激活后会监测工作区。Bridge 在 Windows 的 CODESYS 进程内运行，单独双击 CODESYS 桌面快捷方式不会启动工作区的 Bridge。
+
+| 当前情况 | 操作 |
+| --- | --- |
+| Windows 本机，或使用 Parallels 的 macOS | 选择 **连接工作区**。Bridge 离线时选 **Interactive（交互模式）** 启动 CODESYS，处理设备或缺库弹窗。连接成功后插件会打开绑定的工作副本。 |
+| Linux 或其他虚拟机 | 先在 Windows 运行 `.codesys-anywhere\bridge\start_codesys_daemon.bat`，再在 VS Code 选择 **连接工作区**。 |
+| 已经打开工作副本，但 Bridge 离线 | 在 CODESYS 的 **工具 → 脚本 → 执行脚本文件** 中选择工作区下的 `.codesys-anywhere\bridge\codesys_anywhere_daemon.py`。目录隐藏时可在文件名框粘贴完整 Windows 路径。然后回到 VS Code 连接工作区。 |
+
+每个工作区只运行一个 Bridge。**启动 Bridge** 只启动服务，**连接工作区** 还会打开目标工程并核对 ST。首次连接会导出 ST。编辑前核对工程名和对象树，独立工程建议分开建工作区。
+
+### 日常编辑
+
+1. 在 VS Code 保存 `src/**/*.st`。默认等待 300 毫秒再发起同步。CODESYS 标题栏有星号时，工作副本仍需保存到磁盘。
+2. 在 CODESYS 按 **Ctrl+S** 保存工作副本。开启“保存时自动同步”后，插件约每 2.5 秒检查一次保存记录，同步本身还需要一些时间。VS Code 有未保存的 ST 编辑时，自动拉取会等待。需要立即与 IDE 内存中的代码比对时，可点 **同步**。
+3. 首次导出后可以关闭 Windows，在 VS Code 离线编辑。若只开了 CODESYS，请在退出前保存工作副本。两端重新可用后，选择 **连接工作区** 核对双端修改，遇到冲突先处理。
+4. 点 **同步、编译并保存**，插件会重建应用或检查库对象。无冲突且编译零错误时才保存工作副本。在 **问题（Problems）** 面板查看警告。编译失败时，修改可能仍留在 IDE 内存中。
 
 | 状态或操作 | 含义 |
 | --- | --- |
@@ -98,11 +102,11 @@ VS Code 要打开**整个工作区根目录**。向导默认将工程二进制�
 | 橙 | PLC 已登录或登录状态未知，写入暂停 |
 | 红 | 冲突、工程不匹配、同步或编译失败 |
 
-Bridge 以心跳为准，默认有效期 8 秒，界面约每 2.5 秒刷新。OFFLINE 时仍可查看冲突和上次编译结果。SYNCED 比较本地和上次同步基线，Windows 端另有修改时请再执行 Sync。
+Bridge 以心跳为准，默认有效期 8 秒，界面约每 2.5 秒刷新。OFFLINE 时仍可查看冲突和上次编译结果。SYNCED 比较本地和上次同步基线，保存后仍未更新时，先检查目标工程、Bridge 版本和未保存的编辑内容，再尝试手动同步。
 
-1. 非重叠编辑自动合并。若出现 CONFLICT，点击对象或 **MERGE**。原生三方编辑器默认左上为 CODESYS，右上为本地，下面为结果。布局取决于 VS Code 设置。内部合并命令不可用时，自动打开 CODESYS 与可编辑结果的双栏对比。
-2. 逐段选择或编辑，检查完整结果并保存 result.st。草稿保存在工作区的 .codesys-anywhere/conflicts/，关闭编辑器或保存草稿都不会提交结果。该目录含源码，按私有数据保管。
-3. 返回对象对应的冲突行，点 **APPLY** 并确认。两端内容变化时重新同步并复核。**LOCAL** 和 **REMOTE** 会整份选用本地或 CODESYS 版本。删除冲突用 **DIFF** 核对，若 IDE 已删除对象，先将需要的本地文本另存到 src 外，再确认删除并按需重建对象。
+1. 非重叠编辑自动合并。若出现 CONFLICT，点击对象或 **合并（MERGE）**。原生三方编辑器默认左上为 CODESYS，右上为本地，下面为结果。布局取决于 VS Code 设置。内部合并命令不可用时，自动打开 CODESYS 与可编辑结果的双栏对比。
+2. 逐段选择或编辑，检查完整结果并保存 `result.st`。**剩余 0 个冲突** 表示文本已合并，仍需在插件中应用。草稿保存在工作区的 `.codesys-anywhere/conflicts/`，关闭编辑器或保存草稿都不会提交结果。该目录含源码，按私有数据保管。
+3. 返回对象对应的冲突行，点 **应用（APPLY）** 并确认。两端内容变化时重新同步并复核。**本地（LOCAL）** 和 **工程端（REMOTE）** 会整份选用本地或 CODESYS 版本。删除冲突用 **DIFF** 核对，若 IDE 已删除对象，先将需要的本地文本另存到 src 外，再确认删除并按需重建对象。
 4. 执行 **Sync, Build & Save** 验证并保存工程副本。
 
 ## 异常恢复和升级
@@ -118,6 +122,28 @@ Bridge 以心跳为准，默认有效期 8 秒，界面约每 2.5 秒刷新。OF
 
 Bridge 通过共享文件队列通信，请使用可信的私有共享目录并限制写入权限。工作区中没有完整的 CODESYS 安装环境和全部外部依赖。
 
+## 工程检查与诊断
+
+在 CODESYS Anywhere 面板点“工程诊断”，或用 CLI 的 `diagnose` 和 MCP 的 `codesys_diagnose_project`。离线仅检查工作区与已有编译记录。连接匹配的 Bridge 后可核对直接库依赖、版本差异、未列出程序调用的任务、重复 IEC 地址与读取缺口。相同地址可能属于不同设备，需结合设备路径人工核对。诊断不会触发同步、编译或保存。
+
+用 `messages` 读取 IDE 接口公开的消息。预编译消息与上次正式编译的结果可能不同，脚本输出也可能无法读取。没有读到消息不能证明编译通过。
+
+在独立侧栏选择“工程配置”查看可展开的只读快照，重新执行即可刷新。“当前能力”检查连接和写入前提。“检查 ST”按 GUID 对比已保存 ST、IDE 文本和私有 Git 基线，不验证设备配置、机器码或硬件行为。
+
+| CLI 命令 | MCP 工具 |
+| --- | --- |
+| `diagnose` | `codesys_diagnose_project` |
+| `messages` | `codesys_read_messages` |
+| `capabilities` | `codesys_get_capabilities` |
+| `integrity` | `codesys_check_integrity` |
+| `inspect [分区]` | `codesys_inspect_project` |
+
+CLI 路径见下文，可附加 `--workspace <工作区> --json`。分区包括工程 project、库引用 libraries、任务 tasks、设备 devices、总线连接器 buses、参数 parameters 和映射 io。可读取接口暴露的直接依赖与任务调用。参数值仅显示部分总线数字字段，不包含完整厂商配置和本机安装库清单。
+
+仅 empty 表示确认暴露的集合为空。部分读取、失败或接口不可用时，查看 issues 和 manual，按提示在 CODESYS 中核对或手动修改，再重新读取。报告可能包含工程路径、库名和 I/O 信息，交给外部 AI 服务前请确认授权。
+
+主要面板、菜单和报告跟随 VS Code 显示语言，未支持的语言回退英文。部分提示、技术字段和原生诊断保留原文。
+
 ## CLI 和 AI Agent
 
 从构建好的工具仓库根目录运行，按实际情况替换工作区路径和工程文件名。保留 CLI 文件旁的 `bridge-bundle/` 目录。
@@ -132,6 +158,13 @@ node packages/agent-tools/dist/codesys-anywhere.cjs sync --build --save --worksp
 打开工程前核对 `data.bridgeOnline` 和目标路径。CLI 退出码 `0` 表示命令成功，`1` 表示执行异常，`2` 表示操作未达成，例如排队、冲突或编译错误。状态查询本身成功时，Bridge 仍可能离线。带编译的同步还应检查 `data.status` 和 `data.buildResult.errors`。
 
 在插件中选择 **Copy AI Agent MCP Configuration**，或使用同一个 CLI 文件加 `mcp --workspace "<工作区>"` 启动标准输入输出模式的 MCP 服务。为兼容旧客户端，保留了 `codesys_launch_daemon` 等命令和旧心跳字段。另见 [Agent 使用说明](skills/codesys-anywhere/SKILL.md)。
+
+## 后续计划
+
+- 在同一台 Windows 电脑上完成 VS Code 与 CODESYS 的全流程验收。
+- 研究在 CODESYS 直接打开绑定工程时自动加载 Bridge 的可行性。突出“打开绑定工程”入口，简化按钮名称，引导用户保存合并草稿后点“应用”。
+- 探索双端时间线，分开显示 VS Code 和 CODESYS 的修改来源、对象差异与同步节点。目前可用 Git 查看工作树和自行提交的记录，私有同步基线无法提供完整编辑历史。
+- 完善 MCP 对脚本输出和 Bridge 日志的读取，为需要回到 IDE 手动处理的问题提供指引。
 
 ## 开发与模拟测试
 
