@@ -75,3 +75,5 @@ Add to your agent's MCP configuration (`mcp_config.json` / `.cursor/mcp.json`):
 4. Configuration is read-only. Explain any uncertainty and the manual CODESYS location returned in manual, then re-read after the engineer confirms changes. Never claim a repair based on successful reads.
 
 Use codesys_diagnose_project (CLI diagnose) for read-only triage. State when live data is unavailable. Separate prior compiler output from configuration hints. Distinguish unresolved metadata from missing libraries. Give the engineer the manual step for each finding. Never infer safety or perform automatic repairs.
+
+For visible IDE errors call codesys_read_messages first (0.5.1+, optional code and offset). Group by category, object and code. Use codesys_read_object and codesys_inspect_project to trace declarations, dependencies and task calls. Precompile diagnostics can concern shared POUs outside the active application. Never clear messages, rebuild or change ST during read-only triage. Describe manual checks and what evidence is missing.

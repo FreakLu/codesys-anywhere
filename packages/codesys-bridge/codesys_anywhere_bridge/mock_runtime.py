@@ -223,6 +223,12 @@ class MockSystem(object):
         self.ui_present = False
         self.version = "3.5.15.40 (MockRuntime)"
 
+    def get_message_categories(self):
+        return list(self._messages_by_cat)
+
+    def get_message_category_description(self, category):
+        return str(category)
+
     def clear_messages(self, category):
         self._messages_by_cat[normalize_guid(category)] = []
 

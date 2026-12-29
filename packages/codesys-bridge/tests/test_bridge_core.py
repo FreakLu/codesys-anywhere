@@ -38,6 +38,18 @@ class TestCodesysBridge(unittest.TestCase):
         for action in ("apply_changes", "save_project"):
             self.assertEqual(self.agent.dispatch_request({"action": action})["code"], "READ_ONLY")
 
+    def test_precompile_snapshot_preserves_messages(self):
+        from codesys_anywhere_bridge.mock_runtime import MockMessageObject
+        target = os.path.join(self.temp_dir, "ReadOnly.project")
+        self.runtime.seed_project_file(target, [])
+        self.runtime.projects.open(target)
+        self.runtime.system.add_message("precompile", MockMessageObject("Error", "unknown identifier", code="C0046"))
+        for _ in range(2):
+            data = self.agent.dispatch_request(dict(action="read_messages", params=dict(expectedProjectPath=target)))
+            group = data["data"]["categories"][0]
+            self.assertEqual(group["errors"], 1)
+            self.assertEqual(group["messages"][0]["code"], "C0046")
+
     def tearDown(self):
         shutil.rmtree(self.temp_dir, ignore_errors=True)
 

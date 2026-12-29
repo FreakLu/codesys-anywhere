@@ -163,6 +163,11 @@ describe('AI Agent Toolchain (@codesys-anywhere/agent-tools): MCP Server + Struc
     })).toBe(2);
     expect(JSON.parse(failed.join(''))).toMatchObject({ ok: false, data: { errors: 1 } });
     expect(build1.diagnostics[0].code).toBe('C0046');
+    const msg = await mcp.handleJsonRpcMessage({jsonrpc:'2.0', id:50, method:'tools/call',
+      params:{name:'codesys_read_messages',arguments:{code:'C0046'}}});
+    const page = JSON.parse((msg?.result as {content:Array<{text:string}>}).content[0].text);
+    expect(page.messages[0].code).toBe('C0046');
+    expect(page.messages[0].relPath).toBe('src/Application/FC_ComputeTorque.st');
     expect(build1.diagnostics[0].relPath).toBe('src/Application/FC_ComputeTorque.st');
 
     // AI Agent edits the .st file to fix the error, then runs CLI `sync --build --save --json`!
