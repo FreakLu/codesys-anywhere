@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { afterEach, beforeEach, expect, it } from 'vitest';
-import { importProjectCopy, localChild, ThreeWaySyncEngine } from '../src';
+import { excludeWorkspaceRuntime, importProjectCopy, localChild, ThreeWaySyncEngine } from '../src';
 
 let root: string;
 beforeEach(() => { root = fs.mkdtempSync(path.join(os.tmpdir(), 'cds-setup-')); });
@@ -36,4 +36,38 @@ it('rejects path traversal, an invalid source, and a non-empty unbound ST tree',
   fs.writeFileSync(st, 'PROGRAM Untouched');
   await expect(engine.openAndInitializeProject('A.project')).rejects.toThrow(/Unsynced/);
   expect(fs.readFileSync(st, 'utf8')).toBe('PROGRAM Untouched');
+});
+
+it('adopts a folder with system files and preserves existing Git history and staged content', () => {
+  const git = (...args:string[]) => execFileSync('git', args, {cwd:root,encoding:'utf8'});
+  const write = (file:string) => fs.writeFileSync(path.join(root,file),'existing');
+  git('init','-q');
+  write('notes'); git('add','notes');
+  git('-c','user.name=Test','-c','user.email=test@example.invalid','commit','-qm','initial');
+  const head = git('rev-parse','HEAD');
+  write('plan'); git('add','plan');
+  const index = git('ls-files','-s');
+  for (const name of ['.DS_Store','Thumbs.db','A.project','readme.md']) write(name);
+  fs.writeFileSync(path.join(root,'.gitignore'),'old\r\n/project/');
+  importProjectCopy(path.join(root,'A.project'),root,root,undefined,true);
+  expect(fs.readFileSync(path.join(root,'.gitignore'),'utf8')).toBe('old\r\n/project/\r\n/.codesys-anywhere/\r\n.DS_Store\r\nThumbs.db\r\n');
+  write('src/A.st');
+  const status = git('status','-uall','--porcelain');
+  expect(status).toContain('src/A.st');
+  expect(status).toContain('readme.md');
+  expect(status).not.toMatch(/bridge|project\/|DS_Store|Thumbs.db/);
+  excludeWorkspaceRuntime(root,'project/A.project');
+  const rules = fs.readFileSync(path.join(root,'.git/info/exclude'));
+  excludeWorkspaceRuntime(root,'project/A.project');
+  expect(fs.readFileSync(path.join(root,'.git/info/exclude'))).toEqual(rules);
+  expect(git('ls-files','-s')).toBe(index);
+  expect(git('rev-parse','HEAD')).toBe(head);
+});
+
+it.each(['src','project','.codesys-anywhere','.gitignore'])('protects reserved paths and links: %s', name => {
+  const source = path.join(root,'A.project');
+  fs.writeFileSync(source,'original');
+  fs.mkdirSync(path.join(root,name));
+  expect(() => importProjectCopy(source,root,root,undefined,true)).toThrow();
+  expect(fs.readdirSync(root).sort()).toEqual([name,'A.project'].sort());
 });
