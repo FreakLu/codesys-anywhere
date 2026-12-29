@@ -26,7 +26,7 @@ export class GitBaselineStore {
       cwd: this.workspaceRoot,
       encoding: 'utf8',
     });
-    if (gitCheck.status !== 0) {
+    if (gitCheck.status !== 0 || !fs.existsSync(path.join(this.workspaceRoot, '.git'))) {
       execFileSync('git', ['init'], {
         cwd: this.workspaceRoot,
         stdio: 'pipe',
@@ -35,6 +35,7 @@ export class GitBaselineStore {
   }
 
   public getBaselineCommitSha(): string | undefined {
+    if (!fs.existsSync(path.join(this.workspaceRoot, '.git'))) return undefined;
     const res = spawnSync('git', ['rev-parse', '--verify', `${BASELINE_REF}^{commit}`], {
       cwd: this.workspaceRoot,
       encoding: 'utf8',
@@ -157,7 +158,7 @@ export class GitBaselineStore {
         encoding: 'utf8',
       }).trim();
 
-      execFileSync('git', ['update-ref', BASELINE_REF, commitSha], {
+      execFileSync('git', ['update-ref', BASELINE_REF, commitSha, prevSha ?? ''], {
         cwd: this.workspaceRoot,
         env: gitEnv,
         stdio: 'pipe',

@@ -10,3 +10,4 @@ export * from './config/deployBridge';
 export * from './sync/writeEchoGuard';
 export * from './sync/threeWaySyncEngine';
 export * from './sync/autoSyncScheduler';
+export * from './config/workspaceSetup';
