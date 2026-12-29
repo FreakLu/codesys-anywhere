@@ -58,10 +58,10 @@ export function primaryAction(snap:TelemetryViewSnapshot):[string,string] {
 function project(snap:TelemetryViewSnapshot) {
   const {state:s,heartbeat:h,config} = snap;
   const {bridge,sync,build} = indicators(s,h,snap.building,snap.connecting,snap.mismatch);
-  const target = config.projectFile || tr('No working copy');
+  const target = config.projectFile || h?.openProjectPath || s.activeProjectPath || tr('No working copy');
   const [cmd,label] = primaryAction(snap);
   const conflicts = Object.values(s.conflicts);
-  const saved = !h?.projectOpen || snap.mismatch || typeof h.projectDirty!=='boolean'
+  const saved = !config.projectFile || !h?.projectOpen || snap.mismatch || typeof h.projectDirty!=='boolean'
     ? 'Save unknown' : h.projectDirty ? 'Project unsaved' : 'Project saved';
   const syncText = snap.dirty ? tr('Unsaved ST')+' · '+snap.dirty : translateStatus(sync.label);
   const glyph = sync.tone==='emerald' ? 'M3 8l3 3 7-7' : sync.tone==='rose' || sync.tone==='orange'
