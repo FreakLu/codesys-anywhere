@@ -133,7 +133,7 @@ Use the **CODESYS Anywhere** sidebar for the object tree, sync and last build. G
 | Green | Online Bridge, synced baseline or clean build |
 | Yellow | Pending changes, stale build or warnings |
 | Orange | PLC logged in or login state unknown. Writes paused |
-| Red | Conflict, wrong target, sync error or build failure |
+| Red | Disconnected center light, conflict, wrong target, sync error or build failure |
 
 The Bridge heartbeat expires after 8 seconds by default. The UI polls roughly every 2.5 seconds. Conflicts and last build results remain visible offline. SYNCED compares local source with the last sync baseline. If a save does not appear, check the target, Bridge version and unsaved buffers before using **Sync Now**.
 
@@ -157,11 +157,27 @@ Bridge uses a shared-file queue. Use a trusted private share and keep other user
 
 ## Inspect and diagnose
 
-Choose **Diagnose** in CODESYS Anywhere or use the CLI command `diagnose` or MCP tool `codesys_diagnose_project`. Offline reports only cover the local workspace and previous build. With the matching Bridge, review direct library dependencies, version differences, tasks without listed calls, repeated IEC addresses and incomplete sections. These are review hints. Verify device scope and vendor settings in CODESYS before acting. Diagnosis never syncs, builds or saves.
+Open **Project checks → Project configuration** to see what the connected IDE can read. If you're trying to find out why a program runs, start with **Tasks and calls**. Pick a task and check its interval, priority, watchdog and program calls. Search for a name such as `Main` to narrow the current section.
+
+![An example task with a 20 ms interval, a watchdog and a candidate ST file](docs/media/project-checks.png)
+
+A candidate file has the same program name in the workspace map. If two applications both have a `Main`, check the full path in CODESYS. The match alone cannot tell you which code runs.
+
+| Question | Where to look |
+| --- | --- |
+| Which compiler and defines does this project use? | **Project** shows the settings exposed by the IDE. |
+| Which version did a placeholder resolve to? | **Libraries** lists available versions, namespaces and direct dependencies. |
+| Where is a channel connected? | Follow the device path through **Devices** and **Connectors**. |
+| What is mapped to this address? | Search **I/O mappings** for a variable or IEC address. Expand a row for parameters with the same path. |
+| Is this information complete? | Check the capture time, section status and read issues. Run the command again after changing anything in CODESYS. |
+
+For a focused MCP request, call `codesys_inspect_project` with `{"section":"tasks","related":true,"query":"Main","limit":10}`. Use `page.nextOffset` as `offset` for the next page. Each call reads a fresh snapshot. Zero matches only describes the filter. Check the section status before concluding that a collection is empty.
+
+Choose **Diagnose project** in CODESYS Anywhere or use the CLI command `diagnose` or MCP tool `codesys_diagnose_project`. Offline reports only cover the local workspace and previous build. With the matching Bridge, review direct library dependencies, version differences, tasks without listed calls, repeated IEC addresses and incomplete sections. These are review hints. Verify device scope and vendor settings in CODESYS before acting. Diagnosis never syncs, builds or saves.
 
 Use `messages` to read the message categories exposed by the IDE. Precompile messages can differ from the last build. Script output may be unavailable. An empty result does not prove the project builds.
 
-In **CODESYS Anywhere**, open **Inspect** for a timestamped, read-only snapshot. Use **Capabilities** for prerequisites and **Check ST** for a comparison of the saved ST files, IDE text and private Git baseline. Reopen reports to refresh. An ST match does not certify device configuration, compiled output or machine behavior.
+Use **Environment and compatibility** for prerequisites and **Compare ST on both sides** to compare saved ST, IDE text and the private Git baseline. Matching source does not certify device settings or machine behavior.
 
 | CLI command | MCP tool |
 | --- | --- |
@@ -192,6 +208,7 @@ For AI agents choose **Copy AI Agent MCP Configuration** or run the same bundle 
 
 ## Planned improvements
 
+- Validate task calls, library resolution and device mappings against the SP15 editors. [See the verification plan](docs/ROADMAP.md).
 - Verify the complete workflow with VS Code and CODESYS on the same Windows computer.
 - Explore starting Bridge when a bound project opens directly in CODESYS.
 - Improve MCP access to script output, Bridge logs and guidance for fixes that require the IDE.

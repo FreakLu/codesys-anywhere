@@ -1,5 +1,14 @@
 # Product Roadmap & Verification Plan
 
+## Current priorities after v0.5.5
+
+1. **Check the configuration reader against SP15.** Compare task order, watchdog fields, effective library versions, connector paths and IEC mappings with the original IDE panels on isolated copies. Record coverage and gaps per section. Keep missing data distinct from a confirmed empty collection.
+2. **Trace program context.** Follow each task into the correct application and its mapped ST objects. Current results are name candidates and direct dependencies. Verify ambiguous names, qualified calls, library placeholders and indirect dependencies before claiming reachability.
+3. **Improve read-only diagnostics for people and agents.** Relate precompile messages to task scope, dependency evidence and the relevant manual IDE checks. Investigate script output and Bridge log coverage without exposing private configuration.
+4. **Verify recovery and platforms.** Test interruption and reconnect, a native Windows setup, Linux clients and additional IDE versions. Keep IDE writes restricted to verified versions. Compare changes after reopening a copy, including unrelated ST and configuration.
+
+The earlier milestones below are historical. TCP transport, automatic startup and additional object types remain separate proposals.
+
 ## V0.1 — Mac-First "One Core, Dual Frontends" Release (Completed)
 
 ### Milestone 0: Foundation & Monorepo Setup

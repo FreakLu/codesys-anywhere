@@ -25,3 +25,9 @@
 ## 0.5.5 工作区与侧栏
 
 工作区导入、Git 隔离、基线历史、主操作和草稿阶段通过合成用例验证。构建时区分 TypeScript 类型检查和 esbuild 打包。历史只读，显示可证实的基线变化。沿用 0.5.4 的 SP15 副本证据。新界面与真实 IDE 联动、Windows 同机、Linux 和其他版本仍待独立验收。参见 [路径审计](product/workspace/flow-audit.md) 与 [异常恢复](product/workspace/unhappy-paths.md)。
+
+## 0.5.5 工程检查与公开素材
+
+工程检查使用既有只读快照，任务按名称列出候选程序，I/O 按完整路径关联参数。MCP 支持单分区搜索和分页。模拟 Bridge、重名候选、地址隔离、空结果、转义及合成页面筛选已验证。未用真实工程验证配置覆盖率，不推断实际执行或设备动作。
+
+公开素材使用合成工程。仓库根目录执行 `node scripts/render-readme.mjs` 可生成同步、历史静态图和 15 秒 GIF，需要 Chromium 和 FFmpeg。工程检查静态图使用合成快照单独渲染。标识与旧版备份见 [品牌目录](../assets/brand/README.md)。不得将实际工作区数据用于公开示例。
