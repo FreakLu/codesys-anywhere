@@ -48,8 +48,9 @@ body:has(section){padding:0;display:flex;flex-direction:column;height:100vh;over
 body:has(section) main{padding:3px 10px;max-height:55vh;overflow:auto;flex:none}
 nav{display:flex;flex-direction:column;flex:1;min-height:0;overflow:auto;--bg:var(--vscode-sideBar-background)}
 .heading,.line,nav button{display:flex;align-items:center;min-width:0;gap:4px}
-.heading{background:var(--vscode-sideBarSectionHeader-background);color:var(--vscode-sideBarSectionHeader-foreground);
-  border-top:1px solid var(--vscode-sideBarSectionHeader-border,transparent);padding:0 4px;flex:none}
+.heading{color:var(--vscode-sideBar-foreground,var(--vscode-foreground));
+  background:transparent;
+  border-top:1px solid var(--vscode-contrastBorder,color-mix(in srgb,currentColor 14%,transparent));padding:0 4px;flex:none}
 .heading .toggle,.file,.line .toggle:has(img){flex:1;min-width:0}
 .heading .toggle{padding:0;border:0;gap:5px;font-size:.93em;min-height:26px;text-align:left}
 .toggle[aria-expanded=true] .arrow{transform:rotate(90deg)}
@@ -63,17 +64,25 @@ section{display:contents}
 .split{position:relative;flex:none;height:0;z-index:1}
 nav:has(#history[hidden],#objects[hidden]) .split{display:none}
 [role=separator]{position:absolute;top:-4px;left:0;right:0;height:9px;cursor:row-resize;touch-action:none;outline:none}
-[role=separator]::before{content:"";display:block;margin-top:4px;height:1px;background:var(--vscode-sideBarSectionHeader-border,var(--vscode-widget-border))}
+[role=separator]::before{content:"";display:block;margin-top:4px;height:1px;background:transparent}
 [role=separator]:is(:hover,:focus-visible,.drag)::before{margin-top:3px;height:3px;background:var(--vscode-sash-hoverBorder,var(--vscode-focusBorder))}
 nav:has(.drag){user-select:none}
-.branch{padding-left:12px}
+.branch{padding-left:16px;position:relative}
+.branch::before{content:"";position:absolute;left:12px;top:0;bottom:0;width:1px;pointer-events:none;
+  background:color-mix(in srgb,var(--vscode-foreground) 13%,transparent)}
+.branch:hover::before{background:var(--vscode-tree-indentGuidesStroke)}
+.heading .arrow,.line .arrow{color:var(--vscode-descriptionForeground)}
+.heading .toggle:hover{color:var(--vscode-textLink-foreground)}
+.line button.file{padding-left:5px}
+.line button.file.leaf{padding-left:21px}
+
 .line{padding:0 4px;gap:0}
 .line button{border:none;gap:5px}
 .line button,.entry,nav summary{min-height:23px;padding-block:0}
-.line img{height:16px;width:16px}
-.leaf{padding-left:16px}
+.line img{height:16px;width:16px;flex:none}
+
 .line span{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
-.line small{color:var(--vscode-descriptionForeground)}
+.line small{margin-left:auto;padding-right:5px;font-size:.84em;color:var(--vscode-descriptionForeground)}
 .line:hover,.entry:hover,nav summary:hover{background:var(--vscode-list-hoverBackground)}
 .line:focus-within{background:var(--vscode-list-inactiveSelectionBackground)}
 .entry,nav summary{padding-left:25px;text-align:left;cursor:pointer;width:100%;box-sizing:border-box}
