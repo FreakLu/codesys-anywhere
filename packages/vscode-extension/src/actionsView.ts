@@ -24,6 +24,7 @@ export function actionEntries(tools:boolean) {
   const advanced:Entry[] = [
     ['Build only','play','build'],['Save project','save','saveProject'],
     ['Launch Bridge…','vm-running','launchDaemon'],
+    ['Copy Windows launcher path','copy','copyLauncher'],
     ['Deploy Bridge…','package','initWorkspace'],
     ['Exclude runtime files locally','git-commit','excludeRuntime'],
     ['Show or hide runtime files','eye','toggleRuntime'],

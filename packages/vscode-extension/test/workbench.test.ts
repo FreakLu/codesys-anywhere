@@ -127,3 +127,12 @@ it('keeps queued work visible when the remote light disconnects',()=>{
   expect(html).toContain('class="centerFace disconnected"');
   expect(html).not.toContain('class="signal"');
 });
+
+it('offers one confirmed apply only for a saved draft and a writable matching target',()=>{
+  const snap={...base,draftHint:'Draft saved · awaiting application',state:{...state,conflicts:{a:{} as ConflictRecord}}};
+  expect(primaryAction(snap)[0]).toBe('applyMerge');
+  for (const patch of [{dirty:1},{mismatch:true},{heartbeat:null},{heartbeat:{...heartbeat,plcOnline:null}},
+    {draftHint:'Unsaved draft · save result.st'},{state:{...state,conflicts:{a:{} as ConflictRecord,b:{} as ConflictRecord}}}])
+    expect(primaryAction({...snap,...patch})[0]).toBe('review');
+  expect(primaryAction({...snap,heartbeat:null,checking:true})[0]).toBe('');
+});

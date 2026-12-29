@@ -1,4 +1,9 @@
 {
+  "Applying resolution to both sides…": "正在将处理结果应用到双方…",
+  "Copy Windows launcher path": "复制 Windows 启动脚本路径",
+  "Launcher path copied. Open in Windows Explorer only if Bridge is offline.": "已复制路径。仅在 Bridge 离线时，用 Windows 文件资源管理器打开。",
+  "Check the Windows path and deploy Bridge first.": "请核对 Windows 路径并先部署 Bridge。",
+  "Checking connection…": "正在确认连接…",
   "READ ONLY": "只读",
   "targetMatches": "目标工程匹配",
   "inspect": "工程配置",

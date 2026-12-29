@@ -22,6 +22,7 @@ export interface TelemetryViewSnapshot {
   dirty?: number;
   mismatch?: boolean;
   draftHint?: string;
+  checking?:boolean;
   connecting?: boolean;
   objectCount: number;
 }
@@ -42,10 +43,15 @@ function button(command:string,label:string,primary=false,arg='',title=label) {
 
 export function primaryAction(snap:TelemetryViewSnapshot):[string,string] {
   const {state:s,heartbeat:h} = snap;
+  if (snap.checking) return ['','Checking connection…'];
   if (snap.connecting) return ['','Connecting…'];
   if (snap.building) return ['','Building…'];
   if (snap.busy || (h && s.syncState==='syncing')) return ['','Syncing…'];
-  if (Object.keys(s.conflicts).length) return ['review','Review conflicts'];
+  const count=Object.keys(s.conflicts).length;
+  if (count===1 && snap.draftHint==='Draft saved · awaiting application' &&
+      h?.projectOpen && h.plcOnline===false && h.writeCompatible===true && !snap.mismatch &&
+      s.baseCommitSha && snap.config.projectFile && !snap.dirty) return ['applyMerge','Apply merge result'];
+  if (count) return ['review','Review conflicts'];
   if (!snap.config.projectFile) return ['openProject','Choose working copy'];
   if (!h) return ['connect','Open CODESYS project'];
   if (h.projectOpen && h.plcOnline===true) return ['','Writes paused · edit offline'];
@@ -90,7 +96,7 @@ function statusGlyph(label:string, tone:string) {
 
 function project(snap:TelemetryViewSnapshot) {
   const {state:s,heartbeat:h,config} = snap;
-  const {bridge,sync,build} = indicators(s,h,snap.building,snap.connecting,snap.mismatch);
+  const {bridge,sync,build} = indicators(s,h,snap.building,snap.connecting || snap.checking,snap.mismatch);
   const target = config.projectFile || h?.openProjectPath || s.activeProjectPath || tr('No working copy');
   const [cmd,label] = primaryAction(snap);
   const conflicts = Object.values(s.conflicts);
@@ -105,20 +111,20 @@ function project(snap:TelemetryViewSnapshot) {
   const connection = translateStatus(bridge.label);
   const linkLabel = 'VS Code · '+local+' ↔ CODESYS · '+connection;
   const urgent = sync.tone==='orange' || sync.tone==='rose';
-  const activity = !h && sync.label!=='OFFLINE' || bridge.label==='MOCK' ? connection+' · '+syncText
+  const activity = snap.checking ? tr("Checking connection…") : !h && sync.label!=='OFFLINE' || bridge.label==='MOCK' ? connection+' · '+syncText
     : snap.dirty && !urgent && sync.label!=='SYNCING' ? local : syncText;
   const healthy = bridge.label==='ONLINE' && h?.projectOpen && config.projectFile && !snap.mismatch &&
     (sync.tone==='emerald' || sync.tone==='cyan' || sync.tone==='amber');
   const syncing = !!healthy && sync.label==='SYNCING' && !snap.building;
   const tone = snap.dirty && !urgent && sync.label!=='SYNCING' ? 'amber' : sync.tone;
   // Online, one sync tone drives the whole link. Offline, keep local edits distinct from the absent peer.
-  const remoteTone = h ? tone : snap.connecting ? 'cyan' : 'disconnected';
+  const remoteTone = h ? tone : snap.connecting || snap.checking ? 'cyan' : 'disconnected';
   const localTone = h || tone!=='standby' ? tone : s.baseCommitSha ? 'local' : 'standby';
   const switchLabel = tr(config.projectFile?'Switch project':'Choose project');
   const canSync = !!h?.projectOpen && h.plcOnline===false && h.writeCompatible===true &&
     !!config.projectFile && !working && !snap.dirty && !!s.baseCommitSha && !snap.mismatch && !conflicts.length;
   const syncHelp = tr(canSync?'Sync saved ST changes between VS Code and CODESYS':'Check the connection, save ST and resolve any write restrictions first.');
-  const hint = conflicts.length ? snap.draftHint || tr('Choose an object to review.')
+  const hint = conflicts.length ? (snap.draftHint && tr(snap.draftHint)) || tr('Choose an object to review.')
     : snap.mismatch ? tr('Check the open project in Windows.') :
       s.syncState==='error' ? tr('Sync stopped. Check the log before retrying.') :
       h?.projectOpen && h.plcOnline!==false ? tr('Writes paused. Check PLC status in CODESYS.') : '';

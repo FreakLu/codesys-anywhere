@@ -32,14 +32,16 @@ let settingUp = false;
 let verifying = false;
 let launching = false;
 let creating = false;
-function mismatch(engine:ThreeWaySyncEngine) {
-  const hb=engine.transport.getHeartbeat();
+function mismatch(engine:ThreeWaySyncEngine,hb=engine.transport.getHeartbeat()) {
   return !!(hb?.projectOpen && engine.getConfig().projectFile && !engine.sameProject(engine.getConfig().projectFile,hb.openProjectPath));
 }
 
 // Include unsaved source edits in all three views without adding drafts to the sync queue.
-function displayState(engine: ThreeWaySyncEngine) {
-  const state = engine.presentationState();
+// Share the disk comparison only within one synchronous UI refresh. Never authorize writes here.
+let frame: {engine:ThreeWaySyncEngine;state:ReturnType<ThreeWaySyncEngine['presentationState']>;hb:ReturnType<ThreeWaySyncEngine['transport']['getHeartbeat']>;checking:boolean}|undefined;
+function displayState(engine: ThreeWaySyncEngine,hb=engine.transport.getHeartbeat()) {
+  if (frame?.engine===engine) return frame.state;
+  const state = engine.presentationState(hb);
   const paths = new Set(state.queuedRelPaths);
   for (const doc of vscode.workspace.textDocuments) {
     if (!doc.isDirty || doc.uri.scheme !== 'file' || !/\.st$/i.test(doc.uri.fsPath)) continue;
@@ -79,7 +81,7 @@ class ObjectsTreeDataProvider implements vscode.TreeDataProvider<ObjectTreeNode>
       return [];
     }
     try {
-      return buildObjectTreeNodes(engine.getObjectMap(), displayState(engine));
+      return buildObjectTreeNodes(engine.getObjectMap(), frame?.engine===engine ? frame.state : displayState(engine));
     } catch {
       return [];
     }
@@ -205,7 +207,7 @@ class TelemetryWebviewProvider implements vscode.WebviewViewProvider {
           void vscode.commands.executeCommand(msg.command.includes('.')?msg.command:'codesysAnywhere.'+msg.command);
           return;
         }
-        if (!msg?.command || !['syncNow','createObject','search','openProject','getStarted','connect','review','capabilities','verifyAndSave','diagnose','problems'].includes(msg.command)) return;
+        if (!msg?.command || !['syncNow','createObject','search','openProject','getStarted','connect','review','applyMerge','capabilities','verifyAndSave','diagnose','problems'].includes(msg.command)) return;
         const cmdId = `codesysAnywhere.${msg.command}`;
         void vscode.commands.executeCommand(cmdId, msg.arg);
       }
@@ -246,7 +248,7 @@ class TelemetryWebviewProvider implements vscode.WebviewViewProvider {
         });
       } else {
         const isConfigured = fs.existsSync(path.join(ws, CONFIG_REL_PATH));
-        const heartbeat=engine.transport.getHeartbeat();
+        const heartbeat=frame?.engine===engine ? frame.hb : engine.transport.getHeartbeat();
         heartbeatTime=heartbeat?.timestamp;
         const objectCount = Object.keys(engine.getObjectMap().objectsByGuid || {}).length;
 
@@ -262,9 +264,9 @@ class TelemetryWebviewProvider implements vscode.WebviewViewProvider {
             css:sidebarCss,script:sidebarScript
           }:undefined,
           config: engine.getConfig(),
-          state: displayState(engine),
+          state: displayState(engine,heartbeat), checking:frame?.checking,
           heartbeat, building: engine.building, connecting:connecting||launching,
-          draftHint:this.draftHint(engine),busy:verifying,mismatch:mismatch(engine),
+          draftHint:this.draftHint(engine),busy:verifying,mismatch:mismatch(engine,heartbeat),
           dirty:vscode.workspace.textDocuments.filter(d=>d.isDirty && d.uri.scheme==='file' && /\.st$/i.test(d.uri.fsPath) && d.uri.fsPath.startsWith(engine.getSourceRoot()+path.sep)).length,
           objectCount,
         });
@@ -399,7 +401,7 @@ export function activate(context: vscode.ExtensionContext): void {
     getWorkspaceRoot,
     () => engine,
     context.workspaceState,history,treeProvider,
-    active=>{ const conflicts=Object.values(active.getState().conflicts); return conflicts.length===1 ? tr(statusFor(active,conflicts[0])) : undefined; }
+    active=>{ const conflicts=Object.values(active.getState().conflicts); return conflicts.length===1 ? statusFor(active,conflicts[0]) : undefined; }
   );
 
   context.subscriptions.push(
@@ -438,6 +440,9 @@ export function activate(context: vscode.ExtensionContext): void {
   );
 
   let shown:boolean|undefined;
+  let lastSeen:ThreeWaySyncEngine|undefined;
+  let retry:ReturnType<typeof setTimeout>|undefined;
+  context.subscriptions.push({dispose:()=>clearTimeout(retry)});
   const refreshAllUi = (isBackgroundPoll = false): void => {
     const ws = getWorkspaceRoot();
     const configured = isWorkspaceConfigured();
@@ -464,10 +469,21 @@ export function activate(context: vscode.ExtensionContext): void {
     }
     void history.refresh();
     const state = displayState(engine);
+    // A shared-folder rename can briefly hide the heartbeat. Confirm once without retaining PLC state.
     const hb = engine.transport.getHeartbeat();
-    const pills = formatStatusBarPills(configured, state, hb, engine.building, connecting||launching,mismatch(engine));
+    if (hb) {
+      lastSeen=engine;
+      clearTimeout(retry);
+      retry=undefined;
+    } else if (lastSeen===engine && !retry) {
+      retry=setTimeout(()=>{ retry=undefined; lastSeen=undefined; refreshAllUi(true); },650);
+    }
+    const checking=!hb && lastSeen===engine && !!retry;
+    frame={engine,state,hb,checking};
+    try {
+    const pills = formatStatusBarPills(configured, state, hb, engine.building, connecting||launching||checking,mismatch(engine,hb));
 
-    syncStatusBar.text = pills.syncText;
+    syncStatusBar.text = checking ? '$(sync~spin) CDS · '+tr('Checking connection…') : pills.syncText;
     syncStatusBar.tooltip = pills.syncTooltip;
     syncStatusBar.command = Object.keys(state.conflicts).length ? 'codesysAnywhere.review' : !configured ? 'codesysAnywhere.getStarted' :
       (!hb?.projectOpen || !state.baseCommitSha) ? 'codesysAnywhere.connect' : 'codesysAnywhere.syncNow';
@@ -494,6 +510,7 @@ export function activate(context: vscode.ExtensionContext): void {
     applyDiagnosticsToEditor(state.diagnostics || []);
     treeProvider.refresh(isBackgroundPoll);
     telemetryProvider.refresh();
+    } finally { frame=undefined; }
   };
 
   const syncSettingsFromVsCodeConfig = (): void => {
@@ -713,6 +730,18 @@ export function activate(context: vscode.ExtensionContext): void {
       } catch (err) {
         void vscode.window.showErrorMessage(tr('Setup stopped. Original unchanged. Check Git, folder permissions and any partial copy before retrying. ') + recovery(err));
       } finally { settingUp = false; }
+    }),
+    vscode.commands.registerCommand('codesysAnywhere.copyLauncher', async ()=>{
+      if (!engine || !isWorkspaceConfigured()) return;
+      const root=engine.getConfig().windowsWorkspacePath;
+      const launcher='start_codesys_daemon.bat';
+      if (!root || !path.win32.isAbsolute(root) || !fs.existsSync(path.join(engine.workspaceRoot,'.codesys-anywhere','bridge',launcher))) {
+        void vscode.window.showWarningMessage(tr('Check the Windows path and deploy Bridge first.'));
+        return;
+      }
+      const target=path.win32.join(root,'.codesys-anywhere','bridge',launcher);
+      await vscode.env.clipboard.writeText(target);
+      void vscode.window.showInformationMessage(tr('Launcher path copied. Open in Windows Explorer only if Bridge is offline.')+' '+target);
     }),
     vscode.commands.registerCommand('codesysAnywhere.excludeRuntime', () => {
       if (!engine || !isWorkspaceConfigured()) return;
@@ -1059,11 +1088,15 @@ export function activate(context: vscode.ExtensionContext): void {
           const description = deletion ? tr('Confirm deletion of ') : merging ? tr('Apply the saved draft to VS Code and CODESYS for ') :
             local ? tr('Keep entire local version of ') : tr('Keep entire CODESYS version of ');
           if (!await vscode.window.showWarningMessage(description + rel + '?', {modal:true}, tr(merging?'Apply merge result':'Apply'))) return;
+          await vscode.window.withProgress({
+            location:vscode.ProgressLocation.Notification,title:tr('Applying resolution to both sides…')
+          }, async () => {
           await active.resolveConflict(rel, merging ? 'merged-text' : local ? 'accept-local' : 'accept-remote',
             text, current => {
               check(current);
               if (merging && readDraft() !== text) throw new Error(tr('Merge draft changed during review.'));
             });
+          });
           refreshAllUi();
           void context.workspaceState.update('draft:'+key,undefined);
           void vscode.window.showInformationMessage(tr('Resolution applied to both sides.')+' · '+rel);
