@@ -1,0 +1,50 @@
+import {expect,it} from 'vitest';
+import {createDefaultWorkspaceConfig,createInitialRuntimeState,ConflictRecord,AgentHeartbeat} from '@codesys-anywhere/core';
+import {draftStatus,digest} from '../src/draft';
+import {primaryAction,renderTelemetryHtml,TelemetryViewSnapshot} from '../src/ui/telemetryRenderer';
+import {configureLanguage} from '../src/ui/language';
+
+const config=createDefaultWorkspaceConfig('/workspace',{projectFile:'project/Controller.project'});
+const state={...createInitialRuntimeState(),baseCommitSha:'abc',syncState:'synced' as const};
+const heartbeat={projectOpen:true,openProjectPath:config.projectFile,plcOnline:false,writeCompatible:true,projectDirty:false} as AgentHeartbeat;
+const base:TelemetryViewSnapshot={config,state,heartbeat,isConfigured:true,nonce:'nonce',objectCount:0};
+
+it.each<[Partial<TelemetryViewSnapshot>,string]>([
+  [{},'verifyAndSave'],[{heartbeat:null},'connect'],[{mismatch:true},'connect'],
+  [{dirty:1},''],[{connecting:true},''],[{building:true},''],[{busy:true},''],
+  [{heartbeat:{...heartbeat,plcOnline:true}},''],
+  [{heartbeat:{...heartbeat,plcOnline:null}},'capabilities'],
+  [{heartbeat:{...heartbeat,writeCompatible:false}},'capabilities'],
+  [{state:{...state,buildState:'failed',buildErrors:1}},'problems'],
+  [{state:{...state,syncState:'error'}},'diagnose'],
+])('selects a single primary action %#',(patch,expected)=>{
+  const snap={...base,...patch};
+  expect(primaryAction(snap)[0]).toBe(expected);
+  expect(renderTelemetryHtml(snap).match(/class="primary"/g)).toHaveLength(1);
+});
+
+it('distinguishes initial snapshots, markers, edits, explicit saves and deletions',()=>{
+  const c={reason:'content_overlap',localContent:'local'} as ConflictRecord;
+  const ready='Draft saved · awaiting application';
+  expect(draftStatus(c,undefined,false)).not.toBe(ready);
+  expect(draftStatus(c,'local',false)).not.toBe(ready);
+  expect(draftStatus(c,'local',false,digest('local'))).toBe(ready);
+  expect(draftStatus(c,'<<<<<<< A',false)).not.toBe(ready);
+  expect(draftStatus(c,'',false)).not.toBe(ready);
+  expect(draftStatus(c,'merged',true)).not.toBe(ready);
+  expect(draftStatus(c,'merged',false)).toBe(ready);
+  expect(draftStatus({...c,reason:'modify_delete'},'merged',false)).not.toBe(ready);
+});
+
+it('offers a direct import, alternate location and resume, escapes names and avoids stale save success',()=>{
+  configureLanguage('zh-CN');
+  try {
+    const html=renderTelemetryHtml({...base,hasWorkspace:true,isConfigured:false});
+    for(const id of ['copy','resume','new','template','separate']) expect(html).toContain('data-arg="'+id+'"');
+    expect(html).toContain('导入 CODESYS 工程');
+    const offline=renderTelemetryHtml({...base,heartbeat:null,config:{...config,projectFile:'<img onerror=1>.project'}});
+    expect(offline).not.toContain('<img');
+    expect(offline).toContain('保存状态未知');
+    expect(offline).not.toContain('工程已保存');
+  } finally {configureLanguage('en');}
+});
