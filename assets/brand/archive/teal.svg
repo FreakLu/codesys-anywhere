@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 32 32">
+
+  <rect width="32" height="32" rx="7" fill="#192330"/>
+  <g transform="translate(4 4.75)" stroke="#d8e6f2" stroke-width=".72" stroke-linejoin="round" fill="none">
+(eval):5: parse error near `end'
+  <path d="M12 2.13 16.86 4.8 12 7.47 7.14 4.8Z"/>
+  <path d="M18 5.43 22.86 8.1 18 10.77 13.14 8.1Z"/>
+  <path d="M23.45 9.03V15L18.55 17.7V11.73Z"/>
+  <path d="M17.45 12.33V18.3L12.55 21V15.03Z"/>
+  <path d="M6.55 12.33V18.3L11.45 21V15.03Z"/>
+  <path d="M.55 9.03V15L5.45 17.7V11.73Z"/>
+  <path d="M6 5.43 10.86 8.1 6 10.77 1.14 8.1Z"/>
+  <path d="M12 8.63 17.04 11.4 12 14.17 6.96 11.4Z" fill="#51dab0" stroke="#51dab0" stroke-width=".55"/>
+  </g>
+</svg>
