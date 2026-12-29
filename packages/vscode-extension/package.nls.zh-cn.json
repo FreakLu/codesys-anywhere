@@ -1,4 +1,5 @@
 {
+  "codesysAnywhere.diagnose": "工程诊断",
   "codesysAnywhere.verifyAndSave": "同步、编译并保存",
   "codesysAnywhere.getStarted": "开始使用",
   "codesysAnywhere.connect": "连接工作区",

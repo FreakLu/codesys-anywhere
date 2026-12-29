@@ -152,6 +152,7 @@ export function renderTelemetryHtml(snap: TelemetryViewSnapshot): string {
 
     <button class="btn btn-primary" style="width:100%;" data-cmd="verifyAndSave">${tr('SYNC, BUILD &amp; SAVE')}</button>
     <div class="action-grid">
+      <button class="btn btn-primary" data-cmd="diagnose">${tr('DIAGNOSE')}</button>
       <button class="btn" data-cmd="inspect">${tr('INSPECT')}</button>
       <button class="btn" data-cmd="integrity">${tr('CHECK ST')}</button>
       <button class="btn" data-cmd="capabilities">${tr('CAPABILITIES')}</button>

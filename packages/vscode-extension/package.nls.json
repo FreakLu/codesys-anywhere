@@ -1,4 +1,5 @@
 {
+  "codesysAnywhere.diagnose": "Diagnose Project",
   "codesysAnywhere.verifyAndSave": "Sync, Build & Save",
   "codesysAnywhere.getStarted": "Get Started",
   "codesysAnywhere.connect": "Connect Workspace",

@@ -486,7 +486,7 @@ export function activate(context: vscode.ExtensionContext): void {
 
   // Register Commands
   context.subscriptions.push(
-    ...(['inspect','integrity','capabilities'] as const).map(action =>
+    ...(['inspect','integrity','capabilities','diagnose'] as const).map(action =>
       vscode.commands.registerCommand('codesysAnywhere.' + action, async () => {
         const active = engine;
         if (!active || !isWorkspaceConfigured()) {
@@ -494,7 +494,8 @@ export function activate(context: vscode.ExtensionContext): void {
           return;
         }
         try {
-          const report = action === 'inspect' ? await active.inspectProject()
+          const report = action === 'diagnose' ? await active.diagnoseProject()
+            : action === 'inspect' ? await active.inspectProject()
             : action === 'integrity' ? await active.checkIntegrity() : active.capabilities();
           if (active !== engine) return;
           const panel = vscode.window.createWebviewPanel('codesysAnywhere.report', tr(action),
