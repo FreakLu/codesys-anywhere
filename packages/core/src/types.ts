@@ -136,6 +136,7 @@ export interface AgentHeartbeat {
   isoTime: string;
   agentVersion: string;
   writeCompatible?: boolean;
+  plcProbe?: string;
   codesysVersion: string;
   xmlFormat: XmlTextFormat;
   projectOpen: boolean;
@@ -152,6 +153,7 @@ export type AgentAction =
   | 'open_project'
   | 'export_snapshot'
   | 'inspect_project'
+  | 'read_messages'
   | 'read_objects'
   | 'apply_changes'
   | 'build'

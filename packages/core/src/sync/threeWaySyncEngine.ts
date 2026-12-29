@@ -207,6 +207,22 @@ export class ThreeWaySyncEngine {
     throw new Error(reason);
   }
 
+  public async readIdeMessages() {
+    const config = this.getConfig();
+    if (!this.capabilities().stRead) throw new Error('Open the matching project first.');
+    const expectedProjectPath = this.getPathMapper().toWindowsPath(config.projectFile);
+    type Category = {category:string; issue?:string; errors?:number; warnings?:number; messages:import('../types').RawCodesysMessage[]};
+    const result = await this.transport.sendRequest<{projectPath:string; categories:Category[]}>('read_messages',{expectedProjectPath});
+    if (!result.ok || !result.data || !this.sameProject(expectedProjectPath,result.data.projectPath))
+      throw new Error(result.error || 'Unable to verify the CODESYS message source.');
+    const map = this.getObjectMap();
+    const entries = this.sameProject(config.projectFile,map.projectFile) ? map.objectsByGuid : {};
+    const mapper = new DiagnosticMapper(this.workspaceRoot,config.sourceDir);
+    return result.data.categories.map(({messages,...category})=>({
+      ...category, messages:mapper.mapMessages(messages,entries),
+    }));
+  }
+
   public async diagnoseProject() {
     const config = this.getConfig();
     const target = config.projectFile || this.getState().activeProjectPath || '';
@@ -224,7 +240,35 @@ export class ThreeWaySyncEngine {
         (state.activeProjectPath && !this.sameProject(target, state.activeProjectPath))) {
       throw new Error('Workspace changed or target mismatch. Review the workspace before retrying.');
     }
-    return diagnose(state, target, snapshot, gap);
+    const report = diagnose(state, target, snapshot, gap);
+    if (caps.stRead) {
+      try {
+        for (const category of await this.readIdeMessages()) {
+          if (category.issue) {
+            report.findings.push({code:'LIMITED_READ',severity:'review',evidence:category.category + ' ' + category.issue,manual:'Check the IDE Messages view.'});
+            continue;
+          }
+          const groups = new Map<string,typeof category.messages>();
+          for (const m of category.messages) {
+            const key = [m.severity,m.code || '—',m.objectName || m.relPath || '—'].join(' · ');
+            const rows = groups.get(key) ?? [];
+            rows.push(m);
+            groups.set(key,rows);
+          }
+          for (const [key,rows] of groups) {
+            const examples = rows.slice(0,2).map(m => (m.relPath || m.objectName || '?') + ':' + m.line + ' ' + m.message);
+            report.findings.push({code:'IDE_MESSAGES',severity:'review',
+              evidence:[category.category + ' · ' + key + ' × ' + rows.length,...examples].join('\n'),
+              manual:rows[0].code === 'C0046'
+                ? 'Check declaration, GVL qualification and library resolution. Trace task calls before changing shared POUs.'
+                : 'Check the IDE Messages view.'});
+          }
+        }
+      } catch (err) {
+        report.findings.push({code:'LIMITED_READ',severity:'review',evidence:String(err),manual:'Check the IDE Messages view.'});
+      }
+    }
+    return report;
   }
 
   public async inspectProject(section?: string) {
@@ -255,7 +299,7 @@ export class ThreeWaySyncEngine {
     const bound = !!target && !!hb?.openProjectPath && this.sameProject(target, hb.openProjectPath);
     const ready = bound && !!hb?.projectOpen && hb.plcOnline === false && hb.writeCompatible === true;
     return { online: !!hb, ide: hb?.codesysVersion, bridge: hb?.agentVersion,
-      project: hb?.openProjectPath, targetMatches: bound, stRead: bound && !!hb?.projectOpen, stWriteEligible: ready,
+      plcProbe: hb?.plcProbe, project: hb?.openProjectPath, targetMatches: bound, stRead: bound && !!hb?.projectOpen, stWriteEligible: ready,
       configurationWrite: false, physicalControl: false,
       manual: ready ? 'Check baseline and conflicts before writing. Edit configuration in CODESYS.'
         : 'Check Bridge, SP15 build, open project and PLC logout in CODESYS. No automatic write authorization.' };
@@ -426,7 +470,7 @@ export class ThreeWaySyncEngine {
         saveCurrentIfDirty: options?.saveCurrentIfDirty ?? false,
         forceCloseDirty: options?.forceCloseDirty ?? false,
       },
-      options?.timeoutMs ?? 45000
+      options?.timeoutMs ?? 120000
     );
 
     if (!res.ok || !res.data) {

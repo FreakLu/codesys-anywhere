@@ -33,7 +33,7 @@ export function indicators(s: EngineRuntimeState, hb: AgentHeartbeat | null, bui
   const totals = s.buildErrors + 'E · ' + s.buildWarnings + 'W';
   const build = building ? lamp('BUILDING', 'cyan')
     : s.buildState === 'never_built' ? lamp('BUILD', 'standby')
-    : s.buildState === 'stale' || pending || count || mismatch || s.syncState !== 'synced' ? lamp('STALE · ' + totals, 'amber')
+    : s.buildState === 'stale' || pending || count || mismatch || s.syncState !== 'synced' ? lamp(s.buildErrors || s.buildWarnings ? 'STALE · ' + totals : 'STALE', 'amber')
     : s.buildState === 'failed' || s.buildErrors ? lamp('FAILED · ' + totals, 'rose')
     : s.buildWarnings ? lamp(totals, 'amber') : lamp('PASSED', 'emerald');
   return {bridge, sync, build};

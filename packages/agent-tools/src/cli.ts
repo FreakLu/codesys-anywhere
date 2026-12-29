@@ -71,6 +71,7 @@ export async function runCli(
         'Usage:',
         '  codesys-anywhere mcp [--workspace <dir>]',
         '  codesys-anywhere init [--mac-path <p>] [--win-path <p>] [--source-dir <d>] [--project <f>] [--json]',
+        '  codesys-anywhere messages [--code C0046] [--offset 0] [--workspace <dir>] [--json]',
         '  codesys-anywhere diagnose | inspect [section] | capabilities | integrity [--workspace <dir>] [--json]',
         '  codesys-anywhere status [--workspace <dir>] [--json]',
         '  codesys-anywhere open <projectPath> [--workspace <dir>] [--json]',
@@ -103,6 +104,7 @@ export async function runCli(
           windowsWorkspacePath: flagString(flags, 'win-path'),
         });
         break;
+      case 'messages': payload = await service.messages(workspace,flagString(flags,'code'),Number(flagString(flags,'offset') || 0)); break;
       case 'diagnose': payload = await service.diagnose(workspace); break;
       case 'inspect': payload = await service.inspect(workspace, positionals[0]); break;
       case 'capabilities': payload = service.capabilities(workspace); break;

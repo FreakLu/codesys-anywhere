@@ -514,6 +514,7 @@ export function activate(context: vscode.ExtensionContext): void {
       }
     }),
     vscode.commands.registerCommand('codesysAnywhere.connect', async () => {
+      if (connecting) return;
       const current = engine;
       if (!current || !isWorkspaceConfigured() || !current.getConfig().projectFile) {
         await vscode.commands.executeCommand('codesysAnywhere.getStarted');
@@ -967,7 +968,7 @@ export function activate(context: vscode.ExtensionContext): void {
           () =>
             launchWindowsCodesysDaemon(ws, {
               headless: modePick.headless,
-              waitOnlineMs: 45000,
+              waitOnlineMs: 180000,
               explicitBridgeSourceDir: fs.existsSync(bundledBridgeDir)
                 ? bundledBridgeDir
                 : undefined,
@@ -977,13 +978,14 @@ export function activate(context: vscode.ExtensionContext): void {
           `[LAUNCH] method=${res.method} online=${res.online} launcher=${res.launcherBatPath}`
         );
         refreshAllUi();
+        if (connecting && res.online) return;
         if (res.online) {
           void vscode.window.showInformationMessage(
             `CODESYS Bridge is ONLINE (${res.heartbeat?.codesysVersion || 'CODESYS V3.5'}).`
           );
         } else {
           void vscode.window.showWarningMessage(
-            'Launched CODESYS in Windows VM; still waiting for initial heartbeat...'
+            tr('Bridge did not respond within 3 minutes. Check Windows dialogs, then choose Connect Workspace again.')
           );
         }
       } catch (err) {

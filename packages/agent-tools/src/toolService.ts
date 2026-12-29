@@ -21,6 +21,16 @@ export class CodesysAgentToolService {
     return new ThreeWaySyncEngine(this.resolveWorkspace(workspace));
   }
 
+  public async messages(workspace?: string, code?: string, offset = 0) {
+    const categories = await this.getEngine(workspace).readIdeMessages();
+    const entries = categories.flatMap(({category,messages}) => messages
+      .filter(m => !code || m.code?.toUpperCase() === code.toUpperCase())
+      .map(({absPath,rawText,...m}) => ({category,...m})));
+    return {scope:'IDE message store, possibly historical. Not a new build.',
+      categories:categories.map(({messages,...meta})=>meta),total:entries.length,
+      offset, nextOffset:offset+30<entries.length ? offset+30 : null, messages:entries.slice(offset,offset+30)};
+  }
+
   public diagnose(workspace?: string) { return this.getEngine(workspace).diagnoseProject(); }
 
   public async inspect(workspace?: string, section?: string) {

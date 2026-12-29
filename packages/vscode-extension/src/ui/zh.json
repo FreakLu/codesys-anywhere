@@ -200,5 +200,10 @@
   "Check the workspace and target before retrying.": "重试前核对工作区和目标工程。",
   "Review changes, then rebuild the working copy.": "先核对改动，再重新编译工作副本。",
   "Review the last build in Problems and verify the first reported location.": "查看“问题”面板并核对首个报错位置。",
-  "Review compiler messages in CODESYS.": "在 CODESYS 核对编译消息。"
+  "Review compiler messages in CODESYS.": "在 CODESYS 核对编译消息。",
+  "plcProbe": "登录状态探测",
+  "IDE_MESSAGES": "IDE 消息快照（可能含历史记录）",
+  "Check the IDE Messages view.": "在 CODESYS 消息窗口按来源核对，不等同于当前应用构建失败。",
+  "Check declaration, GVL qualification and library resolution. Trace task calls before changing shared POUs.": "核对标识符声明、GVL 限定名与库解析。在任务配置中追踪直接和间接调用，再决定是否修改共享 POU。",
+  "Bridge did not respond within 3 minutes. Check Windows dialogs, then choose Connect Workspace again.": "等待 Bridge 超过 3 分钟。请检查 Windows 弹窗，再点击连接工作区。"
 }
