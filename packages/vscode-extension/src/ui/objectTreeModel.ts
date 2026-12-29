@@ -138,7 +138,7 @@ export function buildObjectTreeNodes(
     if (hasConflict) {
       badges.push('CONFLICT');
     } else if (isQueued) {
-      badges.push('QUEUED');
+      badges.push('PENDING');
     }
 
     return {

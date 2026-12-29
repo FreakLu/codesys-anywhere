@@ -1,3 +1,4 @@
+import { indicators } from '../src/ui/statusFormatter';
 import { describe, expect, it } from 'vitest';
 import {
   AgentHeartbeat,
@@ -26,13 +27,25 @@ describe('VS Code Extension UI Models (Telemetry Webview, Abstract Object Tree, 
     safetyFirewall: 'offline_only_no_plc_execution',
   };
 
+  it('keeps offline, pending, locks and build progress independent', () => {
+    const state = createInitialRuntimeState();
+    state.syncState = 'queued_plc_online';
+    state.queuedRelPaths = ['Main.st'];
+    expect(indicators(state,null).bridge.label).toBe('OFFLINE');
+    expect(indicators(state,null).sync.tone).toBe('amber');
+    expect(indicators(state,{...sampleHeartbeat,plcOnline:null}).sync.tone).toBe('orange');
+    expect(indicators(state,sampleHeartbeat,true).build.tone).toBe('cyan');
+    state.syncState = 'conflict';
+    expect(indicators(state,null).sync.tone).toBe('rose');
+  });
+
   it('formats geek Status Bar pills across uninitialized, synced, PLC-locked, queued, and conflict states', () => {
     const baseState = createInitialRuntimeState();
     expect(formatStatusBarPills(false, baseState, null).syncText).toContain('CDS · INIT');
 
     const syncedState: EngineRuntimeState = {
       ...baseState,
-      syncState: 'synced',
+      syncState: 'synced', baseCommitSha: 'abc',
       buildState: 'passed',
       buildErrors: 0,
       buildWarnings: 2,

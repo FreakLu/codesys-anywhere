@@ -9,78 +9,47 @@ export interface StatusBarPresentation {
   buildSeverity: 'normal' | 'warning' | 'error';
 }
 
-export function formatStatusBarPills(
-  isConfigured: boolean,
-  state: EngineRuntimeState,
-  heartbeat: AgentHeartbeat | null
-): StatusBarPresentation {
-  if (!isConfigured) {
-    return {
-      syncText: '$(terminal) CDS · INIT',
-      syncTooltip: 'Click to initialize CODESYS Anywhere workspace & deploy agent scripts',
-      syncSeverity: 'normal',
-      buildText: '$(dash) 0E · 0W',
-      buildTooltip: 'Workspace not initialized yet',
-      buildSeverity: 'normal',
-    };
-  }
+type Tone = 'standby' | 'cyan' | 'emerald' | 'amber' | 'orange' | 'rose';
+function lamp(label: string, tone: Tone) { return {label, tone}; }
 
-  const conflictCount = Object.keys(state.conflicts || {}).length;
-  const queuedCount = (state.queuedRelPaths || []).length;
+export function indicators(s: EngineRuntimeState, hb: AgentHeartbeat | null, building = false, connecting = false) {
+  const bridge = hb ? lamp(/mock/i.test(hb.codesysVersion) ? 'MOCK' : 'ONLINE', 'emerald')
+    : connecting ? lamp('CONNECTING', 'cyan') : lamp('OFFLINE', 'standby');
+  const count = Object.keys(s.conflicts).length;
+  const pending = s.queuedRelPaths.length;
+  const suffix = pending ? ' [' + pending + ']' : '';
+  const mismatch = hb?.projectOpen && s.activeProjectPath && hb.openProjectPath !== s.activeProjectPath;
+  const sync = count || s.syncState === 'conflict' ? lamp('CONFLICT [' + count + ']', 'rose')
+    : hb?.projectOpen && hb.plcOnline !== false ? lamp((hb.plcOnline ? 'PLC-LOCKED' : 'PLC UNKNOWN') + suffix, 'orange')
+    : mismatch ? lamp('WRONG TARGET', 'rose')
+    : s.syncState === 'error' ? lamp('ERROR', 'rose')
+    : hb && s.syncState === 'syncing' ? lamp('SYNCING', 'cyan')
+    : pending ? lamp('PENDING' + suffix, 'amber')
+    : !hb ? lamp('OFFLINE', 'standby')
+    : !hb.projectOpen || !s.baseCommitSha ? lamp('CONNECT', 'standby')
+    : s.syncState === 'synced' ? lamp('SYNCED', 'emerald') : lamp('CHECK SYNC', 'amber');
+  const totals = s.buildErrors + 'E · ' + s.buildWarnings + 'W';
+  const build = building ? lamp('BUILDING', 'cyan')
+    : s.buildState === 'never_built' ? lamp('BUILD', 'standby')
+    : s.buildState === 'stale' || pending || count || mismatch || s.syncState !== 'synced' ? lamp('STALE · ' + totals, 'amber')
+    : s.buildState === 'failed' || s.buildErrors ? lamp('FAILED · ' + totals, 'rose')
+    : s.buildWarnings ? lamp(totals, 'amber') : lamp('PASSED', 'emerald');
+  return {bridge, sync, build};
+}
 
-  let syncText = '$(pulse) CDS · SYNCED';
-  let syncTooltip = 'CODESYS Anywhere: Synchronized with CODESYS baseline';
-  let syncSeverity: StatusBarPresentation['syncSeverity'] = 'normal';
-
-  if (state.syncState === 'syncing') {
-    syncText = '$(sync~spin) CDS · SYNCING';
-    syncTooltip = 'Executing 3-way Git-backed sync...';
-  } else if (conflictCount > 0 || state.syncState === 'conflict') {
-    syncText = `$(warning) CDS · CONFLICT [${conflictCount}]`;
-    syncTooltip = `${conflictCount} object(s) have overlapping edits. Click to resolve.`;
-    syncSeverity = 'error';
-  } else if (heartbeat?.plcOnline || state.syncState === 'queued_plc_online') {
-    syncText = `$(shield) CDS · PLC-LOCKED${queuedCount ? ` [${queuedCount}]` : ''}`;
-    syncTooltip = 'PLC is Online in CODESYS. Physical safety firewall active; local edits queued.';
-    syncSeverity = 'warning';
-  } else if (!heartbeat || state.syncState === 'queued_offline') {
-    syncText = queuedCount > 0 ? `$(history) CDS · QUEUED [${queuedCount}]` : '$(circle-outline) CDS · STANDBY';
-    syncTooltip =
-      queuedCount > 0
-        ? `CODESYS daemon offline; ${queuedCount} modified file(s) queued for auto-sync on reconnect.`
-        : 'CODESYS daemon standby (start Windows daemon or edit offline).';
-    syncSeverity = queuedCount > 0 ? 'warning' : 'normal';
-  } else if (state.syncState === 'error') {
-    syncText = '$(error) CDS · ERR';
-    syncTooltip = state.lastError || 'Last sync encountered an error';
-    syncSeverity = 'error';
-  }
-
-  const errs = state.buildErrors || 0;
-  const warns = state.buildWarnings || 0;
-  let buildText = `$(check) ${errs}E · ${warns}W`;
-  let buildSeverity: StatusBarPresentation['buildSeverity'] = 'normal';
-  let buildTooltip = 'Click to trigger CODESYS compiler check';
-
-  if (state.buildState === 'never_built') {
-    buildText = '$(play) BUILD';
-  } else if (errs > 0 || state.buildState === 'failed') {
-    buildText = `$(error) ${errs}E · ${warns}W`;
-    buildSeverity = 'error';
-    buildTooltip = `${errs} compiler error(s), ${warns} warning(s). Click to rebuild.`;
-  } else if (state.buildState === 'stale') {
-    buildText = `$(circle-filled) ${errs}E · ${warns}W`;
-    buildTooltip = 'Code changed since last build. Click to rebuild.';
-  } else if (warns > 0) {
-    buildText = `$(warning) 0E · ${warns}W`;
-  }
-
+export function formatStatusBarPills(configured: boolean, state: EngineRuntimeState,
+  heartbeat: AgentHeartbeat | null, building = false, connecting = false): StatusBarPresentation {
+  const {bridge, sync, build} = indicators(state, heartbeat, building, connecting);
+  const severity = (tone: Tone) => tone === 'rose' ? 'error' : tone === 'amber' || tone === 'orange' ? 'warning' : 'normal';
+  const icon = (tone: Tone) => ({emerald:'pulse', standby:'circle-outline', cyan:'sync~spin',
+    amber:'warning', orange:'shield', rose:'error'})[tone];
+  const prefix = bridge.label === 'ONLINE' || bridge.label === sync.label ? '' : bridge.label + ' · ';
   return {
-    syncText,
-    syncTooltip,
-    syncSeverity,
-    buildText,
-    buildTooltip,
-    buildSeverity,
+    syncText: configured ? '$(' + icon(sync.tone) + ') CDS · ' + prefix + sync.label : '$(terminal) CDS · INIT',
+    syncTooltip: configured ? 'Bridge ' + bridge.label + ' / Sync ' + sync.label + (state.lastError ? '\n' + state.lastError : '') : 'Get Started',
+    syncSeverity: severity(sync.tone),
+    buildText: '$(' + icon(build.tone) + ') ' + build.label,
+    buildTooltip: 'Last compiler check / ' + build.label,
+    buildSeverity: severity(build.tone),
   };
 }

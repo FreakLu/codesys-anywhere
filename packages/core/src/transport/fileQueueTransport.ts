@@ -57,7 +57,7 @@ export class FileQueueTransport implements AgentTransport {
         return null;
       }
       const ageMs = Date.now() - parsed.timestamp * 1000;
-      if (ageMs > budget) {
+      if (!Number.isFinite(ageMs) || ageMs < -2000 || ageMs > budget) {
         return null;
       }
       return parsed;
@@ -129,7 +129,7 @@ export class FileQueueTransport implements AgentTransport {
       id,
       ok: false,
       code: 'AGENT_TIMEOUT',
-      error: `CODESYS agent did not respond to "${action}" within ${budgetMs}ms`,
+      error: `CODESYS Bridge did not respond to "${action}" within ${budgetMs}ms`,
       timestamp: Date.now(),
     };
   }

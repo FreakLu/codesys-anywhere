@@ -18,7 +18,22 @@ import { formatStatusBarPills } from './ui/statusFormatter';
 import { ObjectTreeNode, buildObjectTreeNodes } from './ui/objectTreeModel';
 import { renderTelemetryHtml } from './ui/telemetryRenderer';
 
+
 let connecting = false;
+
+// Include unsaved source edits in all three views without adding drafts to the sync queue.
+function displayState(engine: ThreeWaySyncEngine) {
+  const state = engine.presentationState();
+  const paths = new Set(state.queuedRelPaths);
+  for (const doc of vscode.workspace.textDocuments) {
+    if (!doc.isDirty || doc.uri.scheme !== 'file' || !/\.st$/i.test(doc.uri.fsPath)) continue;
+    const rel = path.relative(engine.getSourceRoot(), doc.uri.fsPath);
+    if (!rel.startsWith('..') && !path.isAbsolute(rel)) paths.add(rel.split(path.sep).join('/'));
+  }
+  state.queuedRelPaths = [...paths];
+  return state;
+}
+
 const REMOTE_CONFLICT_SCHEME = 'codesys-anywhere-remote';
 
 class RemoteConflictContentProvider implements vscode.TextDocumentContentProvider {
@@ -74,7 +89,7 @@ class ObjectsTreeDataProvider implements vscode.TreeDataProvider<ObjectTreeNode>
       return [];
     }
     try {
-      return buildObjectTreeNodes(engine.getObjectMap(), engine.getState());
+      return buildObjectTreeNodes(engine.getObjectMap(), displayState(engine));
     } catch {
       return [];
     }
@@ -205,8 +220,8 @@ class TelemetryWebviewProvider implements vscode.WebviewViewProvider {
           hasWorkspace: true,
           isConfigured,
           config: engine.getConfig(),
-          state: engine.getState(),
-          heartbeat: engine.transport.getHeartbeat(),
+          state: displayState(engine),
+          heartbeat: engine.transport.getHeartbeat(), building: engine.building, connecting,
           objectCount,
         });
       }
@@ -338,13 +353,14 @@ export function activate(context: vscode.ExtensionContext): void {
     }
 
     const configured = isWorkspaceConfigured();
-    const state = engine.getState();
+    const state = displayState(engine);
     const hb = engine.transport.getHeartbeat();
-    const pills = formatStatusBarPills(configured, state, hb);
+    const pills = formatStatusBarPills(configured, state, hb, engine.building, connecting);
 
     syncStatusBar.text = pills.syncText;
     syncStatusBar.tooltip = pills.syncTooltip;
-    syncStatusBar.command = configured ? 'codesysAnywhere.syncNow' : 'codesysAnywhere.initWorkspace';
+    syncStatusBar.command = Object.keys(state.conflicts).length ? 'codesysAnywhere.openConflictDiff' : !configured ? 'codesysAnywhere.getStarted' :
+      (!hb?.projectOpen || !state.baseCommitSha) ? 'codesysAnywhere.connect' : 'codesysAnywhere.syncNow';
     syncStatusBar.backgroundColor =
       pills.syncSeverity === 'error'
         ? new vscode.ThemeColor('statusBarItem.errorBackground')

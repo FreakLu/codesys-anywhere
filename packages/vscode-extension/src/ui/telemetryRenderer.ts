@@ -1,3 +1,4 @@
+import { indicators } from './statusFormatter';
 import path from 'node:path';
 import {
   AgentHeartbeat,
@@ -13,6 +14,8 @@ export interface TelemetryViewSnapshot {
   config: WorkspaceConfig;
   state: EngineRuntimeState;
   heartbeat: AgentHeartbeat | null;
+  building?: boolean;
+  connecting?: boolean;
   objectCount: number;
 }
 
@@ -37,36 +40,8 @@ export function renderTelemetryHtml(snap: TelemetryViewSnapshot): string {
     objectCount,
   } = snap;
   const conflicts = Object.values(state.conflicts || {});
-  const queuedCount = (state.queuedRelPaths || []).length;
-
-  let ledClass = 'led-standby';
-  let statusBadge = 'STANDBY';
-
-  if (!hasWorkspace) {
-    ledClass = 'led-standby';
-    statusBadge = 'NO WORKSPACE';
-  } else if (!isConfigured) {
-    ledClass = 'led-standby';
-    statusBadge = 'UNINITIALIZED';
-  } else if (state.syncState === 'syncing') {
-    ledClass = 'led-cyan';
-    statusBadge = 'SYNCING';
-  } else if (conflicts.length > 0 || state.syncState === 'conflict') {
-    ledClass = 'led-rose';
-    statusBadge = `CONFLICT · ${conflicts.length}`;
-  } else if (heartbeat?.plcOnline || state.syncState === 'queued_plc_online') {
-    ledClass = 'led-amber';
-    statusBadge = 'PLC-ONLINE · LOCKED';
-  } else if (!heartbeat || state.syncState === 'queued_offline') {
-    ledClass = queuedCount > 0 ? 'led-amber' : 'led-standby';
-    statusBadge = queuedCount > 0 ? `OFFLINE · ${queuedCount} QUEUED` : 'DAEMON STANDBY';
-  } else if (state.syncState === 'error') {
-    ledClass = 'led-rose';
-    statusBadge = 'FAULT';
-  } else {
-    ledClass = 'led-emerald';
-    statusBadge = 'SYNCED';
-  }
+  const {bridge, sync, build} = indicators(state, heartbeat, snap.building, snap.connecting);
+  const badge = (item: typeof sync) => '<span class="pill"><span class="led led-' + item.tone + '"></span>' + esc(item.label) + '</span>';
 
   const rawTarget =
     heartbeat?.openProjectPath || state.activeProjectPath || config.projectFile || '';
@@ -83,10 +58,6 @@ export function renderTelemetryHtml(snap: TelemetryViewSnapshot): string {
     ? `base@${state.baseCommitSha.slice(0, 7)}`
     : 'base@none';
 
-  const daemonTag = heartbeat
-    ? `ONLINE · ${heartbeat.xmlFormat === 'sp15_lines' ? 'SP15' : 'SP16+'}`
-    : 'OFFLINE';
-
   const saveTag =
     state.projectSaveState === 'saved'
       ? 'SAVED'
@@ -94,19 +65,11 @@ export function renderTelemetryHtml(snap: TelemetryViewSnapshot): string {
         ? 'MEM-DIRTY'
         : '—';
 
-  const compilerTag =
-    state.buildState === 'never_built'
-      ? 'NOT BUILT'
-      : `${state.buildErrors}E · ${state.buildWarnings}W${state.buildState === 'stale' ? ' *' : ''}`;
-
-  const compilerClass =
-    state.buildErrors > 0 ? 'val-rose' : state.buildState === 'passed' ? 'val-emerald' : '';
-
   const noWorkspaceBody = `
     <div class="zero-card">
       <div class="zero-title">NO WORKSPACE MOUNTED</div>
-      <div class="zero-sub">Open a PLC workspace folder (e.g. <code>codesys-anywhere-demo</code>) to activate 3-way Git synchronization &amp; live telemetry.</div>
-      <button class="btn btn-primary" data-vscode-cmd="vscode.openFolder">OPEN WORKSPACE FOLDER</button>
+      <div class="zero-sub">Start from a saved project or template, or resume a workspace. Use one folder per window.</div>
+      <button class="btn btn-primary" data-cmd="getStarted">GET STARTED</button>
       <button class="btn" data-cmd="copyMcpConfig">⚡ COPY AI AGENT MCP JSON</button>
     </div>
   `;
@@ -115,7 +78,7 @@ export function renderTelemetryHtml(snap: TelemetryViewSnapshot): string {
     <div class="zero-card">
       <div class="zero-title">CODESYS ANYWHERE // V0.1</div>
       <div class="zero-sub">Git-isolated 3-way ST synchronization &amp; AI Agent MCP bridge. Zero legacy IDE friction.</div>
-      <button class="btn btn-primary" data-cmd="initWorkspace">INITIALIZE &amp; DEPLOY AGENT</button>
+      <button class="btn btn-primary" data-cmd="getStarted">GET STARTED</button>
       <button class="btn" data-cmd="copyMcpConfig">⚡ COPY AI AGENT MCP JSON</button>
     </div>
   `;
@@ -148,10 +111,10 @@ export function renderTelemetryHtml(snap: TelemetryViewSnapshot): string {
     : '';
 
   const launchDaemonStrip =
-    !heartbeat
+    !heartbeat || !heartbeat.projectOpen || !state.baseCommitSha
       ? `
     <div style="margin-bottom:6px;">
-      <button class="btn btn-primary" style="width:100%;" data-cmd="launchDaemon">▸ LAUNCH WINDOWS CODESYS DAEMON</button>
+      <button class="btn btn-primary" style="width:100%;" data-cmd="connect">CONNECT WORKSPACE</button>
     </div>
   `
       : '';
@@ -163,16 +126,16 @@ export function renderTelemetryHtml(snap: TelemetryViewSnapshot): string {
         <span class="v" title="${esc(rawTarget)}">${esc(targetBase)}</span>
       </div>
       <div class="cell">
-        <span class="k">DAEMON</span>
-        <span class="v">${esc(daemonTag)}</span>
+        <span class="k">BRIDGE</span>
+        <span class="v">${badge(bridge)}</span>
       </div>
       <div class="cell">
         <span class="k">BASELINE</span>
         <span class="v val-cyan">${esc(shortSha)}</span>
       </div>
       <div class="cell">
-        <span class="k">COMPILER</span>
-        <span class="v ${compilerClass}">${esc(compilerTag)}</span>
+        <span class="k">LAST BUILD</span>
+        <span class="v">${badge(build)}</span>
       </div>
       <div class="cell">
         <span class="k">OBJECTS / DISK</span>
@@ -184,6 +147,7 @@ export function renderTelemetryHtml(snap: TelemetryViewSnapshot): string {
     ${conflictSection}
     ${launchDaemonStrip}
 
+    <button class="btn btn-primary" style="width:100%;" data-cmd="verifyAndSave">SYNC, BUILD &amp; SAVE</button>
     <div class="action-grid">
       <button class="btn btn-primary" data-cmd="syncNow">⇄ SYNC</button>
       <button class="btn" data-cmd="build">⌘ BUILD</button>
@@ -222,7 +186,7 @@ export function renderTelemetryHtml(snap: TelemetryViewSnapshot): string {
     --surface: rgba(148, 163, 184, 0.06);
     --cyan: #38bdf8;
     --emerald: #34d399;
-    --amber: #fbbf24;
+    --amber: #facc15;
     --rose: #fb7185;
   }
   * { box-sizing: border-box; }
@@ -274,6 +238,7 @@ export function renderTelemetryHtml(snap: TelemetryViewSnapshot): string {
   }
   .led-emerald { background: var(--emerald); box-shadow: 0 0 6px var(--emerald); }
   .led-cyan { background: var(--cyan); box-shadow: 0 0 6px var(--cyan); }
+  .led-orange { background: #fb923c; box-shadow: 0 0 6px #fb923c; }
   .led-amber { background: var(--amber); box-shadow: 0 0 6px var(--amber); }
   .led-rose { background: var(--rose); box-shadow: 0 0 6px var(--rose); }
   .led-standby { background: var(--muted); opacity: 0.6; }
@@ -303,6 +268,7 @@ export function renderTelemetryHtml(snap: TelemetryViewSnapshot): string {
     letter-spacing: 0.08em;
     color: var(--muted);
   }
+  .v .pill { white-space: normal; flex-wrap: wrap; }
   .v {
     font-family: var(--mono);
     font-size: 11px;
@@ -445,8 +411,8 @@ export function renderTelemetryHtml(snap: TelemetryViewSnapshot): string {
 </head>
 <body>
   <div class="top-bar">
-    <span class="brand">CDS // TELEMETRY</span>
-    <span class="pill"><span class="led ${ledClass}"></span>${esc(statusBadge)}</span>
+    <span class="brand">CDS // SYNC</span>
+    ${isConfigured ? badge(sync) : 'GET STARTED'}
   </div>
   ${mainBody}
   <script nonce="${esc(nonce)}">
