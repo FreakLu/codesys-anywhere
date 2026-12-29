@@ -57,17 +57,17 @@ export function primaryAction(snap:TelemetryViewSnapshot):[string,string] {
   return ['verifyAndSave','Build and save'];
 }
 
-// Clockwise from the back of the top plane. Shared vertices keep the seams thin at 18px.
+// Insets leave a clear gap between adjacent faces, including during the sync animation.
 export const facets = [
-  'M12 2 17.5 5 12 8 6.5 5Z',
-  'M17.5 5 23 8 17.5 11 12 8Z',
-  'M23 8v6.5l-5.5 3V11Z',
-  'M17.5 11v6.5L12 20.5V14Z',
-  'M12 14v6.5l-5.5-3V11Z',
-  'M6.5 11v6.5L1 14.5V8Z',
-  'M1 8 6.5 5 12 8 6.5 11Z',
+  'M12 2.45 16.25 4.8 12 7.15 7.75 4.8Z',
+  'M18 5.75 22.25 8.1 18 10.45 13.75 8.1Z',
+  'M23.15 9.55v5.1l-4.3 2.35v-5.1Z',
+  'M17.15 12.85v5.1l-4.3 2.35v-5.1Z',
+  'M6.85 12.85v5.1l4.3 2.35v-5.1Z',
+  'M.85 9.55v5.1L5.15 17v-5.1Z',
+  'M6 5.75 10.25 8.1 6 10.45 1.75 8.1Z',
 ];
-export const centerFace = 'M12 8 17.5 11 12 14 6.5 11Z';
+export const centerFace = 'M12 9.05 16.25 11.4 12 13.75 7.75 11.4Z';
 
 function bridgeMark(tone:string, syncing:boolean) {
   return `<svg class="ideMark" viewBox="0 0 24 24" aria-hidden="true" data-syncing="${syncing}">
@@ -174,10 +174,10 @@ export function renderTelemetryHtml(snap:TelemetryViewSnapshot):string {
   .channel{gap:8px;margin:7px 0 3px;cursor:default}
   .endpoint{gap:5px;font-weight:500;font-size:.93em;white-space:nowrap}
   .editorMark,.ideMark,.statusGlyph{stroke-linecap:round;stroke-linejoin:round}
-  .editorMark{color:var(--vscode-charts-blue,#339bff);stroke-width:1.12}
-  .endpoint .ideMark{width:22px;height:22px;stroke-width:1.14;color:var(--vscode-foreground)}
-  .facet{fill:currentColor;fill-opacity:0;stroke-opacity:.8}
-  .centerFace{fill:currentColor;stroke:currentColor;stroke-width:.75}
+  .editorMark{color:var(--vscode-button-background,#385996);stroke-width:1.12}
+  .endpoint .ideMark{width:23px;height:23px;stroke-width:.8;color:var(--vscode-foreground)}
+  .facet{fill:currentColor;fill-opacity:0;stroke-opacity:.94}
+  .centerFace{fill:currentColor;stroke:currentColor;stroke-width:.55}
   .disconnected{color:#e03239}
   .statusGlyph{width:14px;height:14px;margin-right:4px;vertical-align:-2px;stroke-width:1.8}
   @keyframes orbit{0%,32%,100%{fill-opacity:0}9%{fill-opacity:1}19%{fill-opacity:.46}}
