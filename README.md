@@ -6,6 +6,10 @@ Edit IEC 61131-3 Structured Text in VS Code on Windows, macOS or Linux. CODESYS 
 
 **Start with a copy.** The guided workflow keeps your original file untouched. Save changes to the working copy and explicitly decide when to adopt it. This is an independent community project, unaffiliated with CODESYS Group.
 
+## 0.5.0 preview — project diagnosis
+
+Choose **Diagnose** in CODESYS Anywhere or use the CLI command `diagnose` or MCP tool `codesys_diagnose_project`. Offline reports only cover the local workspace and previous build. With the matching Bridge, review direct library dependencies, version differences, tasks without listed calls, repeated IEC addresses and incomplete sections. These are review hints. Verify device scope and vendor settings in CODESYS before acting. Diagnosis never syncs, builds or saves. Upgrade the workspace Bridge together with the extension.
+
 ## 0.4.0 preview — read before writing
 
 Upgrade both the VSIX and the workspace Bridge. Stop the old process, redeploy from the extension and restart. Use a private working copy. IDE writes are limited to detected 3.5.15.0 and the bundled simulator. Other builds are for read-only exploration. The new readers have synthetic test coverage, with real IDE acceptance pending. Older Bridge versions lack these tools.
