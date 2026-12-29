@@ -16,6 +16,7 @@ export interface TelemetryViewSnapshot {
   state: EngineRuntimeState;
   heartbeat: AgentHeartbeat | null;
   building?: boolean;
+  invalid?: boolean;
   busy?: boolean;
   dirty?: number;
   mismatch?: boolean;
@@ -51,7 +52,7 @@ export function primaryAction(snap:TelemetryViewSnapshot):[string,string] {
   if (!h.projectOpen || !s.baseCommitSha || snap.mismatch) return ['connect','Open CODESYS project'];
   if (snap.dirty) return ['','Save ST to continue'];
   if (s.syncState==='error') return ['diagnose','Diagnose project'];
-  if (indicators(s,h).build.tone==='rose') return ['problems','View build problems'];
+  if (indicators(s,h,false,false,snap.mismatch).build.tone==='rose') return ['problems','View build problems'];
   return ['verifyAndSave','Build and save'];
 }
 
@@ -63,7 +64,7 @@ function project(snap:TelemetryViewSnapshot) {
   const conflicts = Object.values(s.conflicts);
   const saved = !config.projectFile || !h?.projectOpen || snap.mismatch || typeof h.projectDirty!=='boolean'
     ? 'Save unknown' : h.projectDirty ? 'Project unsaved' : 'Project saved';
-  const syncText = snap.dirty ? tr('Unsaved ST')+' · '+snap.dirty : translateStatus(sync.label);
+  const syncText = snap.dirty && !conflicts.length && sync.tone!=='orange' && sync.tone!=='rose' ? tr('Unsaved ST')+' · '+snap.dirty : translateStatus(sync.label);
   const glyph = sync.tone==='emerald' ? 'M3 8l3 3 7-7' : sync.tone==='rose' || sync.tone==='orange'
     ? 'M8 2v7M8 12v2' : 'M2 6h12l-3-3m3 7H2l3 3';
   const hint = conflicts.length ? snap.draftHint || tr('Choose an object to review.')
@@ -83,7 +84,7 @@ function project(snap:TelemetryViewSnapshot) {
 }
 
 export function renderTelemetryHtml(snap:TelemetryViewSnapshot):string {
-  const body = snap.isConfigured ? project(snap) : `<div class="welcome">
+  const body = snap.invalid ? esc(snap.state.lastError) : snap.isConfigured ? project(snap) : `<div class="welcome">
     <p>${tr('Import a saved project or library. The original stays unchanged.')}</p>
     ${button('getStarted','Import CODESYS project',true,'copy')}
     ${snap.hasWorkspace?button('getStarted','Create a separate workspace',false,'separate'):''}
@@ -117,7 +118,7 @@ export function renderTelemetryHtml(snap:TelemetryViewSnapshot):string {
   .hint{margin:2px 0;color:var(--vscode-foreground)}
   .standby{color:var(--vscode-descriptionForeground)}
   .emerald{color:var(--vscode-testing-iconPassed)}
-  .cyan{color:var(--vscode-charts-blue)}
+  .cyan{color:var(--vscode-terminal-ansiCyan,var(--vscode-charts-blue))}
   .amber{color:var(--vscode-editorWarning-foreground)}
   .orange{color:var(--vscode-charts-orange)}
   .rose{color:var(--vscode-errorForeground)}
