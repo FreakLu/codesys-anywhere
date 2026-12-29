@@ -76,7 +76,7 @@ function project(snap:TelemetryViewSnapshot) {
     sync.tone==='emerald' ? 'emerald' : 'local';
   const remoteTone = !h ? bridge.tone : sync.tone==='orange' || snap.mismatch ? sync.tone : bridge.tone;
   const endpoint = (name:string,detail:string,tone:string,lit:boolean)=>
-    `<div class="endpoint"><strong><i aria-hidden="true" class="light ${tone} ${lit?'lit':''}"></i>${name}</strong><small>${esc(detail)}</small></div>`;
+    `<div class="endpoint"><i aria-hidden="true" class="light ${tone} ${lit?'lit':''}"></i><strong>${name}</strong><small>${esc(detail)}</small></div>`;
   const hint = conflicts.length ? snap.draftHint || tr('Choose an object to review.')
     : snap.mismatch ? tr('Check the open project in Windows.') :
       s.syncState==='error' ? tr('Sync stopped. Check the log before retrying.') :
@@ -120,25 +120,27 @@ export function renderTelemetryHtml(snap:TelemetryViewSnapshot):string {
   .target button{flex:1;min-width:0;white-space:nowrap;text-overflow:ellipsis;overflow:hidden;text-align:left;font-weight:600;padding-right:16px}
   svg{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.65;flex:none}
   .target svg{pointer-events:none;margin-left:-16px}
-  .channel{display:grid;grid-template-columns:minmax(0,1fr) minmax(28px,.52fr) minmax(0,1fr);align-items:center;
-    margin:5px 0 7px;padding:8px 3px 6px;border-radius:5px;cursor:default;
+  .channel{display:grid;grid-template-columns:minmax(0,1fr) minmax(32px,.65fr) minmax(0,1fr);align-items:center;
+    margin:3px 0 5px;padding:4px 3px;border-radius:4px;cursor:default;
     background:color-mix(in srgb,var(--vscode-foreground) 5%,transparent);
     border:1px solid var(--vscode-contrastBorder,color-mix(in srgb,var(--vscode-foreground) 12%,transparent))}
-  .endpoint{text-align:center;min-width:0}
-  .endpoint strong{display:flex;align-items:center;justify-content:center;gap:7px;font-size:.96em;font-weight:600}
-  .endpoint small{display:block;margin-top:2px;font-size:.9em;color:var(--vscode-descriptionForeground,inherit)}
-  .light{display:block;box-sizing:border-box;width:7px;height:7px;border:1px solid currentColor;border-radius:50%;flex:none;position:relative}
+  .endpoint{display:grid;grid-template-columns:5px minmax(0,auto);column-gap:6px;justify-self:center;
+    align-items:center;min-width:0;line-height:1.25;font-size:.92em}
+  .endpoint strong{font-weight:600}
+  .endpoint small{grid-column:2;font-size:.93em;color:var(--vscode-descriptionForeground,inherit)}
+  .endpoint:last-child{text-align:center}
+  .light{box-sizing:border-box;width:5px;height:5px;border:1px solid currentColor;border-radius:50%;position:relative}
   .local{color:var(--vscode-textLink-foreground,#61b6ff)}
-  .lit{background:radial-gradient(circle,#fff 0%,currentColor 75%);border-color:currentColor}
-  .lit::before{content:"";position:absolute;inset:-2px;background:currentColor;filter:blur(4px);opacity:.76;border-radius:50%}
-  .lit::after{content:"";position:absolute;inset:1px;background:#fff;border-radius:50%;opacity:.82}
-  .track{display:flex;align-items:center;gap:2px;justify-content:center}
-  .track:before,.track:after{content:"";flex:1;border-top:1px solid currentColor}
+  .lit{background:currentColor}
+  .lit::before{content:"";position:absolute;inset:-1px;background:currentColor;filter:blur(2px);opacity:.42;border-radius:50%}
+  .track{display:flex;align-items:center;gap:1px;justify-content:center}
+  .track svg{stroke-width:2}
+  .track:before,.track:after{content:"";flex:1;border-top:2px solid currentColor;opacity:.8}
   .offline .track:before,.offline .track:after{border-top-style:dashed}
-  @keyframes breathe{0%,100%{opacity:.38;transform:scale(.84)}50%{opacity:1;transform:scale(1.28)}}
-  @media(prefers-reduced-motion:no-preference){body:not(.vscode-reduce-motion) .working .lit::before{animation:breathe 2.4s ease-in-out infinite}}
-  @media(forced-colors:active){.lit{background:CanvasText}.lit::before,.lit::after{display:none}}
-  @media(max-width:240px){.channel{grid-template-columns:minmax(0,1fr) 28px minmax(0,1fr)}.endpoint strong{gap:5px;font-size:.91em}}
+  @keyframes breathe{0%,100%{opacity:.22}50%{opacity:.58;transform:scale(1.18)}}
+  @media(prefers-reduced-motion:no-preference){body:not(.vscode-reduce-motion) .working .lit::before{animation:breathe 2.6s ease-in-out infinite}}
+  @media(forced-colors:active){.lit{background:CanvasText}.lit::before{display:none}}
+  @media(max-width:240px){.channel{grid-template-columns:minmax(0,1fr) 28px minmax(0,1fr)}.endpoint{column-gap:4px;font-size:.87em}}
   .status,.hint,.build{text-align:center;font-size:.95em}
   .hint{margin:2px 0;color:var(--vscode-foreground)}
   .standby{color:var(--vscode-descriptionForeground)}

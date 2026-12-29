@@ -15,8 +15,8 @@ function track(kind:RecordEntry['kind']) {
   return `<svg width="36" height="24" aria-hidden="true" stroke="currentColor" fill="none">
     <path opacity=".42" d="M5 0v24M29 0v24"/>
     <path d="M8 12h4m10 0h4${out || incoming ? ' M12 12h10' : ''}"/>
-    <circle cx="5" cy="12" r="3" fill="${out || both ? 'currentColor':'var(--bg)'}"/>
-    <circle cx="29" cy="12" r="3" fill="${incoming || both ? 'currentColor':'var(--bg)'}"/>
+    <circle cx="5" cy="12" r="2.25" fill="${out || both ? 'currentColor':'var(--bg)'}"/>
+    <circle cx="29" cy="12" r="2.25" fill="${incoming || both ? 'currentColor':'var(--bg)'}"/>
     <path d="${glyph}" stroke-width="1.5"/></svg>`;
 }
 
@@ -83,7 +83,8 @@ export class HistoryView implements vscode.WebviewViewProvider {
       summary,button{display:flex;align-items:center;gap:6px;cursor:pointer;padding:0 10px 0 8px}
       button{background:none;border:none;color:inherit;font:inherit;width:100%;padding-left:50px;height:24px}
       span{flex:1;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;text-align:left}
-      svg{color:var(--vscode-charts-blue);flex:none}
+      svg{color:var(--vscode-charts-blue);flex:none;overflow:visible}
+      @media(forced-colors:none){circle[fill="currentColor"]{filter:drop-shadow(0 0 2px color-mix(in srgb,currentColor 42%,transparent))}}
       time,header{color:var(--vscode-descriptionForeground);font-variant-numeric:tabular-nums}
       header{padding:3px 9px;font-size:.92em}
       summary:hover,button:hover{background:var(--vscode-list-hoverBackground)}
