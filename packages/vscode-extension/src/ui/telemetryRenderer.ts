@@ -57,17 +57,17 @@ export function primaryAction(snap:TelemetryViewSnapshot):[string,string] {
   return ['verifyAndSave','Build and save'];
 }
 
-// Insets leave a clear gap between adjacent faces, including during the sync animation.
+// A ~1.1 unit seam leaves a hairline of negative space after the 0.8 unit strokes.
 export const facets = [
-  'M12 2.45 16.25 4.8 12 7.15 7.75 4.8Z',
-  'M18 5.75 22.25 8.1 18 10.45 13.75 8.1Z',
-  'M23.15 9.55v5.1l-4.3 2.35v-5.1Z',
-  'M17.15 12.85v5.1l-4.3 2.35v-5.1Z',
-  'M6.85 12.85v5.1l4.3 2.35v-5.1Z',
-  'M.85 9.55v5.1L5.15 17v-5.1Z',
-  'M6 5.75 10.25 8.1 6 10.45 1.75 8.1Z',
+  'M12 2.13 16.86 4.8 12 7.47 7.14 4.8Z',
+  'M18 5.43 22.86 8.1 18 10.77 13.14 8.1Z',
+  'M23.45 9.03V15L18.55 17.7V11.73Z',
+  'M17.45 12.33V18.3L12.55 21V15.03Z',
+  'M6.55 12.33V18.3L11.45 21V15.03Z',
+  'M.55 9.03V15L5.45 17.7V11.73Z',
+  'M6 5.43 10.86 8.1 6 10.77 1.14 8.1Z',
 ];
-export const centerFace = 'M12 9.05 16.25 11.4 12 13.75 7.75 11.4Z';
+export const centerFace = 'M12 8.63 17.04 11.4 12 14.17 6.96 11.4Z';
 
 function bridgeMark(tone:string, syncing:boolean) {
   return `<svg class="ideMark" viewBox="0 0 24 24" aria-hidden="true" data-syncing="${syncing}">
