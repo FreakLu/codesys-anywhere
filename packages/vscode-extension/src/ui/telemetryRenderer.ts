@@ -108,10 +108,9 @@ function project(snap:TelemetryViewSnapshot) {
     (sync.tone==='emerald' || sync.tone==='cyan' || sync.tone==='amber');
   const syncing = !!healthy && sync.label==='SYNCING' && !snap.building;
   const tone = snap.dirty && !urgent && sync.label!=='SYNCING' ? 'amber' : sync.tone;
-  const centerTone = !h ? (snap.connecting?'cyan':'disconnected') : tone;
-  const localTone = snap.dirty || s.queuedRelPaths.length ? 'amber' : !s.baseCommitSha ? 'standby' :
-    sync.tone==='emerald' ? 'emerald' : 'local';
-  const remoteTone = !h ? bridge.tone : sync.tone==='orange' || snap.mismatch ? sync.tone : bridge.tone;
+  // Online, one sync tone drives the whole link. Offline, keep local edits distinct from the absent peer.
+  const remoteTone = h ? tone : snap.connecting ? 'cyan' : 'disconnected';
+  const localTone = h || tone!=='standby' ? tone : s.baseCommitSha ? 'local' : 'standby';
   const switchLabel = tr(config.projectFile?'Switch project':'Choose project');
   const canSync = !!h?.projectOpen && h.plcOnline===false && h.writeCompatible===true &&
     !!config.projectFile && !working && !snap.dirty && !!s.baseCommitSha && !snap.mismatch && !conflicts.length;
@@ -130,12 +129,12 @@ function project(snap:TelemetryViewSnapshot) {
   <div class="channel ${working?'working':''} ${!h?'offline':''}" role="group" aria-label="${esc(linkLabel)}" title="${esc(linkLabel)}">
     <span class="endpoint"><svg class="editorMark" viewBox="0 0 16 16" aria-hidden="true">
       <path d="M1 5 3 3.5 5.8 5.7 11.8 1 15 2.5V13.5L11.8 15 5.8 10.3 3 12.5 1 11 4 8Z M7.6 8 11.8 5V11Z M11.8 1V15"/></svg>VS Code</span>
-    <div class="track ${!h?'standby':sync.tone}" aria-hidden="true">
+    <div class="track ${h?tone:'standby'}" aria-hidden="true">
       <i class="light ${localTone} lit"></i>
       <div class="wire">${healthy?'<i class="signal"></i>':''}</div>
       <i class="light ${remoteTone} ${h?'lit':''}"></i>
     </div>
-    <span class="endpoint">${bridgeMark(centerTone,syncing)}CODESYS</span>
+    <span class="endpoint">${bridgeMark(remoteTone,syncing)}CODESYS</span>
   </div>
   <div class="status" role="status"><span class="${tone}">${statusGlyph(tone==='amber'?'PENDING':sync.label,tone)}${esc(activity)}</span> · ${tr(saved)}</div>
   ${hint?`<div class="hint">${esc(hint)}</div>`:''}

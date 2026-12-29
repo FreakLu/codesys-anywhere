@@ -51,7 +51,7 @@ it('offers a direct import, alternate location and resume, escapes names and avo
 
 it('lights only live endpoints and respects reduced motion',()=>{
   const offline=renderTelemetryHtml({...base,heartbeat:null});
-  expect(offline).toContain('class="light standby "');
+  expect(offline).toContain('class="light disconnected "');
   expect(offline).toContain('Offline editing');
   const connecting=renderTelemetryHtml({...base,heartbeat:null,connecting:true});
   expect(connecting).toContain('class="channel working offline"');
@@ -100,4 +100,30 @@ it('uses one status face and lights the seven perimeter faces only while synchro
   expect(offline).toContain('class="centerFace disconnected"');
   expect(offline).toContain('data-syncing="false"');
   expect(renderTelemetryHtml({...base,heartbeat:{...heartbeat,plcOnline:true}})).toContain('class="centerFace orange"');
+});
+
+it.each<[Partial<TelemetryViewSnapshot>,string]>([
+  [{state:{...state,queuedRelPaths:['Main.st']}},'amber'],
+  [{dirty:1},'amber'],
+  [{state:{...state,syncState:'syncing'}},'cyan'],
+  [{state:{...state,syncState:'conflict'}},'rose'],
+  [{state:{...state,syncState:'error'}},'rose'],
+  [{heartbeat:{...heartbeat,plcOnline:null}},'orange'],
+  [{mismatch:true},'rose'],
+  [{heartbeat:{...heartbeat,projectOpen:false}},'standby'],
+  [{},'emerald'],
+])('keeps both lights, line, logo and status in sync for %j', (change,tone)=>{
+  const html=renderTelemetryHtml({...base,...change});
+  expect(html.split('class="light '+tone+' lit"')).toHaveLength(3);
+  expect(html).toContain('class="track '+tone+'"');
+  expect(html).toContain('class="centerFace '+tone+'"');
+  expect(html).toContain('role="status"><span class="'+tone+'"');
+});
+
+it('keeps queued work visible when the remote light disconnects',()=>{
+  const html=renderTelemetryHtml({...base,heartbeat:null,state:{...state,queuedRelPaths:['Main.st']}});
+  expect(html).toContain('class="light amber lit"');
+  expect(html).toContain('class="light disconnected "');
+  expect(html).toContain('class="centerFace disconnected"');
+  expect(html).not.toContain('class="signal"');
 });
