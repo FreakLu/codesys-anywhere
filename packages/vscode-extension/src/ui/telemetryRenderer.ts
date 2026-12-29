@@ -9,7 +9,7 @@ import {
 
 export interface TelemetryViewSnapshot {
   nonce: string;
-  sidebar?: {session:string;html:string;css:string;script:string};
+  sidebar?: {session:string;share?:number;html:string;css:string;script:string};
   cspSource?: string;
   hasWorkspace?: boolean;
   isConfigured: boolean;
@@ -153,7 +153,7 @@ export function renderTelemetryHtml(snap:TelemetryViewSnapshot):string {
   @media(max-width:240px){body{padding:3px 8px}}
   @media(min-width:360px){body{padding-inline:18px}}
   ${snap.sidebar?.css||''}
-  </style></head><body><main>${body}</main>${snap.sidebar?'<nav data-session="'+esc(snap.sidebar.session)+'">'+snap.sidebar.html+'</nav>':''}
+  </style></head><body><main>${body}</main>${snap.sidebar?'<nav data-share="'+esc(snap.sidebar.share)+'" data-session="'+esc(snap.sidebar.session)+'">'+snap.sidebar.html+'</nav>':''}
   <script nonce="${snap.nonce}">
   const api=acquireVsCodeApi();
   document.querySelectorAll('button[data-command]').forEach(b=>b.onclick=()=>api.postMessage({command:b.dataset.command,arg:b.dataset.arg||undefined}));

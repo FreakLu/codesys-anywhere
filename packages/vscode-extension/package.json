@@ -77,7 +77,7 @@
           "name": "%codesysAnywhere.history%",
           "type": "webview",
           "when": "codesysAnywhere.configured && config.codesysAnywhere.nativeSections",
-          "visibility": "collapsed"
+          "initialSize": 5
         },
         {
           "id": "codesysAnywhere.checks",

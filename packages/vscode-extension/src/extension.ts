@@ -156,6 +156,7 @@ function findNode(nodes:ObjectTreeNode[], key:string):ObjectTreeNode|undefined {
 
 class TelemetryWebviewProvider implements vscode.WebviewViewProvider {
   private view?: vscode.WebviewView;
+  private readonly initialShare:number;
   private readonly session = crypto.randomBytes(8).toString('hex');
   private lastTemplateWithoutNonce = '';
 
@@ -163,10 +164,13 @@ class TelemetryWebviewProvider implements vscode.WebviewViewProvider {
     private readonly extensionUri: vscode.Uri,
     private readonly getWorkspaceRoot: () => string | null,
     private readonly getEngine: () => ThreeWaySyncEngine | null,
+    private readonly workspaceState:vscode.Memento,
     private readonly history:HistoryView,
     private readonly tree:ObjectsTreeDataProvider,
     private readonly draftHint: (engine:ThreeWaySyncEngine)=>string|undefined
-  ) {}
+  ) {
+    this.initialShare=workspaceState.get<number>('sidebar.objectShare',62);
+  }
 
   public resolveWebviewView(webviewView: vscode.WebviewView): void {
     this.view = webviewView;
@@ -176,7 +180,12 @@ class TelemetryWebviewProvider implements vscode.WebviewViewProvider {
       localResourceRoots: [this.extensionUri],
     };
     webviewView.webview.onDidReceiveMessage(
-      (msg: { command?: string; arg?: string; key?:string; visible?:boolean; sha?:string; index?:number }) => {
+      (msg: { command?: string; arg?: string; key?:string; visible?:boolean; share?:number; sha?:string; index?:number }) => {
+        if (msg?.command==='saveSplit') {
+          if (typeof msg.share==='number' && msg.share>=10 && msg.share<=90)
+            void this.workspaceState.update('sidebar.objectShare',msg.share);
+          return;
+        }
         if (msg?.command==='history') {
           this.history.embed(msg.visible ? html=>void webviewView.webview.postMessage({command:'records',html}) : undefined);
           return;
@@ -243,7 +252,7 @@ class TelemetryWebviewProvider implements vscode.WebviewViewProvider {
           hasWorkspace: true,
           isConfigured,
           sidebar:isConfigured && !nativeSections() ? {
-            session:this.session,
+            session:this.session,share:this.initialShare,
             html:sidebar(this.tree.getChildren(), key=>this.view!.webview.asWebviewUri(vscode.Uri.joinPath(
               this.extensionUri,'resources','icons',vscode.window.activeColorTheme.kind===vscode.ColorThemeKind.Light?'light':'dark',key+'.svg')).toString()),
             css:sidebarCss,script:sidebarScript
@@ -381,7 +390,7 @@ export function activate(context: vscode.ExtensionContext): void {
     context.extensionUri,
     getWorkspaceRoot,
     () => engine,
-    history,treeProvider,
+    context.workspaceState,history,treeProvider,
     active=>{ const conflicts=Object.values(active.getState().conflicts); return conflicts.length===1 ? tr(statusFor(active,conflicts[0])) : undefined; }
   );
 
@@ -1152,7 +1161,10 @@ export function activate(context: vscode.ExtensionContext): void {
   if (isWorkspaceConfigured() && vscode.workspace.getConfiguration('codesysAnywhere').get('showOnStartup',true)) {
     void (async()=>{
       await vscode.commands.executeCommand('codesysAnywhere.telemetryView.focus',{preserveFocus:true});
-      if (nativeSections()) await vscode.commands.executeCommand('codesysAnywhere.objectsView.focus',{preserveFocus:true});
+      if (nativeSections()) {
+        await vscode.commands.executeCommand('codesysAnywhere.history.focus',{preserveFocus:true});
+        await vscode.commands.executeCommand('codesysAnywhere.objectsView.focus',{preserveFocus:true});
+      }
     })().catch(error=>output.appendLine('[Sidebar] '+String(error)));
   }
   const once = 'openOnce:' + getWorkspaceRoot();

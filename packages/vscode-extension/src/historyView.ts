@@ -80,18 +80,23 @@ export class HistoryView implements vscode.WebviewViewProvider {
         path.basename(file.file)+' · '+sha.slice(0,8));
   }
 
+  private rendered?:string|null;
   private embedded?: (html:string)=>void;
   embed(update?: (html:string)=>void) {
     this.embedded = update;
-    if (update) void this.refresh(true);
+    if (update) void this.refresh(this.rendered===null,true);
   }
 
-  async refresh(force=false) {
+  async refresh(force=false,replay=false) {
     const view = this.view;
     const engine = this.engine();
     if ((!view?.visible && !this.embedded) || !engine) return;
-    const revision = engine.workspaceRoot+'@'+engine.getState().baseCommitSha;
-    if (!force && this.revision===revision) return;
+    const revision = JSON.stringify([engine.workspaceRoot,engine.getConfig().sourceDir,engine.getState().baseCommitSha]);
+    if (!force && this.revision===revision) {
+      if (replay && this.rendered) this.embedded?.(this.rendered);
+      return;
+    }
+    this.rendered=undefined;
     this.revision=revision;
     const nonce=randomBytes(16).toString('hex');
     try {
@@ -101,6 +106,7 @@ export class HistoryView implements vscode.WebviewViewProvider {
       const content = `<header>${records.length?'VS Code · CODESYS':tr('ST changes appear after sync.')}</header>
       ${records.map(row).join('')}
 `;
+      this.rendered=content;
       this.embedded?.(content);
       if (!view?.visible) return;
       view.webview.html = `<!doctype html><html><head><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'nonce-${nonce}'; script-src 'nonce-${nonce}'">
@@ -119,6 +125,7 @@ export class HistoryView implements vscode.WebviewViewProvider {
     } catch {
       if (view!==this.view || revision!==this.revision) return;
       const message = esc(tr('History unavailable. Check Git and reopen this view.'));
+      this.rendered=null;
       this.embedded?.(message);
       if (view?.visible) view.webview.html=message;
     }

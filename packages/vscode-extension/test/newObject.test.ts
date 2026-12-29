@@ -56,12 +56,14 @@ it('blocks a changed workspace, an unknown PLC state and duplicate names',async(
   expect(ui.showWarningMessage).toHaveBeenCalledTimes(3);
 });
 
-it('opens the tree first and keeps the other sections collapsed',()=>{
+it('opens objects and history with a keyboard accessible divider',()=>{
   const html=renderTelemetryHtml({nonce:'test',config:createDefaultWorkspaceConfig('/workspace'),
     isConfigured:true,state:createInitialRuntimeState(),heartbeat:null,objectCount:0,
     sidebar:{session:'test',html:sidebar([],()=>''),css:sidebarCss,script:sidebarScript}});
   expect(html).toContain('aria-controls="objects" aria-expanded="true"');
-  for(const id of ['history','checks','tools']) expect(html).toContain('aria-controls="'+id+'" aria-expanded="false"');
+  expect(html).toContain('aria-controls="history" aria-expanded="true"');
+  expect(html).toContain('role="separator" tabindex="0"');
+  for(const id of ['checks','tools']) expect(html).toContain('aria-controls="'+id+'" aria-expanded="false"');
   expect(html).not.toContain('radial-gradient');
   expect(html).toContain('data-command="createObject"');
   expect(()=>new Function(sidebarScript)).not.toThrow();

@@ -9,8 +9,9 @@ export const sidebarCommands = new Set(choices.map(c=>c[2]).filter(Boolean));
 
 const arrow = '<svg class="arrow" viewBox="0 0 16 16"><path d="M6 3l5 5-5 5"/></svg>';
 function section(id:string,title:string,body:string,tools='') {
-  return `<section><div class="heading"><button class="toggle" aria-controls="${id}" aria-expanded="${id==='objects'}">${arrow}<b>${tr(title)}</b></button>${tools}</div>
-    <div id="${id}" class="pane" ${id==='objects'?'':'hidden'}>${body}</div></section>`;
+  const expanded = id==='objects' || id==='history';
+  return `<section><div class="heading"><button class="toggle" aria-controls="${id}" aria-expanded="${expanded}">${arrow}<b>${tr(title)}</b></button>${tools}</div>
+    <div id="${id}" class="pane" ${expanded?'':'hidden'}>${body}</div></section>`;
 }
 
 function row(node:ObjectTreeNode,icon:(key:string)=>string):string {
@@ -35,6 +36,9 @@ export function sidebar(nodes:ObjectTreeNode[],icon:(key:string)=>string) {
     ['search','Find ST object','M12 7a5 5 0 1 1-10 0 5 5 0 1 1 10 0m-1 4 4 4']]
     .map(([cmd,title,d])=>`<button class="tool" data-command="${cmd}" title="${tr(title)}" aria-label="${tr(title)}"><svg viewBox="0 0 16 16"><path d="${d}"/></svg></button>`).join('');
   return section('objects','Project objects',nodes.map(n=>row(n,icon)).join('') || '<p>'+tr('Sync to load project objects.')+'</p>',tools)
+    +`<div class="split"><div role="separator" tabindex="0" aria-orientation="horizontal"
+      aria-label="${tr('Resize project objects and history')}" title="${tr('Drag to resize · Double-click to reset')}"
+      aria-controls="objects history" aria-valuemin="10" aria-valuemax="90"></div></div>`
     +section('history','Sync history',tr('Loading history…'))
     +section('checks','Project checks',list(false))+section('tools','Tools and settings',list(true));
 }
@@ -42,29 +46,38 @@ export function sidebar(nodes:ObjectTreeNode[],icon:(key:string)=>string) {
 export const sidebarCss = `
 body:has(section){padding:0;display:flex;flex-direction:column;height:100vh;overflow:hidden}
 body:has(section) main{padding:3px 10px;max-height:55vh;overflow:auto;flex:none}
-nav{overflow:auto;--bg:var(--vscode-sideBar-background)}
+nav{display:flex;flex-direction:column;flex:1;min-height:0;overflow:auto;--bg:var(--vscode-sideBar-background)}
 .heading,.line,nav button{display:flex;align-items:center;min-width:0;gap:4px}
 .heading{background:var(--vscode-sideBarSectionHeader-background);color:var(--vscode-sideBarSectionHeader-foreground);
-  border-top:1px solid var(--vscode-sideBarSectionHeader-border,transparent);padding:0 7px 0 4px}
+  border-top:1px solid var(--vscode-sideBarSectionHeader-border,transparent);padding:0 4px;flex:none}
 .heading .toggle,.file,.line .toggle:has(img){flex:1;min-width:0}
-.heading .toggle{font-size:.93em;min-height:26px;text-align:left}
+.heading .toggle{padding:0;border:0;gap:5px;font-size:.93em;min-height:26px;text-align:left}
 .toggle[aria-expanded=true] .arrow{transform:rotate(90deg)}
 .tool{padding:2px}
 .tool:hover{background:var(--vscode-toolbar-hoverBackground)}
-.pane{overflow:auto;max-height:44vh}
-#objects{max-height:max(84px,calc(100vh - var(--projectHeight,160px) - 116px))}
-nav:has(section:not(:first-child) .pane:not([hidden])) #objects{max-height:30vh}
+section{display:contents}
+.pane{overflow:auto;flex:none;max-height:26vh}
+#objects,#history{min-height:58px;max-height:none}
+#objects{flex:var(--share,62) 1 0px}
+#history{flex:calc(100 - var(--share,62)) 1 0px}
+.split{position:relative;flex:none;height:0;z-index:1}
+nav:has(#history[hidden],#objects[hidden]) .split{display:none}
+[role=separator]{position:absolute;top:-4px;left:0;right:0;height:9px;cursor:row-resize;touch-action:none;outline:none}
+[role=separator]::before{content:"";display:block;margin-top:4px;height:1px;background:var(--vscode-sideBarSectionHeader-border,var(--vscode-widget-border))}
+[role=separator]:is(:hover,:focus-visible,.drag)::before{margin-top:3px;height:3px;background:var(--vscode-sash-hoverBorder,var(--vscode-focusBorder))}
+nav:has(.drag){user-select:none}
 .branch{padding-left:12px}
-.line{padding:0 6px;gap:0}
+.line{padding:0 4px;gap:0}
+.line button{border:none;gap:5px}
 .line button,.entry,nav summary{min-height:23px;padding-block:0}
 .line img{height:16px;width:16px}
-.leaf{padding-left:18px}
+.leaf{padding-left:16px}
 .line span{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
 .line small{color:var(--vscode-descriptionForeground)}
 .line:hover,.entry:hover,nav summary:hover{background:var(--vscode-list-hoverBackground)}
 .line:focus-within{background:var(--vscode-list-inactiveSelectionBackground)}
-.entry,nav summary{padding-left:22px;text-align:left;cursor:pointer;width:100%;box-sizing:border-box}
-nav details .entry{padding-left:34px}
+.entry,nav summary{padding-left:25px;text-align:left;cursor:pointer;width:100%;box-sizing:border-box}
+nav details .entry{padding-left:37px}
 nav p{padding:0 12px}
 #history{ ${historyCss} }
 #history svg{width:36px;height:24px;stroke-width:1}
@@ -78,13 +91,45 @@ if(nav){
   if(state.session!==nav.dataset.session){
     state.session=nav.dataset.session;
     state.objects=true;
+    state.history=true;
+    state.historyScroll=0;
     state.scroll=0;
   }
   const save=()=>api.setState(state);
   save();
   const historyPane=document.getElementById('history');
   const loadHistory=()=>api.postMessage({command:'history',visible:!historyPane.hidden});
-  new ResizeObserver(([entry])=>nav.style.setProperty('--projectHeight',Math.ceil(entry.target.offsetHeight)+'px')).observe(document.querySelector('main'));
+  const objects=document.getElementById('objects');
+  const grip=nav.querySelector('[role=separator]');
+  function resize(percent){
+    state.share=Math.min(90,Math.max(10,Math.round(percent)));
+    nav.style.setProperty('--share',state.share);
+    grip.setAttribute('aria-valuenow',state.share);
+  }
+  function persist(){
+    save();
+    api.postMessage({command:'saveSplit',share:state.share});
+  }
+  resize(state.share||Number(nav.dataset.share)||62);
+  let drag;
+  grip.onpointerdown=e=>{
+    if(e.button!==0 || drag) return;
+    grip.setPointerCapture(e.pointerId);
+    grip.classList.add('drag');
+    drag={id:e.pointerId,y:e.clientY,height:objects.offsetHeight,total:objects.offsetHeight+historyPane.offsetHeight};
+  };
+  grip.onpointermove=e=>{
+    if(drag && drag.id===e.pointerId && drag.total)
+      resize(100*(drag.height+e.clientY-drag.y)/drag.total);
+  };
+  grip.onlostpointercapture=()=>{drag=undefined;grip.classList.remove('drag');persist()};
+  grip.ondblclick=()=>{resize(62);persist()};
+  grip.onkeydown=e=>{
+    if(!['ArrowUp','ArrowDown','Home','End','Enter'].includes(e.key)) return;
+    e.preventDefault();
+    resize(({Home:10,End:90,Enter:62})[e.key]??state.share+(e.key==='ArrowUp'?-5:5));
+    persist();
+  };
   for(const button of nav.querySelectorAll('.toggle')){
     const key=button.getAttribute('aria-controls');
     const pane=document.getElementById(key);
@@ -100,7 +145,6 @@ if(nav){
     };
   }
   for(const b of nav.querySelectorAll('[data-node]')) b.onclick=()=>api.postMessage({command:'node',key:b.dataset.node});
-  const objects=document.getElementById('objects');
   objects.scrollTop=state.scroll||0;
   objects.onscroll=()=>{state.scroll=objects.scrollTop;save()};
   window.addEventListener('message',({data})=>{
@@ -110,6 +154,8 @@ if(nav){
       d.open=!!state[d.id];
       d.ontoggle=()=>{state[d.id]=d.open;save()};
     }
+    historyPane.scrollTop=state.historyScroll||0;
+    historyPane.onscroll=()=>{state.historyScroll=historyPane.scrollTop;save()};
     for(const b of historyPane.querySelectorAll('button')) b.onclick=()=>api.postMessage({command:'diff',sha:b.parentElement.id,index:Number(b.dataset.file)});
   });
 }

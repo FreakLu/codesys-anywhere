@@ -374,5 +374,7 @@
   "Project checks": "工程检查",
   "Tools and settings": "工具与设置",
   "Sync to load project objects.": "完成同步后，这里会显示工程对象。",
-  "Loading history…": "正在读取同步历史…"
+  "Loading history…": "正在读取同步历史…",
+  "Resize project objects and history": "调整工程对象与同步历史的高度",
+  "Drag to resize · Double-click to reset": "拖动调整高度 · 双击恢复默认比例"
 }
