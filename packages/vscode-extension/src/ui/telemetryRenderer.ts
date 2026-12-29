@@ -214,14 +214,19 @@ export function renderTelemetryHtml(snap:TelemetryViewSnapshot):string {
   const api=acquireVsCodeApi();
   document.querySelectorAll('button[data-command]').forEach(b=>b.onclick=()=>api.postMessage({command:b.dataset.command,arg:b.dataset.arg||undefined}));
   const signal=document.querySelector('.signal');
+  // Sample fresh heartbeats without stacking animations or changing Bridge polling.
+  let nextPulseAt=0;
   if(signal) window.addEventListener('message',({data})=>{
     if(data?.command!=='heartbeat' || document.hidden || document.body.classList.contains('vscode-reduce-motion') ||
        !matchMedia('(prefers-reduced-motion:no-preference)').matches) return;
+    const now=performance.now();
+    if(now<nextPulseAt) return;
+    nextPulseAt=now+4600;
     signal.animate([{transform:'translateX(80%)',opacity:0},{opacity:1,offset:.3},
-      {opacity:.85,offset:.68},{transform:'translateX(-80%)',opacity:0}],{duration:2150,easing:'ease-in-out'});
+      {opacity:.85,offset:.68},{transform:'translateX(-80%)',opacity:0}],{duration:3850,easing:'ease-in-out'});
     for(const lamp of document.querySelectorAll('.track .lit')){
       lamp.animate([{boxShadow:'0 0 0 transparent'},{boxShadow:'0 0 5px currentColor'},{boxShadow:'0 0 0 transparent'}],
-        {duration:1050,delay:lamp.previousElementSibling?0:1180});
+        {duration:3200,delay:lamp.previousElementSibling?0:900,easing:'ease-in-out'});
     }
   });
   ${snap.sidebar?.script||''}
