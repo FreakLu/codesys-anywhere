@@ -1,0 +1,36 @@
+name: Offline release checks
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  verify:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Provide python3 for the simulator on Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $python = (Get-Command python.exe).Source
+          $target = Join-Path (Split-Path $python) 'python3.exe'
+          if (-not (Test-Path $target)) { Copy-Item $python $target }
+      - run: npm ci
+      - run: npm run build
+      - run: npx tsc -p packages/vscode-extension --noEmit
+      - run: npm test
+      - run: npm run package:vsix
+      - run: python3 scripts/prepare-release.py
