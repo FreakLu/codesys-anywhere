@@ -31,3 +31,9 @@
 工程检查使用既有只读快照，任务按名称列出候选程序，I/O 按完整路径关联参数。MCP 支持单分区搜索和分页。模拟 Bridge、重名候选、地址隔离、空结果、转义及合成页面筛选已验证。未用真实工程验证配置覆盖率，不推断实际执行或设备动作。
 
 公开素材使用合成工程。仓库根目录执行 `node scripts/render-readme.mjs` 可生成同步、历史静态图和 15 秒 GIF，需要 Chromium 和 FFmpeg。工程检查静态图使用合成快照单独渲染。标识与旧版备份见 [品牌目录](../assets/brand/README.md)。不得将实际工作区数据用于公开示例。
+
+## 0.5.5 首发候选复核
+
+用户在 Parallels Windows 11 ARM64 中从 VSIX 安装，Git 单仓库信任后复用共享工作区，验证了同机 IDE 的任务配置读取、历史 Diff、双向保存和冲突处理。此前 macOS + Parallels 已验证双向同步。未验证 Windows 本地盘全新导入、x64 真实 IDE、Linux 真实 IDE 和物理 PLC 登录保护。
+
+本轮 macOS 和 Linux ARM64（Debian 容器）各通过 68 项 TypeScript 与 13 项 Python 测试、类型检查、VSIX 构建，以及独立工具包解压后的初始化、Bridge 部署、离线状态、MCP 握手和工具发现。模拟检查不证明控制器行为。Windows 用户验收早于本轮 Git 批处理、短暂掉线复查和合并按钮调整，最终包仍需人工回归。见[首发清单](RELEASE-CHECKLIST.zh-CN.md)。
