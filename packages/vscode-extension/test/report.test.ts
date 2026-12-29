@@ -42,3 +42,17 @@ it('groups calls, watchdog settings and direct dependencies without raw JSON or 
   expect(html).not.toContain('{"enabled"');
   expect(html).toContain('Unsaved editors excluded');
 });
+
+it('keeps placeholder syntax and version gaps without repeating name labels in dependency lists',()=>{
+  const html=renderReport('inspect',{sections:{libraries:{
+    status:'partial',manual:'Library Manager',issues:['resolution unknown'],items:[
+      {name:'#Demo',namespace:'Demo',dependencies:[{name:'#Child'},{name:'Leaf, * (Example)'}]}
+    ]
+  }}});
+  expect(html).toContain('title="#Demo"');
+  expect(html).toContain('data-label="Version">—');
+  expect(html).toContain('<li><code>#Child</code></li>');
+  expect(html).toContain('<li><code>Leaf, * (Example)</code></li>');
+  expect(html).toContain('Direct dependencies · 2');
+  expect(html).not.toContain('<li><dl>');
+});
