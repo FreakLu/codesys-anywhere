@@ -93,8 +93,10 @@ export function renderTelemetryHtml(snap: TelemetryViewSnapshot): string {
           (c) => `
         <div class="conflict-row">
           <div class="conflict-path" title="${esc(c.relPath)}">${esc(c.name)} <span class="muted">(${esc(c.reason)})</span></div>
-          <div class="conflict-actions">
-            <button class="chip" data-cmd="openConflictDiff" data-arg="${esc(c.relPath)}">DIFF</button>
+          <div class="conflict-actions" style="flex-wrap:wrap">
+            <button class="chip" data-cmd="openConflictDiff" data-arg="${esc(c.relPath)}">${c.reason.endsWith('delete') || c.reason === 'delete_modify' ? 'DIFF' : 'MERGE'}</button>
+            ${c.reason === 'content_overlap' || c.reason === 'dirty_editor_buffer' ?
+              '<button class="chip chip-cyan" data-cmd="applyMerge" data-arg="' + esc(c.relPath) + '">APPLY</button>' : ''}
             <button class="chip chip-cyan" data-cmd="acceptLocal" data-arg="${esc(c.relPath)}">LOCAL</button>
             <button class="chip" data-cmd="acceptRemote" data-arg="${esc(c.relPath)}">REMOTE</button>
           </div>

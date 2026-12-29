@@ -145,9 +145,14 @@
       },
       {
         "command": "codesysAnywhere.openConflictDiff",
-        "title": "Open Conflict Diff",
+        "title": "Review Conflict in Merge Editor",
         "category": "CODESYS Anywhere",
         "icon": "$(diff)"
+      },
+      {
+        "command": "codesysAnywhere.applyMerge",
+        "title": "Apply Saved Merge Result",
+        "category": "CODESYS Anywhere"
       },
       {
         "command": "codesysAnywhere.acceptLocal",

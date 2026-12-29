@@ -5,6 +5,7 @@ import path from 'node:path';
 import * as vscode from 'vscode';
 import {
   AutoSyncScheduler,
+  ConflictRecord,
   CONFIG_REL_PATH,
   MappedDiagnostic,
   StObjectKind,
@@ -32,32 +33,6 @@ function displayState(engine: ThreeWaySyncEngine) {
   }
   state.queuedRelPaths = [...paths];
   return state;
-}
-
-const REMOTE_CONFLICT_SCHEME = 'codesys-anywhere-remote';
-
-class RemoteConflictContentProvider implements vscode.TextDocumentContentProvider {
-  private readonly emitter = new vscode.EventEmitter<vscode.Uri>();
-  public readonly onDidChange = this.emitter.event;
-
-  constructor(private readonly getEngine: () => ThreeWaySyncEngine | null) {}
-
-  public refresh(uri: vscode.Uri): void {
-    this.emitter.fire(uri);
-  }
-
-  public provideTextDocumentContent(uri: vscode.Uri): string {
-    const engine = this.getEngine();
-    if (!engine) {
-      return '// Workspace not initialized';
-    }
-    const relPath = decodeURIComponent(uri.path.replace(/^\/+/, ''));
-    const conflict = engine.getState().conflicts[relPath];
-    if (!conflict) {
-      return `// No active conflict for ${relPath}`;
-    }
-    return conflict.remoteContent || '// [Deleted in CODESYS IDE]';
-  }
 }
 
 class ObjectsTreeDataProvider implements vscode.TreeDataProvider<ObjectTreeNode> {
@@ -127,6 +102,10 @@ class ObjectsTreeDataProvider implements vscode.TreeDataProvider<ObjectTreeNode>
 
     const engine = this.getEngine();
     if (element.nodeType === 'object' && element.relPath && engine) {
+      if (element.contextValue === 'stObjectConflict') {
+        item.command = {command:'codesysAnywhere.openConflictDiff', title:'Review conflict', arguments:[element.relPath]};
+        return item;
+      }
       const absFile = path.join(engine.getSourceRoot(), element.relPath);
       item.command = {
         command: 'vscode.open',
@@ -334,12 +313,10 @@ export function activate(context: vscode.ExtensionContext): void {
     getWorkspaceRoot,
     () => engine
   );
-  const conflictProvider = new RemoteConflictContentProvider(() => engine);
 
   context.subscriptions.push(
     vscode.window.registerTreeDataProvider('codesysAnywhere.objectsView', treeProvider),
     vscode.window.registerWebviewViewProvider('codesysAnywhere.telemetryView', telemetryProvider),
-    vscode.workspace.registerTextDocumentContentProvider(REMOTE_CONFLICT_SCHEME, conflictProvider)
   );
 
   const refreshAllUi = (isBackgroundPoll = false): void => {
@@ -815,56 +792,96 @@ export function activate(context: vscode.ExtensionContext): void {
       }
     }),
 
-    vscode.commands.registerCommand('codesysAnywhere.openConflictDiff', async (arg?: string | ObjectTreeNode) => {
-      if (!engine) {
-        return;
-      }
-      const relPath = await resolveConflictTargetArg(arg);
-      if (!relPath) {
-        return;
-      }
-      const remoteUri = vscode.Uri.parse(`${REMOTE_CONFLICT_SCHEME}:/${encodeURIComponent(relPath)}`);
-      conflictProvider.refresh(remoteUri);
-      const localUri = vscode.Uri.file(path.join(engine.getSourceRoot(), relPath));
-      await vscode.commands.executeCommand(
-        'vscode.diff',
-        remoteUri,
-        localUri,
-        `CODESYS IDE ↔ Local VS Code (${relPath})`
-      );
-    }),
-
-    vscode.commands.registerCommand('codesysAnywhere.acceptLocal', async (arg?: string | ObjectTreeNode) => {
-      if (!engine) {
-        return;
-      }
-      const relPath = await resolveConflictTargetArg(arg);
-      if (!relPath) {
-        return;
-      }
-      try {
-        await engine.resolveConflict(relPath, 'accept-local');
-        refreshAllUi();
-      } catch (err) {
-        void vscode.window.showErrorMessage(`Conflict resolution failed: ${err instanceof Error ? err.message : String(err)}`);
-      }
-    }),
-
-    vscode.commands.registerCommand('codesysAnywhere.acceptRemote', async (arg?: string | ObjectTreeNode) => {
-      if (!engine) {
-        return;
-      }
-      const relPath = await resolveConflictTargetArg(arg);
-      if (!relPath) {
-        return;
-      }
-      try {
-        await engine.resolveConflict(relPath, 'accept-remote');
-        refreshAllUi();
-      } catch (err) {
-        void vscode.window.showErrorMessage(`Conflict resolution failed: ${err instanceof Error ? err.message : String(err)}`);
-      }
-    }),
+    ...(['openConflictDiff', 'applyMerge', 'acceptLocal', 'acceptRemote'] as const).map(action =>
+      vscode.commands.registerCommand('codesysAnywhere.' + action, async (arg?: string | ObjectTreeNode) => {
+        const active = engine;
+        if (!active) return;
+        try {
+          const rel = await resolveConflictTargetArg(arg);
+          if (!rel || engine !== active) return;
+          const c = active.getState().conflicts[rel];
+          if (!c) throw new Error('Conflict already changed. Refresh and retry.');
+          const identity = (record: ConflictRecord) => crypto.createHash('sha256').update(JSON.stringify([
+            record.guid, record.relPath, record.reason, record.baseContent, record.localContent, record.remoteContent
+          ])).digest('hex');
+          const key = identity(c);
+          const structural = c.reason === 'modify_delete' || c.reason === 'delete_modify';
+          if (action === 'acceptLocal' && c.reason === 'modify_delete') {
+            throw new Error('Copy the local source outside src before accepting the deletion. Recreate the object explicitly.');
+          }
+          const merging = action === 'applyMerge';
+          const project = active.getState().activeProjectPath;
+          const folder = path.join(active.workspaceRoot, '.codesys-anywhere', 'conflicts', key);
+          const result = vscode.Uri.file(path.join(folder, 'result.st'));
+          const check = (current: ConflictRecord) => {
+            if (active !== engine || active.getState().activeProjectPath !== project || identity(current) !== key)
+              throw new Error('Conflict changed. Review the new versions first.');
+            if (getDirtyBufferRelPaths().has(rel)) throw new Error('Save your source buffer and sync first.');
+          };
+          check(c);
+          if (action === 'openConflictDiff' || merging) {
+            // Never overwrite an earlier draft, even after reopening VS Code.
+            let dir = active.workspaceRoot;
+            for (const part of ['.codesys-anywhere', 'conflicts', key]) {
+              dir = path.join(dir, part);
+              if (!fs.existsSync(dir)) fs.mkdirSync(dir);
+              if (!fs.lstatSync(dir).isDirectory()) throw new Error('Unsafe merge folder');
+            }
+            const snapshot = (file: string, text: string, draft = false) => {
+              const name = path.join(folder, file);
+              if (!fs.existsSync(name)) {
+                if (merging) throw new Error('Open MERGE and save the result first.');
+                fs.writeFileSync(name, text, {flag:'wx'});
+              }
+              if (!fs.lstatSync(name).isFile() || (!draft && fs.readFileSync(name,'utf8') !== text))
+                throw new Error('Invalid merge snapshot ' + file);
+              return vscode.Uri.file(name);
+            };
+            const remote = snapshot('codesys.st', c.remoteContent);
+            const local = snapshot('local.st', c.localContent);
+            if (structural) {
+              if (merging) throw new Error('Choose the whole file for deletion conflicts.');
+              await vscode.commands.executeCommand('vscode.diff', remote, local, 'CODESYS ↔ Local · ' + rel);
+              return;
+            }
+            const base = snapshot('base.st', c.baseContent);
+            snapshot('result.st', c.previewDiff || c.localContent, true);
+            if (!merging) {
+              try {
+                if (!(await vscode.commands.getCommands(false)).includes('_open.mergeEditor')) throw new Error('Unsupported');
+                await vscode.commands.executeCommand('_open.mergeEditor', {
+                  base, input1:{uri:remote,title:'CODESYS · Incoming',description:rel},
+                  input2:{uri:local,title:'VS Code · Current',description:rel}, output:result,
+                });
+              } catch {
+                await vscode.commands.executeCommand('vscode.diff', remote, result, 'CODESYS ↔ Result · ' + rel);
+              }
+              void vscode.window.showInformationMessage('Review and save result.st, then choose APPLY in CODESYS Anywhere.');
+              return;
+            }
+          }
+          const local = action === 'acceptLocal';
+          const deletion = local ? c.reason === 'delete_modify' : c.reason === 'modify_delete';
+          const readDraft = () => {
+            if (vscode.workspace.textDocuments.some(doc => doc.uri.fsPath === result.fsPath && doc.isDirty))
+              throw new Error('Save result.st before applying.');
+            return fs.readFileSync(result.fsPath, 'utf8');
+          };
+          const text = merging ? readDraft() : undefined;
+          const description = deletion ? 'Confirm deletion of ' : merging ? 'Apply saved merge result to ' :
+            local ? 'Keep entire local version of ' : 'Keep entire CODESYS version of ';
+          if (!await vscode.window.showWarningMessage(description + rel + '?', {modal:true}, 'Apply')) return;
+          await active.resolveConflict(rel, merging ? 'merged-text' : local ? 'accept-local' : 'accept-remote',
+            text, current => {
+              check(current);
+              if (merging && readDraft() !== text) throw new Error('Merge draft changed during review.');
+            });
+          refreshAllUi();
+        } catch (err) {
+          void vscode.window.showErrorMessage('Conflict review stopped. ' + String(err));
+        }
+      })
+    ),
 
     vscode.commands.registerCommand('codesysAnywhere.copyMcpConfig', async () => {
       const ws = getWorkspaceRoot() || '${workspaceFolder}';
