@@ -4,11 +4,13 @@
 
 English · [简体中文](README.zh-CN.md)
 
-If you spend most of your day in VS Code but still need CODESYS to check your work, you can keep both editors open. Save a Structured Text file in VS Code and the change appears in the open CODESYS project. Edit it there, save the project, and the change comes back.
+**Edit Structured Text (ST) in VS Code and give your AI agent access to an existing CODESYS project through MCP or the CLI.**
 
-VS Code can run on Windows, macOS or Linux. The Bridge runs inside Windows CODESYS, where your project, device packages and compiler already live. The CLI and MCP server use the same sync engine.
+Taking over a legacy PLC project? Start with the task that calls the main program, follow it to the ST file and check which libraries the application uses. Explore the project in the sidebar or ask an agent to trace the calls. Save edits in either editor and keep using the project's own Windows CODESYS installation for compilation.
 
-[Install](#install-the-extension) · [Set up a workspace](#first-project) · [Edit and save](#connect-edit-and-save) · [Resolve conflicts](#status-and-conflict-resolution) · [Inspect a project](#inspect-and-diagnose) · [CLI and MCP](#cli-and-ai-tools)
+- [Install the VS Code extension](#install-the-extension) for two-way editing, conflict resolution and compiler diagnostics.
+- [Use MCP or the CLI on its own](#cli-and-ai-tools) to connect an agent or script without VS Code.
+- [Set up a workspace and Bridge](#first-project) on Windows or across a shared folder.
 
 ![A variable changes in VS Code, a second change comes back from CODESYS, and the latest history entry opens a diff](docs/media/workflow.gif)
 
@@ -16,21 +18,19 @@ VS Code can run on Windows, macOS or Linux. The Bridge runs inside Windows CODES
 
 **Work on a copy.** The import wizard leaves the original where it is. Check the working copy before deciding whether to adopt it. This independent community project is unaffiliated with CODESYS Group.
 
-## v0.5.5 · Project workspace and sync history
+## Compatibility
 
-The status line answers two different questions. **Synced** means the ST matched at the last comparison. **Project unsaved** means the working copy still needs to be written to disk. Both can be true at once.
+Two setups passed two-way saves and conflict resolution on copies of CODESYS V3.5 SP15 (3.5.15.0) projects. One used VS Code on macOS with Windows in Parallels. The other ran both editors in Windows 11 ARM64 using the same shared workspace.
 
-### What has been verified
+Linux ARM64 passed build, simulator and packaging tests. A live Linux-to-Windows IDE test is still pending. Writes are limited to detected 3.5.15.0 installations and the simulator. Treat other IDE versions as read-only.
 
-- **SP15 testing** on macOS with VS Code, Parallels, Windows 11 and CODESYS V3.5 SP15 (3.5.15.0). The IDE remained interactive with Bridge running. Both save directions, automatic merging, conflict detection and applying a custom resolution to both editors passed.
-- **Write support** is limited to detected 3.5.15.0 and the bundled simulator. Treat other versions as read-only. Native Windows end-to-end acceptance and Linux validation remain open.
-- **Offline engineering only.** A logged-in or unknown PLC state blocks writes. The real IDE test was run while logged out. Hardware-connected login detection and machine behavior have not been verified.
+**Offline engineering only.** Writes are blocked when PLC login is active or unknown. The guard has not been verified with a logged-in physical controller. Start with a disposable copy.
 
 ## Install the extension
 
 You need desktop VS Code 1.90 or later and Git on the editor computer. Run `git --version` in a new VS Code terminal. For two-way sync and compilation, have Windows CODESYS V3.5 SP15 (3.5.15.0) with scripting, device descriptions and project libraries available. For a VM or a second machine, choose a private folder that both systems can read and write.
 
-**Already have a VSIX?** Skip the build. In VS Code, open **Extensions → … → Install from VSIX…** and choose `codesys-anywhere-0.5.5.vsix`. The extension includes the Bridge scripts. You don't need Node.js, Python or an MCP client for this installation.
+**Already have a VSIX?** Skip the build. In VS Code, open **Extensions → … → Install from VSIX…** and choose `codesys-anywhere-*.vsix`. The extension includes the Bridge scripts. You don't need Node.js, Python or an MCP client for this installation.
 
 **Starting from GitHub?** Check [Releases](https://github.com/FreakLu/codesys-anywhere/releases) for a `.vsix` attachment. If there isn't one, build from source with Git, Node.js 22 or newer and npm. The source ZIP itself cannot be installed in VS Code. If you already extracted the ZIP, open a terminal at the folder containing the root `package.json` and start at `npm ci`.
 
@@ -43,6 +43,20 @@ npm run package:vsix
 ```
 
 The package appears in the repository root. Install it as described above. If prompted, reload the window. In Extensions, search for `@installed CODESYS Anywhere`. You should see **CODESYS Anywhere** and its cube icon in the Activity Bar. If the icon is hidden, use the Command Palette and run **CODESYS Anywhere: Get Started**.
+
+### Git and ST highlighting
+
+Install [Git](https://git-scm.com/downloads) where VS Code or the CLI runs. In Windows PowerShell, run `winget install --id Git.Git -e --source winget`. Fully quit VS Code and your terminal, reopen them and check `git --version`. A Windows host running only Bridge does not need Git.
+
+For ST highlighting like the examples, search Extensions for `@id:serhioromano.vscode-st` and install [Structured Text language Support](https://marketplace.visualstudio.com/items?itemName=serhioromano.vscode-st). Colors depend on your theme. Highlighting is optional.
+
+### Share the workspace with Windows
+
+When both editors run on Windows, use a local folder. On macOS or Linux, add a dedicated read/write folder in the VM's shared folder settings. If the VM lacks folder sharing, map a private SMB share as a network drive in Windows Explorer. Restrict access to trusted accounts and share only the project directory.
+
+If the host's `Projects` folder maps to `Z:\`, enter `Z:\MyController` for `Projects/MyController`. Check that both systems can read and write the same blank test file. Give the wizard the Windows path to the **workspace root**, above `src` and `project`. Run one sync client at a time.
+
+**Git reports `dubious ownership`?** Run `git status` in the Windows workspace and verify the network path and owner. Only for a repository you trust, run the exact `safe.directory` command Git prints. Keep the slashes and any `%(prefix)` intact. Never use a wildcard. Check `git status` again. History retries automatically. If needed, run **Developer: Reload Window**.
 
 ## First project
 
@@ -76,7 +90,11 @@ Open the **workspace root** in VS Code. The guided setup excludes project binari
 
 ## Connect, edit and save
 
-### Open the bound project
+### Install and start Bridge
+
+Bridge runs inside Windows CODESYS. **Importing a project copies the bundled scripts into the workspace.** No separate installer or second copy of VS Code is required. In Windows Explorer, look for `start_codesys_daemon.bat` and `codesys_anywhere_daemon.py` in `.codesys-anywhere\bridge`.
+
+If files are missing, use **Tools and settings → Advanced → Deploy Bridge…** and confirm both paths. For manual startup select **Copy Windows launcher path** in the same menu and paste it into Windows Explorer. Skip this step if Bridge is running. Automatic startup in Parallels requires a discoverable VM application and a working file association. Use the manual steps below if detection fails.
 
 Open the workspace root. If you chose **Create and open in CODESYS**, let the first connection finish. Otherwise, click **Open CODESYS project** or run **CODESYS Anywhere: Connect Workspace**. The extension monitors the workspace while active. Bridge runs inside Windows CODESYS. Opening CODESYS from its desktop shortcut alone does not start the workspace Bridge.
 
@@ -135,18 +153,18 @@ Use the **CODESYS Anywhere** sidebar for the object tree, sync and last build. G
 
 | Color | Meaning |
 | --- | --- |
-| Gray | Missing or expired Bridge heartbeat, disconnected target or no build yet |
-| Cyan | Connecting, syncing or building |
-| Green | Online Bridge, synced baseline or clean build |
-| Yellow | Pending changes, stale build or warnings |
-| Orange | PLC logged in or login state unknown. Writes paused |
-| Red | Disconnected center light, conflict, wrong target, sync error or build failure |
+| ⚪ Gray | Missing or expired Bridge heartbeat, disconnected target or no build yet |
+| 🔵 Cyan | Connecting, syncing or building |
+| 🟢 Green | Online Bridge, synced baseline or clean build |
+| 🟡 Yellow | Pending changes, stale build or warnings |
+| 🟠 Orange | PLC logged in or login state unknown. Writes paused |
+| 🔴 Red | Disconnected center light, conflict, wrong target, sync error or build failure |
 
 The Bridge heartbeat expires after 8 seconds by default. The UI polls roughly every 2.5 seconds. Conflicts and last build results remain visible offline. SYNCED compares local source with the last sync baseline. If a save does not appear, check the target, Bridge version and unsaved buffers before using **Sync now**.
 
 1. Non-overlapping changes merge automatically. Click a conflicted object or **Review conflicts**, then **Open Merge Editor**. The native three-way editor normally shows CODESYS on the left, local code on the right and the result below. Layout follows VS Code settings. If the internal merge command is unavailable, a two-pane diff opens with an editable result.
 2. Review each change and save `result.st`. **0 conflicts remaining** means the draft is ready for review. You still need to apply it. Saving or closing the editor does not apply the draft. Keep `.codesys-anywhere/conflicts/` private because it contains source snapshots.
-3. Click **Apply merge result** in the notification or conflict picker and confirm. If either side changed, sync and review again. **Keep VS Code version** and **Keep CODESYS version** select whole versions. Review deletion conflicts with **Compare versions**. If the IDE deleted the object, copy any needed local text outside src before accepting deletion and explicitly recreating the object.
+3. Click **Apply merge result** on the sidebar for a single ready draft, in the notification or in the conflict picker and confirm. If either side changed, sync and review again. **Keep VS Code version** and **Keep CODESYS version** select whole versions. Review deletion conflicts with **Compare versions**. If the IDE deleted the object, copy any needed local text outside src before accepting deletion and explicitly recreating the object.
 4. Run **Build and save** to verify and persist the working copy.
 
 ## Recovery and upgrades
@@ -200,34 +218,50 @@ VS Code display language selects the main UI and reports. English is the fallbac
 
 ## CLI and AI tools
 
-Run these commands from the built tool repository, with the workspace path adjusted. Keep `bridge-bundle/` next to the CLI bundle.
+**You can run an agent or script without VS Code.** Install Git and Node.js 22 or newer on the client machine. Extract `codesys-anywhere-tools-*.zip` from [Releases](https://github.com/FreakLu/codesys-anywhere/releases). If it is unavailable, run `npm ci` and `npm run build` at the repository root and enter `packages/agent-tools/dist`. Keep `codesys-anywhere.cjs` beside `bridge-bundle/`. No Docker required.
+
+### Start with a working copy
+
+Run these examples from the tools directory. Replace `/work/Controller` with the absolute workspace path on the client. Use the same path twice on a single Windows PC, for example `D:/Projects/Controller`. Across systems, set `--win-path` to the same folder as seen from Windows.
+
+Create a dedicated workspace and put a **saved copy** named `Controller.project` under `project/`. The CLI does not copy your original. Run this once for a new workspace. For an existing one, skip to the status check.
 
 ```sh
-node packages/agent-tools/dist/codesys-anywhere.cjs status --workspace "<workspace>" --json
-node packages/agent-tools/dist/codesys-anywhere.cjs launch-daemon --workspace "<workspace>" --json
-node packages/agent-tools/dist/codesys-anywhere.cjs open project/Controller.project --workspace "<workspace>" --json
-node packages/agent-tools/dist/codesys-anywhere.cjs sync --build --save --workspace "<workspace>" --json
+node codesys-anywhere.cjs init --workspace "/work/Controller" --win-path "Z:/Controller" --project project/Controller.project --json
 ```
 
-Check `data.bridgeOnline` and the target before opening. CLI exit codes are `0` for successful execution, `1` for an exception and `2` for an unsuccessful operation such as queued sync, conflict or build errors. A successful status query can report an offline bridge. Check `data.status` and `data.buildResult.errors` on a checked sync.
+`init` initializes Git and deploys Bridge. Follow the [Bridge instructions](#install-and-start-bridge) to run the Windows launcher. On Windows or a compatible Parallels setup you can instead run `node codesys-anywhere.cjs launch-daemon --workspace "/work/Controller" --json`. Start it only once.
 
-For AI agents choose **Tools and settings → Copy MCP configuration** or run the same bundle with `mcp --workspace "<workspace>"` over stdio. See the [agent skill](skills/codesys-anywhere/SKILL.md).
+Run the first line and check that `data.bridgeOnline` is `true`. Verify the target and safeguard unsaved edits. The second line opens the copy and exports ST or reconciles existing changes. Skip it for a read-only review of an already connected project.
 
-## Planned improvements
+```sh
+node codesys-anywhere.cjs status --workspace "/work/Controller" --json
+node codesys-anywhere.cjs open project/Controller.project --workspace "/work/Controller" --json
+node codesys-anywhere.cjs list --workspace "/work/Controller" --json
+node codesys-anywhere.cjs inspect tasks --workspace "/work/Controller" --json
+```
 
-- Validate task calls, library resolution and device mappings against the SP15 editors. [See the verification plan](docs/ROADMAP.md).
-- Verify the complete workflow with VS Code and CODESYS on the same Windows computer.
-- Explore starting Bridge when a bound project opens directly in CODESYS.
-- Improve MCP access to script output, Bridge logs and guidance for fixes that require the IDE.
+After reviewing edits, run `node codesys-anywhere.cjs sync --build --save --workspace "/work/Controller" --json`. Check the result as well as the exit code. Code 0 means execution succeeded, 1 indicates an exception, and 2 indicates an unmet outcome such as queued changes, conflicts or a failed build. A successful status query can still report an offline Bridge.
 
-## Development
+### Connect an MCP client
 
-After building from source, run the tests with `npm test`. Tests and the optional simulator require Python 3 on PATH as `python3`. Start the simulator separately with `npm run demo:mac`.
+Add this server to a stdio client. Adapt the outer key to your client and replace both paths with absolute paths. Forward slashes also work on Windows. In the extension, **Tools and settings → Copy MCP configuration** prepares the entry for you.
 
-The demo runs a Python simulator. Open the printed folder in VS Code and keep the terminal running. In a simulated ST implementation, insert `@ERROR_C0046(Typo);` and run **Build and save** to exercise diagnostics. Remove the marker, check again, then stop the demo with Ctrl+C. A custom empty directory can be passed with `npm run demo:mac -- "<directory>"`.
+```json
+{
+  "mcpServers": {
+    "codesys": {
+      "command": "node",
+      "args": ["/tools/codesys-anywhere.cjs", "mcp", "--workspace", "/work/Controller"]
+    }
+  }
+}
+```
 
-Automated tests use synthetic fixtures and simulated runtimes. Earlier SP15 integration checks do not certify this build on every CODESYS service pack, controller, operating system or VM. Verify the installed version on a disposable copy before adopting a working project.
+Restart the client and look for `codesys_status` and `codesys_inspect_project`. Try this first request:
 
-[Architecture](docs/ARCHITECTURE.md) · [Sync model](docs/SYNC_MODEL.md) · [Upstream research](docs/UPSTREAM.md) · [Roadmap](docs/ROADMAP.md)
+> Check the Bridge and project name. List the programs called by cyclic tasks and flag anything you could not read. Do not sync, edit or save.
+
+The server also exposes write tools. For read-only access restrict the client tool list and require approval for changes. Review permissions before sending code or diagnostics to an AI provider. See the [agent skill](skills/codesys-anywhere/SKILL.md).
 
 MIT © FreakLu. Git baseline and native XML work drew on research into [ArthurkaX/cds-text-sync](https://github.com/ArthurkaX/cds-text-sync). See [LICENSE](LICENSE) and [third-party notices](THIRD_PARTY_NOTICES.md).
