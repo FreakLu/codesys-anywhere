@@ -96,13 +96,13 @@ def start_codesys_ui_daemon(workspace_root, projects_api, system_api, online_api
                     agent.process_pending_requests(max_requests=5)
                 except Exception as err:
                     print("[CODESYS Anywhere] Headless tick error: {0}".format(err))
-                if callable(delay_fn):
+                if hasattr(delay_fn, "__call__"):
                     delay_fn(max(40, int(poll_ms)))
                 else:
                     time.sleep(max(0.04, int(poll_ms) / 1000.0))
             try:
                 exit_fn = getattr(system_api, "exit", None)
-                if callable(exit_fn):
+                if hasattr(exit_fn, "__call__"):
                     exit_fn(0)
             except Exception:
                 pass

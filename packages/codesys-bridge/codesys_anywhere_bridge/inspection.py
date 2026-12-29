@@ -24,7 +24,7 @@ class Section(object):
     def get(self, obj, key):
         try:
             val = getattr(obj, key)
-            return val() if callable(val) else val
+            return val() if hasattr(val, "__call__") else val
         except AttributeError:
             self.issue(key + ": unavailable")
         except Exception:

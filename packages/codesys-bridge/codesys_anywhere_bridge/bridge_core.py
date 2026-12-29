@@ -185,7 +185,7 @@ def _obj_name(obj):
     if obj is None:
         return ""
     getter = getattr(obj, "get_name", None)
-    if callable(getter):
+    if hasattr(getter, "__call__"):
         try:
             val = getter()
             if val:
@@ -334,7 +334,7 @@ class CodesysBridge(object):
             return False
         for attr in ("dirty", "is_dirty"):
             val = getattr(project, attr, None)
-            if callable(val):
+            if hasattr(val, "__call__"):
                 try:
                     return bool(val())
                 except Exception:
@@ -352,7 +352,7 @@ class CodesysBridge(object):
                     return
             except Exception:
                 return
-            if callable(delay_fn):
+            if hasattr(delay_fn, "__call__"):
                 delay_fn(100)
             else:
                 time.sleep(0.1)
@@ -387,7 +387,7 @@ class CodesysBridge(object):
                 handle = self.online.create_online_application()
             self.plc_probe = "is_logged_in"
             status = handle.is_logged_in
-            if callable(status):
+            if hasattr(status, "__call__"):
                 status = status()
             if isinstance(status, bool):
                 self.plc_probe = "verified"
@@ -845,7 +845,7 @@ class CodesysBridge(object):
             found = self._find_child_case_insensitive(cur, part)
             if found is None:
                 creator = getattr(cur, "create_folder", None)
-                if callable(creator):
+                if hasattr(creator, "__call__"):
                     found = creator(part)
                     # Real CODESYS V3.5 SP15 create_folder() is void and returns None!
                     if found is None:

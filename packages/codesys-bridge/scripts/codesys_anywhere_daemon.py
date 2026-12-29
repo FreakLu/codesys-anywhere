@@ -33,6 +33,11 @@ try:
 except Exception:
     _pou_type = None
 
+# A running IDE may still cache the previous Bridge after an extension update.
+for module_name in list(sys.modules):
+    if module_name == "codesys_anywhere_bridge" or module_name.startswith("codesys_anywhere_bridge."):
+        del sys.modules[module_name]
+
 from codesys_anywhere_bridge.daemon_runner import start_codesys_ui_daemon
 
 start_codesys_ui_daemon(
