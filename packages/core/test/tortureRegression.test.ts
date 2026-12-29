@@ -7,7 +7,7 @@ import {
   AutoSyncScheduler,
   FileQueueTransport,
   ThreeWaySyncEngine,
-  deployCodesysAgentToWorkspace,
+  deployCodesysBridgeToWorkspace,
 } from '../src';
 
 describe('Torture Regression Suite: SP16+ Blob Mode, Rapid Burst Saves, Offline Reconnect & Unsaved-Crash Detection', () => {
@@ -28,13 +28,13 @@ describe('Torture Regression Suite: SP16+ Blob Mode, Rapid Burst Saves, Offline 
     const ws = fs.mkdtempSync(path.join(os.tmpdir(), 'cds-torture-'));
     tempDirs.push(ws);
 
-    const deployed = deployCodesysAgentToWorkspace(ws);
+    const deployed = deployCodesysBridgeToWorkspace(ws);
     const projPath = path.join(ws, 'project', 'HighFreqSP16.project');
 
     const seedPy = [
       'import sys',
-      `sys.path.insert(0, ${JSON.stringify(deployed.targetAgentDir)})`,
-      'from codesys_anywhere_agent.mock_runtime import MockCodesysRuntime',
+      `sys.path.insert(0, ${JSON.stringify(deployed.targetBridgeDir)})`,
+      'from codesys_anywhere_bridge.mock_runtime import MockCodesysRuntime',
       'rt = MockCodesysRuntime(xml_format="sp16_blob")',
       `rt.seed_project_file(${JSON.stringify(projPath)}, [`,
       '  {"kind": "PROGRAM", "name": "PRG_FastLoop", "declaration": "PROGRAM PRG_FastLoop\\nVAR\\n    Iter : DINT := 0;\\nEND_VAR", "implementation": "Iter := 0;"}',
@@ -47,7 +47,7 @@ describe('Torture Regression Suite: SP16+ Blob Mode, Rapid Burst Saves, Offline 
         'python3',
         [
           '-m',
-          'codesys_anywhere_agent.daemon_runner',
+          'codesys_anywhere_bridge.daemon_runner',
           '--workspace',
           ws,
           '--project',
@@ -57,7 +57,7 @@ describe('Torture Regression Suite: SP16+ Blob Mode, Rapid Burst Saves, Offline 
           '--poll-ms',
           '20',
         ],
-        { cwd: deployed.targetAgentDir, stdio: 'pipe' }
+        { cwd: deployed.targetBridgeDir, stdio: 'pipe' }
       );
       daemons.push(p);
       return p;

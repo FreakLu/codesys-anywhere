@@ -18,9 +18,9 @@ await esbuild.build({
 
 fs.chmodSync(outFile, 0o755);
 
-// Bundle Python codesys-agent scripts beside dist/codesys-anywhere.cjs so standalone CLI/MCP needs zero repo assumptions
-const agentSrc = path.resolve(__dirname, '../codesys-agent');
-const agentDst = path.join(__dirname, 'dist', 'agent-bundle');
+// Bundle Python codesys-bridge scripts beside dist/codesys-anywhere.cjs so standalone CLI/MCP needs zero repo assumptions
+const bridgeSrc = path.resolve(__dirname, '../codesys-bridge');
+const bridgeDst = path.join(__dirname, 'dist', 'bridge-bundle');
 
 function copyRecursive(src, dst) {
   fs.mkdirSync(dst, { recursive: true });
@@ -38,4 +38,4 @@ function copyRecursive(src, dst) {
   }
 }
 
-copyRecursive(agentSrc, agentDst);
+copyRecursive(bridgeSrc, bridgeDst);

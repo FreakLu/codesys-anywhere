@@ -9,9 +9,9 @@ if SCRIPT_DIR not in sys.path:
     sys.path.insert(0, SCRIPT_DIR)
 
 WORKSPACE_ROOT = os.path.abspath(os.path.join(SCRIPT_DIR, "..", ".."))
-from scriptengine import projects, system  # type: ignore
-from codesys_anywhere_agent.agent_core import CodesysAnywhereAgent
+from scriptengine import projects, system, online  # type: ignore
+from codesys_anywhere_bridge.bridge_core import CodesysBridge
 
-agent = CodesysAnywhereAgent(WORKSPACE_ROOT, projects, system)
+agent = CodesysBridge(WORKSPACE_ROOT, projects, system, online_api=online)
 count = agent.process_pending_requests(max_requests=50)
 print("[CODESYS Anywhere] Processed {0} request(s).".format(count))

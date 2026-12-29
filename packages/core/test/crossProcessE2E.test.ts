@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import {
   FileQueueTransport,
   ThreeWaySyncEngine,
-  deployCodesysAgentToWorkspace,
+  deployCodesysBridgeToWorkspace,
   writeJsonAtomic,
 } from '../src';
 
@@ -42,15 +42,15 @@ describe('Cross-Process E2E: TypeScript Core <-> Shared-Folder FileQueueTranspor
     tempDirs.push(ws);
 
     // 1. Deploy bundled Python agent scripts into workspace
-    const deployed = deployCodesysAgentToWorkspace(ws);
+    const deployed = deployCodesysBridgeToWorkspace(ws);
     expect(fs.existsSync(deployed.daemonScriptPath)).toBe(true);
     expect(fs.existsSync(deployed.windowsLauncherPath)).toBe(true);
 
     // 2. Seed clean-room synthetic .project and .library files using Python MockCodesysRuntime
     const seedScript = [
       'import os, sys',
-      `sys.path.insert(0, ${JSON.stringify(deployed.targetAgentDir)})`,
-      'from codesys_anywhere_agent.mock_runtime import MockCodesysRuntime',
+      `sys.path.insert(0, ${JSON.stringify(deployed.targetBridgeDir)})`,
+      'from codesys_anywhere_bridge.mock_runtime import MockCodesysRuntime',
       'rt = MockCodesysRuntime(xml_format="sp15_lines")',
       `rt.seed_project_file(${JSON.stringify(path.join(ws, 'project', 'DriveCtrl.project'))}, [`,
       '  {"kind": "PROGRAM", "name": "PRG_Supervisor", "declaration": "PROGRAM PRG_Supervisor\\nVAR\\n    Step : INT := 0;\\nEND_VAR", "implementation": "Step := Step + 1;"},',
@@ -65,9 +65,9 @@ describe('Cross-Process E2E: TypeScript Core <-> Shared-Folder FileQueueTranspor
     // 3. Start Python daemon in EMPTY-WINDOW mode (no project open yet!)
     const proc = spawn(
       'python3',
-      ['-m', 'codesys_anywhere_agent.daemon_runner', '--workspace', ws, '--poll-ms', '25'],
+      ['-m', 'codesys_anywhere_bridge.daemon_runner', '--workspace', ws, '--poll-ms', '25'],
       {
-        cwd: deployed.targetAgentDir,
+        cwd: deployed.targetBridgeDir,
         stdio: 'pipe',
       }
     );

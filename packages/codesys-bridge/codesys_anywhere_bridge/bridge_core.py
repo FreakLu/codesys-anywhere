@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-agent_core.py - Core request processor for CODESYS Anywhere Agent.
+bridge_core.py - Core request processor for CODESYS Bridge.
 Compatible with both CODESYS IronPython 2.7 (SP15-SP22+) and CPython 3.x.
 
 Physical Safety Firewall:
@@ -297,7 +297,7 @@ def _replace_doc_text(doc, new_text):
     return True
 
 
-class CodesysAnywhereAgent(object):
+class CodesysBridge(object):
     def __init__(self, workspace_root, projects_api, system_api, online_api=None, pou_type_enum=None):
         self.workspace_root = os.path.abspath(workspace_root)
         self.projects = projects_api
@@ -368,21 +368,20 @@ class CodesysAnywhereAgent(object):
             return None
 
     def is_plc_online(self):
-        if self.online is None:
-            return False
+        # None means indeterminate. Never treat an API failure as proof of logout.
         project = self._primary_project()
-        if project is None:
+        if project is None or self._project_kind(project) == "library":
             return False
         try:
-            app = self._safe_active_application(project)
-            if app is None:
-                return False
-            online_app = self.online.create_online_application(app)
-            if online_app is not None and bool(getattr(online_app, "is_logged_in", False)):
-                return True
+            app = project.active_application
+            if app is None or self.online is None:
+                return None
+            status = self.online.create_online_application(app).is_logged_in
+            if callable(status):
+                status = status()
+            return status if isinstance(status, bool) else None
         except Exception:
-            pass
-        return False
+            return None
 
     def _detect_xml_format(self, project):
         if project is None:
@@ -526,7 +525,10 @@ class CodesysAnywhereAgent(object):
             }
 
     def _require_offline(self):
-        if self.is_plc_online():
+        online = self.is_plc_online()
+        if online is None:
+            raise AgentError("PLC_STATUS_UNKNOWN", "Cannot verify PLC logout. Check the active application and online API before retrying.")
+        if online:
             raise AgentError(
                 "PLC_ONLINE",
                 "CODESYS is currently logged into a live PLC. Offline mutations are locked out.",
@@ -576,7 +578,7 @@ class CodesysAnywhereAgent(object):
 
             switched_from = current.path
             if self._project_dirty(current):
-                if params.get("saveCurrentIfDirty", True):
+                if params.get("saveCurrentIfDirty", False):
                     self._create_rolling_backup(current, "pre-switch")
                     current.save()
                 elif not params.get("forceCloseDirty", False):
@@ -677,8 +679,9 @@ class CodesysAnywhereAgent(object):
         walk_children(top_children, [])
         return results
 
-    def _handle_read_objects(self, _params):
-        project = self._primary_project()
+    def _handle_read_objects(self, params):
+        expected = params.get("expectedProjectPath")
+        project = self._require_open_project(expected) if expected else self._primary_project()
         if project is None:
             return {
                 "projectOpen": False,
@@ -1016,6 +1019,11 @@ class CodesysAnywhereAgent(object):
                 guid = normalize_guid(del_item["guid"])
                 obj = by_guid.get(guid)
                 if obj is not None and hasattr(obj, "remove"):
+                    for key, before in (del_item.get("expectedBefore") or {}).items():
+                        if key in ("declaration", "implementation") and before is not None:
+                            doc = getattr(obj, "textual_" + key, None)
+                            if doc is None or canonical_section(doc.text) != canonical_section(before):
+                                raise AgentError("PREIMAGE_MISMATCH", "Object changed before deletion")
                     obj.remove()
                     deleted_guids.append(guid)
 
@@ -1059,6 +1067,7 @@ class CodesysAnywhereAgent(object):
         else:
             if app is None:
                 raise AgentError("NO_ACTIVE_APPLICATION", "No active application found in .project")
+            self._require_offline()
             app.rebuild()
             mode = "rebuild"
 

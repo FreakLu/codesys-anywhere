@@ -6,7 +6,7 @@ export * from './transport/pathMapper';
 export * from './transport/fileQueueTransport';
 export * from './diagnostics/diagnosticMapper';
 export * from './config/workspaceConfig';
-export * from './config/deployAgent';
+export * from './config/deployBridge';
 export * from './sync/writeEchoGuard';
 export * from './sync/threeWaySyncEngine';
 export * from './sync/autoSyncScheduler';

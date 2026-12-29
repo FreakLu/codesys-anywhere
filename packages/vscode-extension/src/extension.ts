@@ -10,7 +10,7 @@ import {
   ThreeWaySyncEngine,
   createDefaultWorkspaceConfig,
   createInitialRuntimeState,
-  deployCodesysAgentToWorkspace,
+  deployCodesysBridgeToWorkspace,
   launchWindowsCodesysDaemon,
 } from '@codesys-anywhere/core';
 import { formatStatusBarPills } from './ui/statusFormatter';
@@ -514,8 +514,8 @@ export function activate(context: vscode.ExtensionContext): void {
         return;
       }
 
-      const bundledAgentDir = path.join(context.extensionPath, 'dist', 'agent-bundle');
-      const deployed = deployCodesysAgentToWorkspace(
+      const bundledAgentDir = path.join(context.extensionPath, 'dist', 'bridge-bundle');
+      const deployed = deployCodesysBridgeToWorkspace(
         ws,
         fs.existsSync(bundledAgentDir) ? bundledAgentDir : undefined
       );
@@ -543,7 +543,7 @@ export function activate(context: vscode.ExtensionContext): void {
         // ignore optional recommendation write failure
       }
 
-      output.appendLine(`[INIT] Deployed CODESYS agent bundle to ${deployed.targetAgentDir}`);
+      output.appendLine(`[INIT] Deployed CODESYS agent bundle to ${deployed.targetBridgeDir}`);
       refreshAllUi();
       void vscode.window.showInformationMessage(
         `Initialized CODESYS Anywhere. Start "${path.basename(deployed.windowsLauncherPath)}" in Windows CODESYS.`
@@ -830,7 +830,7 @@ export function activate(context: vscode.ExtensionContext): void {
       if (!modePick) {
         return;
       }
-      const bundledAgentDir = path.join(context.extensionPath, 'dist', 'agent-bundle');
+      const bundledAgentDir = path.join(context.extensionPath, 'dist', 'bridge-bundle');
       try {
         const res = await vscode.window.withProgress(
           {

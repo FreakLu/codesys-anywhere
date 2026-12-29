@@ -34,9 +34,9 @@ await esbuild.build({
 });
 fs.chmodSync(cliOut, 0o755);
 
-// 3. Copy Python codesys-agent bundle into dist/agent-bundle/
-const agentSrc = path.resolve(__dirname, '../codesys-agent');
-const agentDst = path.join(distDir, 'agent-bundle');
+// 3. Copy Python codesys-bridge bundle into dist/bridge-bundle/
+const bridgeSrc = path.resolve(__dirname, '../codesys-bridge');
+const bridgeDst = path.join(distDir, 'bridge-bundle');
 
 function copyRecursive(src, dst) {
   fs.mkdirSync(dst, { recursive: true });
@@ -59,9 +59,9 @@ function copyRecursive(src, dst) {
   }
 }
 
-copyRecursive(agentSrc, agentDst);
+copyRecursive(bridgeSrc, bridgeDst);
 
 // 4. Mirror LICENSE, THIRD_PARTY_NOTICES.md, and README.md for VSIX compliance
-for (const fileName of ['LICENSE', 'THIRD_PARTY_NOTICES.md', 'README.md']) {
+for (const fileName of ['LICENSE', 'THIRD_PARTY_NOTICES.md', 'README.md', 'README.zh-CN.md']) {
   fs.copyFileSync(path.join(repoRoot, fileName), path.join(__dirname, fileName));
 }

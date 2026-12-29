@@ -11,7 +11,7 @@
   "scripts": {
     "build": "npm run build --workspace=packages/core && npm run build --workspace=packages/agent-tools && npm run build --workspace=packages/vscode-extension",
     "test:ts": "vitest run",
-    "test:py": "python3 -m unittest discover -s packages/codesys-agent/tests -p 'test_*.py'",
+    "test:py": "python3 -m unittest discover -s packages/codesys-bridge/tests -p 'test_*.py'",
     "test": "npm run test:py && npm run test:ts",
     "package:vsix": "npm run package:vsix --workspace=packages/vscode-extension",
     "demo:mac": "node scripts/run-mac-demo.mjs"

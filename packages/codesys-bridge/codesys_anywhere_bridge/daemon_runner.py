@@ -11,7 +11,7 @@ import signal
 import sys
 import time
 
-from .agent_core import CodesysAnywhereAgent
+from .bridge_core import CodesysBridge
 from .mock_runtime import MockCodesysRuntime
 
 APPDOMAIN_SLOT = "codesys-anywhere.daemon.state"
@@ -54,7 +54,7 @@ def start_codesys_ui_daemon(workspace_root, projects_api, system_api, online_api
     the CODESYS main WinForms UI thread so projects/system calls never cross thread boundaries.
     """
     stop_codesys_ui_daemon()
-    agent = CodesysAnywhereAgent(
+    agent = CodesysBridge(
         workspace_root=workspace_root,
         projects_api=projects_api,
         system_api=system_api,
@@ -81,7 +81,7 @@ def start_codesys_ui_daemon(workspace_root, projects_api, system_api, online_api
             while state.get("running") and state.get("generation") == gen:
                 if os.path.isfile(ctl_path):
                     try:
-                        from .agent_core import read_json_file
+                        from .bridge_core import read_json_file
 
                         ctl = read_json_file(ctl_path)
                         if ctl.get("shutdown"):
@@ -144,7 +144,7 @@ def start_codesys_ui_daemon(workspace_root, projects_api, system_api, online_api
 
 
 def run_mock_daemon_cli(argv=None):
-    parser = argparse.ArgumentParser(description="Run CODESYS Anywhere Agent against MockCodesysRuntime")
+    parser = argparse.ArgumentParser(description="Run CODESYS Bridge against MockCodesysRuntime")
     parser.add_argument("--workspace", required=True, help="Workspace root directory")
     parser.add_argument("--project", default="", help="Optional initial .project or .library to open")
     parser.add_argument("--format", default="sp15_lines", choices=("sp15_lines", "sp16_blob"))
@@ -155,7 +155,7 @@ def run_mock_daemon_cli(argv=None):
     if args.project and os.path.isfile(args.project):
         runtime.projects.open(args.project)
 
-    agent = CodesysAnywhereAgent(
+    agent = CodesysBridge(
         workspace_root=args.workspace,
         projects_api=runtime.projects,
         system_api=runtime.system,
@@ -177,7 +177,7 @@ def run_mock_daemon_cli(argv=None):
     while running[0]:
         if os.path.isfile(ctl_path):
             try:
-                from .agent_core import read_json_file
+                from .bridge_core import read_json_file
 
                 ctl = read_json_file(ctl_path)
                 if "plcOnline" in ctl:

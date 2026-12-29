@@ -10,8 +10,8 @@ if SCRIPT_DIR not in sys.path:
 
 WORKSPACE_ROOT = os.path.abspath(os.path.join(SCRIPT_DIR, "..", ".."))
 from scriptengine import projects, system  # type: ignore
-from codesys_anywhere_agent.agent_core import CodesysAnywhereAgent
+from codesys_anywhere_bridge.bridge_core import CodesysBridge
 
-agent = CodesysAnywhereAgent(WORKSPACE_ROOT, projects, system)
+agent = CodesysBridge(WORKSPACE_ROOT, projects, system)
 res = agent.dispatch_request({"id": "oneshot-export", "action": "export_snapshot", "params": {}})
 print("[CODESYS Anywhere] Export result:", res)

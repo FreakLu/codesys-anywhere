@@ -4,7 +4,7 @@ import {
   StObjectKind,
   ThreeWaySyncEngine,
   WorkspaceConfig,
-  deployCodesysAgentToWorkspace,
+  deployCodesysBridgeToWorkspace,
   launchWindowsCodesysDaemon,
   normalizeGuid,
   parseStProjection,
@@ -44,7 +44,7 @@ export class CodesysAgentToolService {
 
     const config = engine.updateConfig(patch);
     engine.gitStore.ensureGitRepo();
-    const deployed = deployCodesysAgentToWorkspace(ws);
+    const deployed = deployCodesysBridgeToWorkspace(ws);
 
     return {
       workspaceRoot: ws,

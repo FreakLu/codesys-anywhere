@@ -5,8 +5,8 @@ import path from 'node:path';
 import { AgentHeartbeat } from '../types';
 import { FileQueueTransport } from '../transport/fileQueueTransport';
 
-export interface DeployAgentResult {
-  targetAgentDir: string;
+export interface DeployBridgeResult {
+  targetBridgeDir: string;
   deployedFiles: string[];
   daemonScriptPath: string;
   windowsLauncherPath: string;
@@ -16,7 +16,7 @@ export interface DeployAgentResult {
 export interface LaunchDaemonOptions {
   headless?: boolean;
   waitOnlineMs?: number;
-  explicitAgentSourceDir?: string;
+  explicitBridgeSourceDir?: string;
 }
 
 export interface LaunchDaemonResult {
@@ -46,58 +46,58 @@ function copyDirRecursive(srcDir: string, dstDir: string, deployed: string[], ba
   }
 }
 
-export function resolveBundledAgentSourceDir(explicitSourceDir?: string): string {
+export function resolveBundledBridgeSourceDir(explicitSourceDir?: string): string {
   const candidates = [
     explicitSourceDir,
     // Monorepo layout from packages/core/dist/config or packages/core/src/config
-    path.resolve(__dirname, '../../../codesys-agent'),
-    // Packaged inside VS Code extension dist/agent-bundle or agent-tools dist/agent-bundle
-    path.resolve(__dirname, '../agent-bundle'),
-    path.resolve(__dirname, './agent-bundle'),
+    path.resolve(__dirname, '../../../codesys-bridge'),
+    // Packaged inside VS Code extension dist/bridge-bundle or agent-tools dist/bridge-bundle
+    path.resolve(__dirname, '../bridge-bundle'),
+    path.resolve(__dirname, './bridge-bundle'),
   ].filter((c): c is string => Boolean(c));
 
   for (const candidate of candidates) {
     if (
-      fs.existsSync(path.join(candidate, 'codesys_anywhere_agent', 'agent_core.py')) &&
+      fs.existsSync(path.join(candidate, 'codesys_anywhere_bridge', 'bridge_core.py')) &&
       fs.existsSync(path.join(candidate, 'scripts', 'codesys_anywhere_daemon.py'))
     ) {
       return candidate;
     }
   }
   throw new Error(
-    `Could not locate bundled codesys-agent Python sources. Checked: ${candidates.join(', ')}`
+    `Could not locate bundled codesys-bridge Python sources. Checked: ${candidates.join(', ')}`
   );
 }
 
-export function deployCodesysAgentToWorkspace(
+export function deployCodesysBridgeToWorkspace(
   workspaceRoot: string,
   explicitSourceDir?: string
-): DeployAgentResult {
-  const srcRoot = resolveBundledAgentSourceDir(explicitSourceDir);
-  const targetAgentDir = path.join(workspaceRoot, '.codesys-anywhere', 'agent');
-  fs.mkdirSync(targetAgentDir, { recursive: true });
+): DeployBridgeResult {
+  const srcRoot = resolveBundledBridgeSourceDir(explicitSourceDir);
+  const targetBridgeDir = path.join(workspaceRoot, '.codesys-anywhere', 'bridge');
+  fs.mkdirSync(targetBridgeDir, { recursive: true });
 
   const deployedFiles: string[] = [];
   copyDirRecursive(
-    path.join(srcRoot, 'codesys_anywhere_agent'),
-    path.join(targetAgentDir, 'codesys_anywhere_agent'),
+    path.join(srcRoot, 'codesys_anywhere_bridge'),
+    path.join(targetBridgeDir, 'codesys_anywhere_bridge'),
     deployedFiles,
     workspaceRoot
   );
   copyDirRecursive(
     path.join(srcRoot, 'scripts'),
-    targetAgentDir,
+    targetBridgeDir,
     deployedFiles,
     workspaceRoot
   );
 
   return {
-    targetAgentDir,
+    targetBridgeDir,
     deployedFiles: deployedFiles.sort(),
-    daemonScriptPath: path.join(targetAgentDir, 'codesys_anywhere_daemon.py'),
-    windowsLauncherPath: path.join(targetAgentDir, 'start_codesys_daemon.bat'),
+    daemonScriptPath: path.join(targetBridgeDir, 'codesys_anywhere_daemon.py'),
+    windowsLauncherPath: path.join(targetBridgeDir, 'start_codesys_daemon.bat'),
     windowsHeadlessLauncherPath: path.join(
-      targetAgentDir,
+      targetBridgeDir,
       'start_codesys_headless_daemon.bat'
     ),
   };
@@ -139,9 +139,9 @@ export async function launchWindowsCodesysDaemon(
 ): Promise<LaunchDaemonResult> {
   const transport = new FileQueueTransport(workspaceRoot);
   const existingHb = transport.getHeartbeat();
-  const deployed = deployCodesysAgentToWorkspace(
+  const deployed = deployCodesysBridgeToWorkspace(
     workspaceRoot,
-    options?.explicitAgentSourceDir
+    options?.explicitBridgeSourceDir
   );
   const launcherBatPath = options?.headless
     ? deployed.windowsHeadlessLauncherPath

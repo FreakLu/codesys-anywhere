@@ -11,16 +11,16 @@ AGENT_PKG_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 if AGENT_PKG_ROOT not in sys.path:
     sys.path.insert(0, AGENT_PKG_ROOT)
 
-from codesys_anywhere_agent.agent_core import CodesysAnywhereAgent, FORBIDDEN_PLC_ACTIONS
-from codesys_anywhere_agent.mock_runtime import MockCodesysRuntime
-from codesys_anywhere_agent.xml_compat import detect_xml_format_from_file
+from codesys_anywhere_bridge.bridge_core import CodesysBridge, FORBIDDEN_PLC_ACTIONS
+from codesys_anywhere_bridge.mock_runtime import MockCodesysRuntime
+from codesys_anywhere_bridge.xml_compat import detect_xml_format_from_file
 
 
-class TestCodesysAnywhereAgent(unittest.TestCase):
+class TestCodesysBridge(unittest.TestCase):
     def setUp(self):
         self.temp_dir = tempfile.mkdtemp(prefix="cds-agent-py-test-")
         self.runtime = MockCodesysRuntime(xml_format="sp15_lines")
-        self.agent = CodesysAnywhereAgent(
+        self.agent = CodesysBridge(
             workspace_root=self.temp_dir,
             projects_api=self.runtime.projects,
             system_api=self.runtime.system,
@@ -183,8 +183,22 @@ class TestCodesysAnywhereAgent(unittest.TestCase):
         self.assertFalse(mut["ok"])
         self.assertEqual(mut["code"], "PLC_ONLINE")
 
+    def test_unknown_online_status_and_wrong_project_block_changes(self):
+        target = os.path.join(self.temp_dir, "Demo.project")
+        self.runtime.seed_project_file(target, [])
+        self.runtime.projects.open(target)
+        for action in ("read_objects", "save_project", "apply_changes", "build"):
+            res = self.agent.dispatch_request({"action": action, "params": {"expectedProjectPath": target + ".other"}})
+            self.assertEqual(res.get("code"), "PROJECT_MISMATCH")
+        for api in (None, object()):
+            self.agent.online = api
+            self.assertIsNone(self.agent.build_status_payload()["plcOnline"])
+            for action in ("apply_changes", "save_project", "build", "open_project"):
+                res = self.agent.dispatch_request({"action": action, "params": {}})
+                self.assertEqual(res.get("code"), "PLC_STATUS_UNKNOWN")
+
     def test_real_sp15_void_create_folder_localized_diagnostics_and_vm_paths(self):
-        from codesys_anywhere_agent.agent_core import (
+        from codesys_anywhere_bridge.bridge_core import (
             _parse_codesys_position_text,
             _paths_equivalent_on_windows_vm,
         )

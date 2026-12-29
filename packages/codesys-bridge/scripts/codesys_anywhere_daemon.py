@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-codesys_anywhere_daemon.py — Deploy inside `<workspace>/.codesys-anywhere/agent/`
+codesys_anywhere_daemon.py — Deploy inside `<workspace>/.codesys-anywhere/bridge/`
 and execute via CODESYS `Tools -> Scripting -> Execute Script File` or `start_codesys_daemon.bat`.
 
 Supports starting even when NO project is open yet in CODESYS (`projects.primary` is None),
@@ -15,7 +15,7 @@ SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 if SCRIPT_DIR not in sys.path:
     sys.path.insert(0, SCRIPT_DIR)
 
-# Default workspace root when deployed at <workspace>/.codesys-anywhere/agent/codesys_anywhere_daemon.py
+# Default workspace root when deployed at <workspace>/.codesys-anywhere/bridge/codesys_anywhere_daemon.py
 WORKSPACE_ROOT = os.environ.get(
     "CODESYS_ANYWHERE_WORKSPACE",
     os.path.abspath(os.path.join(SCRIPT_DIR, "..", "..")),
@@ -33,7 +33,7 @@ try:
 except Exception:
     _pou_type = None
 
-from codesys_anywhere_agent.daemon_runner import start_codesys_ui_daemon
+from codesys_anywhere_bridge.daemon_runner import start_codesys_ui_daemon
 
 start_codesys_ui_daemon(
     workspace_root=WORKSPACE_ROOT,
