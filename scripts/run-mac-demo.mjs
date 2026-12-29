@@ -1,30 +1,44 @@
 #!/usr/bin/env node
 import { execFileSync, spawn } from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(__dirname, '..');
-const demoWs = process.argv[2]
+let demoWs = process.argv[2]
   ? path.resolve(process.argv[2])
-  : '/Users/luyantong/projects/codesys-anywhere-demo';
+  : path.join(os.homedir(), 'projects', 'codesys-anywhere-demo');
 
 const cliBundle = path.join(repoRoot, 'packages', 'agent-tools', 'dist', 'codesys-anywhere.cjs');
 
-fs.mkdirSync(demoWs, { recursive: true });
-
-// 1. Initialize workspace & deploy agent scripts if not yet present
-if (!fs.existsSync(path.join(demoWs, '.codesys-anywhere', 'config.json'))) {
-  console.log(`[Demo] Initializing workspace at ${demoWs} ...`);
-  execFileSync(
-    process.execPath,
-    [cliBundle, 'init', '--workspace', demoWs, '--source-dir', 'src', '--project', 'project/DemoChassis.project'],
-    { stdio: 'inherit' }
-  );
+// Never mix the simulator with a real workspace or silently repair a stale baseline.
+function canReuse(root) {
+  if (!fs.existsSync(root) || !fs.readdirSync(root).length) return true;
+  try {
+    const meta = path.join(root, '.codesys-anywhere');
+    const cfg = JSON.parse(fs.readFileSync(path.join(meta, 'config.json'), 'utf8'));
+    const state = JSON.parse(fs.readFileSync(path.join(meta, 'state.json'), 'utf8'));
+    const base = execFileSync('git', ['rev-parse', '--verify', 'refs/codesys-anywhere/base'],
+      { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+    return cfg.projectFile === 'project/DemoChassis.project' && cfg.macWorkspacePath === root &&
+      cfg.windowsWorkspacePath === root && state.baseCommitSha === base &&
+      fs.existsSync(path.join(root, cfg.projectFile));
+  } catch { return false; }
 }
-
-const agentDir = path.join(demoWs, '.codesys-anywhere', 'agent');
+if (!canReuse(demoWs)) {
+  if (process.argv[2]) throw new Error('Use a new empty demo folder. Existing workspace left untouched.');
+  console.warn('[Demo] Existing workspace left untouched. Starting an isolated temporary demo.');
+  demoWs = fs.mkdtempSync(path.join(os.tmpdir(), 'codesys-anywhere-demo-'));
+}
+fs.mkdirSync(demoWs, { recursive: true });
+const bridgeDir = path.join(demoWs, '.codesys-anywhere', 'bridge');
+if (!fs.existsSync(path.join(bridgeDir, 'codesys_anywhere_bridge', 'bridge_core.py'))) {
+  execFileSync(process.execPath,
+    [cliBundle, 'init', '--workspace', demoWs, '--source-dir', 'src', '--project', 'project/DemoChassis.project'],
+    { stdio: 'pipe' });
+}
 const demoProject = path.join(demoWs, 'project', 'DemoChassis.project');
 const demoLibrary = path.join(demoWs, 'project', 'MotionMath.library');
 
@@ -33,8 +47,8 @@ if (!fs.existsSync(demoProject)) {
   console.log('[Demo] Seeding synthetic CODESYS SP15 .project & .library ...');
   const seedPy = [
     'import sys',
-    `sys.path.insert(0, ${JSON.stringify(agentDir)})`,
-    'from codesys_anywhere_agent.mock_runtime import MockCodesysRuntime',
+    `sys.path.insert(0, ${JSON.stringify(bridgeDir)})`,
+    'from codesys_anywhere_bridge.mock_runtime import MockCodesysRuntime',
     'rt = MockCodesysRuntime(xml_format="sp15_lines")',
     `rt.seed_project_file(${JSON.stringify(demoProject)}, [`,
     '  {"kind": "PROGRAM", "name": "PRG_Supervisor", "declaration": "PROGRAM PRG_Supervisor\\nVAR\\n    CycleTick : DINT := 0;\\n    SystemArmed : BOOL := FALSE;\\nEND_VAR", "implementation": "CycleTick := CycleTick + 1;\\nACT_SafetyMonitor();"},',
@@ -59,7 +73,7 @@ if (fs.existsSync(hbFile)) {
     const ageSec = Date.now() / 1000 - Number(hb.timestamp || 0);
     if (hb.pid && ageSec < 5) {
       process.kill(Number(hb.pid), 0);
-      console.log(`\n[Demo] Simulated CODESYS daemon is ALREADY running on ${demoWs} (PID ${hb.pid}).`);
+      console.log(`\n[Demo] Simulated CODESYS Bridge is ALREADY running on ${demoWs} (PID ${hb.pid}).`);
       console.log('[Demo] Keep that terminal open, or stop it first before launching a new daemon.\n');
       process.exit(0);
     }
@@ -74,7 +88,7 @@ const daemon = spawn(
   'python3',
   [
     '-m',
-    'codesys_anywhere_agent.daemon_runner',
+    'codesys_anywhere_bridge.daemon_runner',
     '--workspace',
     demoWs,
     '--project',
@@ -83,7 +97,7 @@ const daemon = spawn(
     '60',
   ],
   {
-    cwd: agentDir,
+    cwd: bridgeDir,
     stdio: 'inherit',
   }
 );
@@ -99,6 +113,9 @@ setTimeout(() => {
       console.log('[Demo] Exported initial ST topology & initialized Git 3-way baseline.');
     } catch (err) {
       console.error('[Demo] Initial open error:', err);
+      daemon.kill('SIGTERM');
+      process.exitCode = 1;
+      return;
     }
   }
   console.log('\n================================================================');
