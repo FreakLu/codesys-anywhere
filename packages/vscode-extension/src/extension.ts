@@ -666,25 +666,37 @@ export function activate(context: vscode.ExtensionContext): void {
   let applying=false;
 
   attachWorkspaceEngine();
+  let inspecting=false;
   // Register Commands
   context.subscriptions.push(
+    ...Object.entries({inspectTasks:'tasks',inspectLibraries:'libraries',inspectDevices:'devices',inspectIO:'io'})
+      .map(([id,section])=>vscode.commands.registerCommand('codesysAnywhere.'+id,()=>
+        vscode.commands.executeCommand('codesysAnywhere.inspect',section))),
     ...(['inspect','integrity','capabilities','diagnose'] as const).map(action =>
-      vscode.commands.registerCommand('codesysAnywhere.' + action, async () => {
+      vscode.commands.registerCommand('codesysAnywhere.' + action, async (section?:string) => {
         const active = engine;
         if (!active || !isWorkspaceConfigured()) {
           void vscode.window.showWarningMessage(tr('Connect Workspace before verification.'));
           return;
         }
+        if(action==='inspect'){
+          if(inspecting)return;
+          inspecting=true;
+        }
         try {
           const report = action === 'diagnose' ? await active.diagnoseProject()
-            : action === 'inspect' ? await active.inspectProject()
+            : action === 'inspect' ? await vscode.window.withProgress(
+              {location:vscode.ProgressLocation.Notification,title:tr('Reading project configuration…')},
+              ()=>active.inspectProject(undefined,true))
             : action === 'integrity' ? await active.checkIntegrity() : active.capabilities();
           if (active !== engine) return;
           const panel = vscode.window.createWebviewPanel('codesysAnywhere.report', tr(action),
-            vscode.ViewColumn.Active, {enableScripts:false, localResourceRoots:[]});
-          panel.webview.html = renderReport(action, report, getDirtyBufferRelPaths().size);
+            vscode.ViewColumn.Active, {enableScripts:action==='inspect', localResourceRoots:[]});
+          panel.webview.html = renderReport(action, report, getDirtyBufferRelPaths().size,section);
         } catch (err) {
           void vscode.window.showErrorMessage(tr('Inspection stopped') + ' · ' + recovery(err));
+        } finally {
+          if(action==='inspect') inspecting=false;
         }
       })
     ),

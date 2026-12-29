@@ -12,8 +12,12 @@ export function actionEntries(tools:boolean) {
     ['Source Control','source-control','workbench.view.scm'],
     ['Advanced','tools'],
   ] : [
+    ['Project configuration','list-tree','inspect'],
+    ['Tasks and calls','symbol-method','inspectTasks'],
+    ['Libraries','library','inspectLibraries'],
+    ['Devices and connectors','circuit-board','inspectDevices'],
+    ['I/O mappings','symbol-interface','inspectIO'],
     ['Diagnose project','pulse','diagnose'],
-    ['Inspect configuration','list-tree','inspect'],
     ['Compare ST on both sides','diff','integrity'],
     ['Environment and compatibility','verified','capabilities'],
   ];
