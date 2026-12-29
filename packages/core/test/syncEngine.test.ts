@@ -47,7 +47,7 @@ class InMemoryMockAgentTransport implements AgentTransport {
       timestamp: Date.now() / 1000,
       isoTime: new Date().toISOString(),
       agentVersion: '0.1.0',
-      codesysVersion: '3.5.15.40',
+      codesysVersion: '3.5.15.40', writeCompatible: true,
       xmlFormat: 'sp15_lines',
       projectOpen: this.projectOpen,
       openProjectPath: this.openProjectPath,

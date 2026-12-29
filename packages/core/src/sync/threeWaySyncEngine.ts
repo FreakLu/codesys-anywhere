@@ -221,11 +221,20 @@ export class ThreeWaySyncEngine {
     return report;
   }
 
+  private guardWriteVersion() {
+    const hb = this.transport.getHeartbeat();
+    if (hb && hb.writeCompatible !== true) {
+      throw new Error('Read-only IDE. Inspect the project or check the Bridge version before syncing.');
+    }
+  }
+
   public capabilities() {
     const hb = this.transport.getHeartbeat();
-    const ready = !!hb?.projectOpen && hb.plcOnline === false && hb.writeCompatible === true;
+    const target = this.getConfig().projectFile;
+    const bound = !!target && !!hb?.openProjectPath && this.sameProject(target, hb.openProjectPath);
+    const ready = bound && !!hb?.projectOpen && hb.plcOnline === false && hb.writeCompatible === true;
     return { online: !!hb, ide: hb?.codesysVersion, bridge: hb?.agentVersion,
-      project: hb?.openProjectPath, stRead: !!hb?.projectOpen, stWriteEligible: ready,
+      project: hb?.openProjectPath, targetMatches: bound, stRead: bound && !!hb?.projectOpen, stWriteEligible: ready,
       configurationWrite: false, physicalControl: false,
       manual: ready ? 'Check baseline and conflicts before writing. Edit configuration in CODESYS.'
         : 'Check Bridge, SP15 build, open project and PLC logout in CODESYS. No automatic write authorization.' };
@@ -409,6 +418,9 @@ export class ThreeWaySyncEngine {
 
     this.assertProject(windowsProjectPath, res.data.openProjectPath);
     // Reconnecting must preserve offline edits, even when the bridge has restarted.
+    if (resume && this.transport.getHeartbeat()?.writeCompatible !== true) {
+      throw new Error('Opened in read-only mode. Inspect configuration or check ST integrity. Automatic sync is disabled.');
+    }
     if (resume) {
       const syncSummary = await this.syncCycle({ saveProject: false, buildAfterSync: false });
       return { openResult: res.data, syncSummary };
@@ -672,6 +684,7 @@ export class ThreeWaySyncEngine {
   }
 
   private async syncCycle(options?: Parameters<ThreeWaySyncEngine['sync']>[0]): Promise<SyncRunSummary> {
+    this.guardWriteVersion();
     const config = this.getConfig();
     if (!this.gitStore.hasBaseline()) {
       if (this.getState().baseCommitSha || this.getObjectMap().projectFile) {
@@ -1537,6 +1550,7 @@ export class ThreeWaySyncEngine {
     }
 
     const entry = objectMap.objectsByGuid[conflict.guid];
+    this.guardWriteVersion();
     const baseGitPath = this.toBaselineGitPath(config, conflict.relPath);
 
     if (!entry || entry.relPath !== conflict.relPath) throw new Error('Object mapping changed. Sync again.');
@@ -1715,6 +1729,7 @@ export class ThreeWaySyncEngine {
     syncImmediately?: boolean;
   }): Promise<{ relPath: string; absPath: string; syncSummary?: SyncRunSummary }> {
     const config = this.getConfig();
+    this.guardWriteVersion();
     const cleanContainer = (params.containerPath || '')
       .replace(/\\/g, '/')
       .replace(/^\/+|\/+$/g, '');
@@ -1771,6 +1786,7 @@ export class ThreeWaySyncEngine {
     relPathOrGuid: string,
     syncImmediately = true
   ): Promise<{ deletedRelPath: string; syncSummary?: SyncRunSummary }> {
+    this.guardWriteVersion();
     const config = this.getConfig();
     const objectMap = this.getObjectMap();
     const entry =

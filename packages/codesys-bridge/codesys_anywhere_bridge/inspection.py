@@ -138,6 +138,8 @@ def read_hardware(node, path, sections):
         bus["path"] = path
         buses.items.append(bus)
         elements(path + "/@" + bus.get("connector_id", "?"), params.get(conn, "host_parameters"))
+    if buses.issues:
+        params.issue("Incomplete connector scan")
     if buses.issues or params.issues:
         io.issue("Incomplete connector or parameter scan")
 
@@ -154,8 +156,12 @@ def inspect_project(project, name):
     info.available = True
     row = info.values(project, "path dirty library")
     settings = info.get(project, "project_settings")
+    if settings is None:
+        info.issue("Project settings unavailable")
     if settings is not None:
         row.update(info.values(settings, "get_compilerversion project_defines"))
+        if "get_compilerversion" not in row:
+            info.issue("Compiler version unavailable")
     if info.get(project, "has_project_info"):
         meta = info.get(project, "get_project_info")
         row.update(info.values(meta, "title company version"))

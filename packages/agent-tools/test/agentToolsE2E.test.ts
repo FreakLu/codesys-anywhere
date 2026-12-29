@@ -112,6 +112,14 @@ describe('AI Agent Toolchain (@codesys-anywhere/agent-tools): MCP Server + Struc
       expect((reply?.result as {isError:boolean}).isError).not.toBe(true);
     }
 
+    const configLines: string[] = [];
+    expect(await runCli(['inspect','tasks','--workspace',ws,'--json'], {
+      stdout: line => configLines.push(line), stderr: line => configLines.push(line),
+    })).toBe(0);
+    const sections = JSON.parse(configLines.join('')).data.sections;
+    expect(Object.keys(sections)).toEqual(['tasks']);
+    expect(sections.tasks.status).toBe('unavailable');
+
     // Create a new FUNCTION with an intentional compiler error via MCP tool!
     const createRpc = await mcp.handleJsonRpcMessage({
       jsonrpc: '2.0',

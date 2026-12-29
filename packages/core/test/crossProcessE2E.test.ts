@@ -1,5 +1,6 @@
 import { AutoSyncScheduler } from '../src';
 import { ChildProcess, execFileSync, spawn } from 'node:child_process';
+import { vi } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -176,6 +177,8 @@ describe('Cross-Process E2E: TypeScript Core <-> Shared-Folder FileQueueTranspor
     expect(unlockedSync.pushed).toContain('Application/PRG_Supervisor.st');
 
     // 8. Switch active target directly to DriveMath.library, verify stale .st cleanup + zero-diff sync + check_all_pool_objects!
+    const previous = fs.readFileSync(prgPath, 'utf8');
+    const previousIds = Object.keys(engine.getObjectMap().objectsByGuid).sort();
     const switchedLib = await engine.openAndInitializeProject('project/DriveMath.library');
     expect(engine.getState()).toMatchObject({ buildState: 'never_built', diagnostics: [], buildWarnings: 0, buildErrors: 0 });
     expect(engine.getState().lastBuildAt).toBeUndefined();
@@ -187,5 +190,16 @@ describe('Cross-Process E2E: TypeScript Core <-> Shared-Folder FileQueueTranspor
     const libBuild = await engine.build();
     expect(libBuild.mode).toBe('check_all_pool_objects');
     expect(libBuild.errors).toBe(0);
+    await engine.openAndInitializeProject('project/DriveCtrl.project');
+    expect(fs.readFileSync(prgPath, 'utf8')).toBe(previous);
+    expect(Object.keys(engine.getObjectMap().objectsByGuid).sort()).toEqual(previousIds);
+    expect((await engine.checkIntegrity()).matches).toBe(true);
+    const hb = transport.getHeartbeat()!;
+    const spy = vi.spyOn(transport, 'getHeartbeat').mockReturnValue({...hb, writeCompatible:false});
+    try {
+      await expect(engine.deleteStObject('Application/PRG_Supervisor.st')).rejects.toThrow(/Read-only/);
+      await expect(engine.sync()).rejects.toThrow(/Read-only/);
+      expect(fs.readFileSync(prgPath,'utf8')).toBe(previous);
+    } finally { spy.mockRestore(); }
   });
 });
