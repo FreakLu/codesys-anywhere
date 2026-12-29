@@ -88,6 +88,9 @@ describe('Cross-Process E2E: TypeScript Core <-> Shared-Folder FileQueueTranspor
     const prgPath = path.join(ws, 'src', 'Application', 'PRG_Supervisor.st');
     expect(fs.existsSync(prgPath)).toBe(true);
 
+    const inspection = await engine.inspectProject('project');
+    expect(inspection.projectPath).toContain('DriveCtrl.project');
+    expect(inspection.sections.project.writable).toBe(false);
     expect((await engine.checkIntegrity()).matches).toBe(true);
     expect(engine.capabilities().stWriteEligible).toBe(true);
 

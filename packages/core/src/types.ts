@@ -151,6 +151,7 @@ export type AgentAction =
   | 'get_status'
   | 'open_project'
   | 'export_snapshot'
+  | 'inspect_project'
   | 'read_objects'
   | 'apply_changes'
   | 'build'
@@ -302,4 +303,17 @@ export interface SyncRunSummary {
     diagnostics: MappedDiagnostic[];
   };
   message?: string;
+}
+
+export interface Inspection {
+  source: string;
+  capturedAt: string;
+  projectPath: string;
+  sections: Record<string, {
+    status: 'ok' | 'empty' | 'partial' | 'error' | 'unavailable';
+    writable: false;
+    manual: string;
+    items: Record<string, unknown>[];
+    issues: string[];
+  }>;
 }

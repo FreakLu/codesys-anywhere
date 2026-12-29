@@ -493,6 +493,7 @@ class CodesysBridge(object):
             "get_status": self._handle_get_status,
             "open_project": self._handle_open_project,
             "export_snapshot": self._handle_export_snapshot,
+            "inspect_project": self._handle_inspect_project,
             "read_objects": self._handle_read_objects,
             "apply_changes": self._handle_apply_changes,
             "build": self._handle_build,
@@ -692,6 +693,11 @@ class CodesysBridge(object):
             top_children = project.get_children()
         walk_children(top_children, [])
         return results
+
+    def _handle_inspect_project(self, params):
+        from .inspection import inspect_project
+        project = self._require_open_project(params.get("expectedProjectPath"))
+        return inspect_project(project, _obj_name)
 
     def _handle_read_objects(self, params):
         expected = params.get("expectedProjectPath")

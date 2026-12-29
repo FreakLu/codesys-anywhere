@@ -21,6 +21,13 @@ export class CodesysAgentToolService {
     return new ThreeWaySyncEngine(this.resolveWorkspace(workspace));
   }
 
+  public async inspect(workspace?: string, section?: string) {
+    return this.getEngine(workspace).inspectProject(section);
+  }
+
+  public capabilities(workspace?: string) { return this.getEngine(workspace).capabilities(); }
+  public async integrity(workspace?: string) { return this.getEngine(workspace).checkIntegrity(); }
+
   public async initWorkspace(args: {
     workspace?: string;
     sourceDir?: string;
@@ -253,7 +260,7 @@ export class CodesysAgentToolService {
 export function operationFailed(result: unknown): boolean {
   if (!result || typeof result !== 'object') return false;
   const r = result as Record<string, unknown>;
-  return (typeof r.status === 'string' && r.status !== 'synced') ||
+  return r.matches === false || (typeof r.status === 'string' && r.status !== 'synced') ||
     r.online === false || r.saved === false ||
     (typeof r.errors === 'number' && r.errors > 0) ||
     operationFailed(r.buildResult) || operationFailed(r.syncSummary);

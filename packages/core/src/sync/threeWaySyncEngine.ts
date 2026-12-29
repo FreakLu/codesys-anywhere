@@ -206,6 +206,21 @@ export class ThreeWaySyncEngine {
     throw new Error(reason);
   }
 
+  public async inspectProject(section?: string) {
+    const target = this.getConfig().projectFile || this.getState().activeProjectPath;
+    if (!target || !this.transport.getHeartbeat()?.projectOpen) throw new Error('Open the configured copy in CODESYS first.');
+    const expectedProjectPath = this.getPathMapper().toWindowsPath(target);
+    const result = await this.transport.sendRequest<import('../types').Inspection>('inspect_project', {expectedProjectPath});
+    if (!result.ok || !result.data) throw new Error(result.error || 'Restart the updated Bridge.');
+    const report = result.data;
+    if (!this.sameProject(expectedProjectPath, report.projectPath)) throw new Error('Unexpected project. Reconnect.');
+    if (section) {
+      if (!Object.prototype.hasOwnProperty.call(report.sections, section)) throw new Error('Unknown inspection section');
+      report.sections = {[section]: report.sections[section]};
+    }
+    return report;
+  }
+
   public capabilities() {
     const hb = this.transport.getHeartbeat();
     const ready = !!hb?.projectOpen && hb.plcOnline === false && hb.writeCompatible === true;
