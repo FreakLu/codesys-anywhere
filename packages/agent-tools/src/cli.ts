@@ -54,8 +54,16 @@ export async function runCli(
   }
 ): Promise<number> {
   const { command, positionals, flags } = parseArgv(argv);
-  const workspace = flagString(flags, 'workspace') || process.cwd();
   const asJson = Boolean(flags.json);
+  const workspaceArg = flagString(flags, 'workspace');
+  // An empty shell variable must not turn an explicit target into the current directory.
+  if (flags.workspace !== undefined && !workspaceArg?.trim()) {
+    const error = 'Expected a non-empty directory after --workspace.';
+    if (asJson && command !== 'mcp') io.stdout(JSON.stringify({ok:false,error}));
+    else io.stderr(error);
+    return 1;
+  }
+  const workspace = workspaceArg ?? process.cwd();
 
   if (command === 'mcp') {
     const server = new CodesysMcpServer(workspace);
@@ -70,7 +78,7 @@ export async function runCli(
         '',
         'Usage:',
         '  codesys-anywhere mcp [--workspace <dir>]',
-        '  codesys-anywhere init [--mac-path <p>] [--win-path <p>] [--source-dir <d>] [--project <f>] [--json]',
+        '  codesys-anywhere init [--workspace <dir>] [--mac-path <p>] [--win-path <p>] [--source-dir <d>] [--project <f>] [--json]',
         '  codesys-anywhere messages [--code C0046] [--offset 0] [--workspace <dir>] [--json]',
         '  codesys-anywhere diagnose | inspect [section] | capabilities | integrity [--workspace <dir>] [--json]',
         '  codesys-anywhere status [--workspace <dir>] [--json]',
@@ -171,9 +179,10 @@ export async function runCli(
         break;
       case 'resolve': {
         const target = positionals[0] || flagString(flags, 'target');
-        const strategy = (flagString(flags, 'strategy') || 'accept-local') as
-          | 'accept-local'
-          | 'accept-remote';
+        const strategy = flagString(flags, 'strategy');
+        if (strategy !== 'accept-local' && strategy !== 'accept-remote') {
+          throw new Error('Choose --strategy accept-local or --strategy accept-remote explicitly.');
+        }
         if (!target) {
           throw new Error('Missing <target> for resolve command');
         }

@@ -44,7 +44,7 @@ export const MCP_TOOL_DEFINITIONS = [
       properties: {
         workspace: {
           type: 'string',
-          description: 'Optional workspace root path (defaults to current working directory).',
+          description: 'Optional workspace root. Defaults to the server workspace, or its working directory when unset.',
         },
       },
     },
@@ -346,6 +346,9 @@ export class CodesysMcpServer {
   }
 
   private async invokeTool(name: string, args: Record<string, unknown>): Promise<unknown> {
+    if (args.workspace !== undefined && (typeof args.workspace !== 'string' || !args.workspace.trim())) {
+      throw new Error('Provide a non-empty workspace directory or omit workspace to use the server default.');
+    }
     const ws = typeof args.workspace === 'string' ? args.workspace : undefined;
     switch (name) {
       case 'codesys_read_messages': return this.service.messages(ws,typeof args.code==='string'?args.code:undefined,
@@ -423,6 +426,8 @@ export class CodesysMcpServer {
       case 'codesys_build':
         return this.service.build({ workspace: ws });
       case 'codesys_resolve_conflict':
+        if (!['accept-local','accept-remote','merged-text'].includes(String(args.strategy)) || typeof args.strategy !== 'string')
+          throw new Error('Choose accept-local, accept-remote or merged-text explicitly.');
         return this.service.resolveConflict({
           workspace: ws,
           target: String(args.target || ''),

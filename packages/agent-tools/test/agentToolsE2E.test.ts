@@ -2,9 +2,9 @@ import { ChildProcess, execFileSync, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { FileQueueTransport } from '@codesys-anywhere/core';
-import { CodesysMcpServer, runCli } from '../src';
+import { CodesysMcpServer, CodesysAgentToolService, runCli } from '../src';
 
 describe('AI Agent Toolchain (@codesys-anywhere/agent-tools): MCP Server + Structured JSON CLI', () => {
   const tempDirs: string[] = [];
@@ -202,4 +202,27 @@ describe('AI Agent Toolchain (@codesys-anywhere/agent-tools): MCP Server + Struc
     expect(syncOut.data.status).toBe('synced');
     expect(syncOut.data.buildResult.errors).toBe(0);
   });
+});
+
+it('rejects missing CLI targets and strategies before any workspace operation', async()=>{
+  const init=vi.spyOn(CodesysAgentToolService.prototype,'initWorkspace').mockRejectedValue(new Error('unexpected init'));
+  const resolve=vi.spyOn(CodesysAgentToolService.prototype,'resolveConflict').mockRejectedValue(new Error('unexpected resolution'));
+  const io={stdout:vi.fn(),stderr:vi.fn()};
+  try {
+    for(const args of [['init','--workspace'],['init','--workspace='],['mcp','--workspace',' '],
+      ['resolve','Main.st'],['resolve','Main.st','--strategy','typo']]) {
+      expect(await runCli([...args,'--json'],io)).toBe(1);
+    }
+    expect(io.stderr).toHaveBeenCalledWith(expect.stringContaining('--workspace'));
+    expect(init).not.toHaveBeenCalled();
+    expect(resolve).not.toHaveBeenCalled();
+  } finally { init.mockRestore(); resolve.mockRestore(); }
+});
+
+it('rejects malformed MCP overrides instead of using the default project',async()=>{
+  const server=new CodesysMcpServer();
+  for(const [name,args] of [['codesys_status',{workspace:''}],['codesys_resolve_conflict',{target:'Main.st',strategy:'invalid'}]] as const){
+    const reply=await server.handleJsonRpcMessage({jsonrpc:'2.0',id:1,method:'tools/call',params:{name,arguments:args}});
+    expect(reply?.result).toMatchObject({isError:true});
+  }
 });
