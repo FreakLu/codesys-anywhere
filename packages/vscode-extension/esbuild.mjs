@@ -63,12 +63,13 @@ copyRecursive(bridgeSrc, bridgeDst);
 
 // 4. Mirror LICENSE, THIRD_PARTY_NOTICES.md, and README.md for VSIX compliance
 for (const fileName of ['LICENSE', 'THIRD_PARTY_NOTICES.md', 'README.md', 'README.zh-CN.md']) {
-  const dest = path.join(__dirname, fileName);
-  if (fileName.startsWith('README')) {
-    const markdown = fs.readFileSync(path.join(repoRoot, fileName), 'utf8');
-    fs.writeFileSync(dest, markdown.replaceAll('assets/brand/app-icon-256.png', 'resources/icons/extension-icon.png'));
-  } else {
-    fs.copyFileSync(path.join(repoRoot, fileName), dest);
-  }
+  fs.copyFileSync(path.join(repoRoot,fileName),path.join(__dirname,fileName));
 }
-fs.cpSync(path.join(repoRoot, 'docs/media'), path.join(__dirname, 'docs/media'), {recursive:true});
+// Keep repository-relative paths intact so vsce resolves the same artwork on GitHub.
+// Bundle only approved public assets, never an entire local media directory.
+for (const asset of ['assets/brand/app-icon-256.png','docs/media/workflow.gif',
+  'docs/media/sync.png','docs/media/history.png','docs/media/project-checks.png']) {
+  const dest = path.join(__dirname,asset);
+  fs.mkdirSync(path.dirname(dest),{recursive:true});
+  fs.copyFileSync(path.join(repoRoot,asset),dest);
+}
