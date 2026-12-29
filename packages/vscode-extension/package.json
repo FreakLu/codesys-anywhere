@@ -63,12 +63,12 @@
         {
           "type": "webview",
           "id": "codesysAnywhere.telemetryView",
-          "name": "Telemetry & Control",
+          "name": "%codesysAnywhere.telemetryView%",
           "initialSize": 3
         },
         {
           "id": "codesysAnywhere.objectsView",
-          "name": "Object Topology",
+          "name": "%codesysAnywhere.objectsView%",
           "initialSize": 7
         }
       ]
@@ -76,111 +76,126 @@
     "viewsWelcome": [
       {
         "view": "codesysAnywhere.objectsView",
-        "contents": "No PLC workspace folder mounted.\n[Get Started](command:codesysAnywhere.getStarted)",
+        "contents": "%welcome0%",
         "when": "workbenchState == empty"
       },
       {
         "view": "codesysAnywhere.objectsView",
-        "contents": "No Structured Text objects mapped yet.\n[Get Started](command:codesysAnywhere.getStarted)\n[Connect Workspace](command:codesysAnywhere.connect)\n[Open / Switch .project](command:codesysAnywhere.openProject)",
+        "contents": "%welcome1%",
         "when": "workbenchState != empty"
       }
     ],
     "commands": [
       {
         "command": "codesysAnywhere.verifyAndSave",
-        "title": "Sync, Build & Save",
+        "title": "%codesysAnywhere.verifyAndSave%",
         "category": "CODESYS Anywhere"
       },
       {
         "command": "codesysAnywhere.getStarted",
-        "title": "Get Started",
+        "title": "%codesysAnywhere.getStarted%",
         "category": "CODESYS Anywhere"
       },
       {
         "command": "codesysAnywhere.connect",
-        "title": "Connect Workspace",
+        "title": "%codesysAnywhere.connect%",
         "category": "CODESYS Anywhere"
       },
       {
         "command": "codesysAnywhere.initWorkspace",
-        "title": "Initialize Workspace & Deploy Bridge",
+        "title": "%codesysAnywhere.initWorkspace%",
         "category": "CODESYS Anywhere",
         "icon": "$(terminal)"
       },
       {
         "command": "codesysAnywhere.openProject",
-        "title": "Open / Switch CODESYS Project",
+        "title": "%codesysAnywhere.openProject%",
         "category": "CODESYS Anywhere",
         "icon": "$(folder-opened)"
       },
       {
         "command": "codesysAnywhere.syncNow",
-        "title": "Sync Now (3-Way)",
+        "title": "%codesysAnywhere.syncNow%",
         "category": "CODESYS Anywhere",
         "icon": "$(sync)"
       },
       {
         "command": "codesysAnywhere.build",
-        "title": "Build / Check Project",
+        "title": "%codesysAnywhere.build%",
         "category": "CODESYS Anywhere",
         "icon": "$(play)"
       },
       {
         "command": "codesysAnywhere.saveProject",
-        "title": "Save CODESYS Project",
+        "title": "%codesysAnywhere.saveProject%",
         "category": "CODESYS Anywhere",
         "icon": "$(save)"
       },
       {
         "command": "codesysAnywhere.createObject",
-        "title": "New ST Object...",
+        "title": "%codesysAnywhere.createObject%",
         "category": "CODESYS Anywhere",
         "icon": "$(add)"
       },
       {
         "command": "codesysAnywhere.deleteObject",
-        "title": "Delete ST Object",
+        "title": "%codesysAnywhere.deleteObject%",
         "category": "CODESYS Anywhere",
         "icon": "$(trash)"
       },
       {
         "command": "codesysAnywhere.openConflictDiff",
-        "title": "Review Conflict in Merge Editor",
+        "title": "%codesysAnywhere.openConflictDiff%",
         "category": "CODESYS Anywhere",
         "icon": "$(diff)"
       },
       {
         "command": "codesysAnywhere.applyMerge",
-        "title": "Apply Saved Merge Result",
+        "title": "%codesysAnywhere.applyMerge%",
         "category": "CODESYS Anywhere"
       },
       {
         "command": "codesysAnywhere.acceptLocal",
-        "title": "Resolve Conflict: Accept Local (VS Code)",
+        "title": "%codesysAnywhere.acceptLocal%",
         "category": "CODESYS Anywhere"
       },
       {
         "command": "codesysAnywhere.acceptRemote",
-        "title": "Resolve Conflict: Accept Remote (CODESYS IDE)",
+        "title": "%codesysAnywhere.acceptRemote%",
         "category": "CODESYS Anywhere"
       },
       {
         "command": "codesysAnywhere.copyMcpConfig",
-        "title": "Copy AI Agent MCP Configuration",
+        "title": "%codesysAnywhere.copyMcpConfig%",
         "category": "CODESYS Anywhere",
         "icon": "$(sparkle)"
       },
       {
         "command": "codesysAnywhere.showOutput",
-        "title": "Show Telemetry Output Log",
+        "title": "%codesysAnywhere.showOutput%",
         "category": "CODESYS Anywhere",
         "icon": "$(output)"
       },
       {
         "command": "codesysAnywhere.launchDaemon",
-        "title": "Launch Windows CODESYS Bridge (VM / Host)",
+        "title": "%codesysAnywhere.launchDaemon%",
         "category": "CODESYS Anywhere",
         "icon": "$(vm-running)"
+      },
+      {
+        "command": "codesysAnywhere.inspect",
+        "title": "%codesysAnywhere.inspect%",
+        "category": "CODESYS Anywhere"
+      },
+      {
+        "command": "codesysAnywhere.integrity",
+        "title": "%codesysAnywhere.integrity%",
+        "category": "CODESYS Anywhere"
+      },
+      {
+        "command": "codesysAnywhere.capabilities",
+        "title": "Check Capabilities",
+        "category": "CODESYS Anywhere"
       }
     ],
     "menus": {
@@ -230,32 +245,32 @@
         "codesysAnywhere.autoSyncOnSave": {
           "type": "boolean",
           "default": true,
-          "description": "Automatically run 3-way sync into CODESYS when saving .st files."
+          "description": "%codesysAnywhere.autoSyncOnSave.description%"
         },
         "codesysAnywhere.debounceMs": {
           "type": "number",
           "default": 300,
-          "description": "Debounce window in milliseconds for coalescing rapid .st file saves."
+          "description": "%codesysAnywhere.debounceMs.description%"
         },
         "codesysAnywhere.autoSaveProject": {
           "type": "boolean",
           "default": false,
-          "description": "Automatically save the .project/.library binary on disk after each sync."
+          "description": "%codesysAnywhere.autoSaveProject.description%"
         },
         "codesysAnywhere.autoBuildOnSync": {
           "type": "boolean",
           "default": false,
-          "description": "Automatically trigger CODESYS compiler check after each sync."
+          "description": "%codesysAnywhere.autoBuildOnSync.description%"
         },
         "codesysAnywhere.macWorkspacePath": {
           "type": "string",
           "default": "",
-          "description": "Host workspace root path (e.g. /Users/you/projects/MyPLC)."
+          "description": "%codesysAnywhere.macWorkspacePath.description%"
         },
         "codesysAnywhere.windowsWorkspacePath": {
           "type": "string",
           "default": "",
-          "description": "Mapped Windows workspace root path inside VM/host (e.g. Z:\\projects\\MyPLC)."
+          "description": "%codesysAnywhere.windowsWorkspacePath.description%"
         }
       }
     }

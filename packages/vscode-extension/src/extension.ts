@@ -1,3 +1,5 @@
+import { configureLanguage, tr } from './ui/language';
+import { renderReport } from './ui/report';
 import { getStarted } from './getStarted';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -230,6 +232,7 @@ class TelemetryWebviewProvider implements vscode.WebviewViewProvider {
 }
 
 export function activate(context: vscode.ExtensionContext): void {
+  configureLanguage(vscode.env.language || Intl.DateTimeFormat().resolvedOptions().locale);
   const output = vscode.window.createOutputChannel('CODESYS Anywhere');
   const diagnostics = vscode.languages.createDiagnosticCollection('codesys-anywhere');
 
@@ -483,6 +486,25 @@ export function activate(context: vscode.ExtensionContext): void {
 
   // Register Commands
   context.subscriptions.push(
+    ...(['inspect','integrity','capabilities'] as const).map(action =>
+      vscode.commands.registerCommand('codesysAnywhere.' + action, async () => {
+        const active = engine;
+        if (!active || !isWorkspaceConfigured()) {
+          void vscode.window.showWarningMessage(tr('Connect Workspace before verification.'));
+          return;
+        }
+        try {
+          const report = action === 'inspect' ? await active.inspectProject()
+            : action === 'integrity' ? await active.checkIntegrity() : active.capabilities();
+          if (active !== engine) return;
+          const panel = vscode.window.createWebviewPanel('codesysAnywhere.report', tr(action),
+            vscode.ViewColumn.Active, {enableScripts:false, localResourceRoots:[]});
+          panel.webview.html = renderReport(action, report, getDirtyBufferRelPaths().size);
+        } catch (err) {
+          void vscode.window.showErrorMessage(tr('Inspection stopped') + ' · ' + String(err));
+        }
+      })
+    ),
     vscode.commands.registerCommand('codesysAnywhere.getStarted', async () => {
       try {
         await getStarted(context);
@@ -510,19 +532,19 @@ export function activate(context: vscode.ExtensionContext): void {
         }
         if (current !== engine || getDirtyBufferRelPaths().size) throw new Error('Editor changed. Reconnect.');
         const result = await vscode.window.withProgress({
-          location: vscode.ProgressLocation.Notification, title: 'Connecting to ' + target,
+          location: vscode.ProgressLocation.Notification, title: tr('Connecting to ') + target,
         }, () => current.openAndInitializeProject(target));
         if (result.syncSummary.status !== 'synced') throw new Error(result.syncSummary.message || result.syncSummary.status);
         refreshAllUi();
-        void vscode.window.showInformationMessage('Connected to ' + target + '. Edit the ST files in src.');
+        void vscode.window.showInformationMessage(tr('Connected to ') + target + tr('. Edit the ST files in src.'));
       } catch (err) {
-        void vscode.window.showErrorMessage('Connect stopped. ' + String(err));
+        void vscode.window.showErrorMessage(tr('Connect stopped. ') + String(err));
       } finally { connecting = false; refreshAllUi(); }
     }),
     vscode.commands.registerCommand('codesysAnywhere.initWorkspace', async () => {
       const ws = getWorkspaceRoot();
       if (!ws || !engine) {
-        void vscode.window.showErrorMessage('Open a single workspace folder per window.');
+        void vscode.window.showErrorMessage(tr('Open a single workspace folder per window.'));
         return;
       }
 
@@ -579,7 +601,7 @@ export function activate(context: vscode.ExtensionContext): void {
         return;
       }
       if (getDirtyBufferRelPaths().size) {
-        void vscode.window.showWarningMessage('Save local edits before switching projects.');
+        void vscode.window.showWarningMessage(tr('Save local edits before switching projects.'));
         return;
       }
       const uris = await vscode.window.showOpenDialog({
@@ -638,23 +660,23 @@ export function activate(context: vscode.ExtensionContext): void {
 
     vscode.commands.registerCommand('codesysAnywhere.verifyAndSave', async () => {
       if (!scheduler || !engine || !engine.getState().baseCommitSha) {
-        void vscode.window.showWarningMessage('Connect Workspace before verification.');
+        void vscode.window.showWarningMessage(tr('Connect Workspace before verification.'));
         return;
       }
       const active = scheduler;
       try {
         const summary = await vscode.window.withProgress({
-          location: vscode.ProgressLocation.Notification, title: 'Syncing, checking and saving working copy...',
+          location: vscode.ProgressLocation.Notification, title: tr('Syncing, checking and saving working copy...'),
         }, () => active.verifyAndSave());
         if (active !== scheduler) return;
         refreshAllUi();
         if (summary.status !== 'synced' || !summary.buildResult) {
           void vscode.window.showWarningMessage('Save paused. ' + (summary.message || summary.status));
         } else if (summary.buildResult.errors) {
-          void vscode.window.showErrorMessage('Build failed. Changes are in CODESYS memory, working copy not saved.');
+          void vscode.window.showErrorMessage(tr('Build failed. Changes are in CODESYS memory, working copy not saved.'));
           void vscode.commands.executeCommand('workbench.actions.view.problems');
         } else {
-          void vscode.window.showInformationMessage('Working copy saved. Warnings: ' + summary.buildResult.warnings);
+          void vscode.window.showInformationMessage(tr('Working copy saved. Warnings: ') + summary.buildResult.warnings);
         }
       } catch (err) {
         void vscode.window.showErrorMessage('Verification stopped. ' + String(err));
@@ -669,7 +691,7 @@ export function activate(context: vscode.ExtensionContext): void {
         const res = await vscode.window.withProgress(
           {
             location: vscode.ProgressLocation.Notification,
-            title: 'Running CODESYS compiler check...',
+            title: tr('Running CODESYS compiler check...'),
           },
           () => engine!.build()
         );
@@ -692,7 +714,7 @@ export function activate(context: vscode.ExtensionContext): void {
         await engine.saveProject(true);
         output.appendLine('[SAVE] Saved CODESYS project with rolling backup.');
         refreshAllUi();
-        void vscode.window.showInformationMessage('CODESYS project saved.');
+        void vscode.window.showInformationMessage(tr('CODESYS project saved.'));
       } catch (err) {
         void vscode.window.showErrorMessage(`Save failed: ${err instanceof Error ? err.message : String(err)}`);
       }
@@ -856,7 +878,7 @@ export function activate(context: vscode.ExtensionContext): void {
               } catch {
                 await vscode.commands.executeCommand('vscode.diff', remote, result, 'CODESYS ↔ Result · ' + rel);
               }
-              void vscode.window.showInformationMessage('Review and save result.st, then choose APPLY in CODESYS Anywhere.');
+              void vscode.window.showInformationMessage(tr('Review and save result.st, then choose APPLY in CODESYS Anywhere.'));
               return;
             }
           }
@@ -868,9 +890,9 @@ export function activate(context: vscode.ExtensionContext): void {
             return fs.readFileSync(result.fsPath, 'utf8');
           };
           const text = merging ? readDraft() : undefined;
-          const description = deletion ? 'Confirm deletion of ' : merging ? 'Apply saved merge result to ' :
-            local ? 'Keep entire local version of ' : 'Keep entire CODESYS version of ';
-          if (!await vscode.window.showWarningMessage(description + rel + '?', {modal:true}, 'Apply')) return;
+          const description = deletion ? tr('Confirm deletion of ') : merging ? tr('Apply saved merge result to ') :
+            local ? tr('Keep entire local version of ') : tr('Keep entire CODESYS version of ');
+          if (!await vscode.window.showWarningMessage(description + rel + '?', {modal:true}, tr('Apply'))) return;
           await active.resolveConflict(rel, merging ? 'merged-text' : local ? 'accept-local' : 'accept-remote',
             text, current => {
               check(current);
@@ -909,7 +931,7 @@ export function activate(context: vscode.ExtensionContext): void {
     vscode.commands.registerCommand('codesysAnywhere.launchDaemon', async () => {
       const ws = getWorkspaceRoot();
       if (!ws || !engine) {
-        void vscode.window.showErrorMessage('Open a single workspace folder per window.');
+        void vscode.window.showErrorMessage(tr('Open a single workspace folder per window.'));
         return;
       }
       if (!isWorkspaceConfigured()) {

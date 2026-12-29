@@ -1,3 +1,4 @@
+import {tr} from './language';
 import path from 'node:path';
 import {
   EngineRuntimeState,
@@ -136,9 +137,9 @@ export function buildObjectTreeNodes(
     const shortTag = KIND_SHORT_TAG[entry.kind] || 'ST';
     const badges: string[] = [shortTag];
     if (hasConflict) {
-      badges.push('CONFLICT');
+      badges.push(tr('CONFLICT'));
     } else if (isQueued) {
-      badges.push('PENDING');
+      badges.push(tr('PENDING'));
     }
 
     return {

@@ -1,3 +1,4 @@
+import {tr, translateStatus} from './language';
 import { indicators } from './statusFormatter';
 import path from 'node:path';
 import {
@@ -41,7 +42,7 @@ export function renderTelemetryHtml(snap: TelemetryViewSnapshot): string {
   } = snap;
   const conflicts = Object.values(state.conflicts || {});
   const {bridge, sync, build} = indicators(state, heartbeat, snap.building, snap.connecting);
-  const badge = (item: typeof sync) => '<span class="pill"><span class="led led-' + item.tone + '"></span>' + esc(item.label) + '</span>';
+  const badge = (item: typeof sync) => '<span class="pill"><span class="led led-' + item.tone + '"></span>' + esc(translateStatus(item.label)) + '</span>';
 
   const rawTarget =
     heartbeat?.openProjectPath || state.activeProjectPath || config.projectFile || '';
@@ -67,19 +68,19 @@ export function renderTelemetryHtml(snap: TelemetryViewSnapshot): string {
 
   const noWorkspaceBody = `
     <div class="zero-card">
-      <div class="zero-title">NO WORKSPACE MOUNTED</div>
-      <div class="zero-sub">Start from a saved project or template, or resume a workspace. Use one folder per window.</div>
-      <button class="btn btn-primary" data-cmd="getStarted">GET STARTED</button>
-      <button class="btn" data-cmd="copyMcpConfig">⚡ COPY AI AGENT MCP JSON</button>
+      <div class="zero-title">${tr('NO WORKSPACE MOUNTED')}</div>
+      <div class="zero-sub">${tr('Start from a saved project or template, or resume a workspace. Use one folder per window.')}</div>
+      <button class="btn btn-primary" data-cmd="getStarted">${tr('GET STARTED')}</button>
+      <button class="btn" data-cmd="copyMcpConfig">${tr('⚡ COPY AI AGENT MCP JSON')}</button>
     </div>
   `;
 
   const uninitializedBody = `
     <div class="zero-card">
       <div class="zero-title">CODESYS ANYWHERE // V0.1</div>
-      <div class="zero-sub">Git-isolated 3-way ST synchronization &amp; AI Agent MCP bridge. Zero legacy IDE friction.</div>
-      <button class="btn btn-primary" data-cmd="getStarted">GET STARTED</button>
-      <button class="btn" data-cmd="copyMcpConfig">⚡ COPY AI AGENT MCP JSON</button>
+      <div class="zero-sub">${tr('Git-isolated 3-way ST synchronization &amp; AI Agent MCP bridge. Zero legacy IDE friction.')}</div>
+      <button class="btn btn-primary" data-cmd="getStarted">${tr('GET STARTED')}</button>
+      <button class="btn" data-cmd="copyMcpConfig">${tr('⚡ COPY AI AGENT MCP JSON')}</button>
     </div>
   `;
 
@@ -87,18 +88,18 @@ export function renderTelemetryHtml(snap: TelemetryViewSnapshot): string {
     conflicts.length > 0
       ? `
     <div class="conflict-panel">
-      <div class="section-head">CONFLICT ISOLATION [${conflicts.length}]</div>
+      <div class="section-head">${tr('CONFLICT ISOLATION')} [${conflicts.length}]</div>
       ${conflicts
         .map(
           (c) => `
         <div class="conflict-row">
           <div class="conflict-path" title="${esc(c.relPath)}">${esc(c.name)} <span class="muted">(${esc(c.reason)})</span></div>
           <div class="conflict-actions" style="flex-wrap:wrap">
-            <button class="chip" data-cmd="openConflictDiff" data-arg="${esc(c.relPath)}">${c.reason.endsWith('delete') || c.reason === 'delete_modify' ? 'DIFF' : 'MERGE'}</button>
+            <button class="chip" data-cmd="openConflictDiff" data-arg="${esc(c.relPath)}">${c.reason.endsWith('delete') || c.reason === 'delete_modify' ? tr('DIFF') : tr('MERGE')}</button>
             ${c.reason === 'content_overlap' || c.reason === 'dirty_editor_buffer' ?
-              '<button class="chip chip-cyan" data-cmd="applyMerge" data-arg="' + esc(c.relPath) + '">APPLY</button>' : ''}
-            <button class="chip chip-cyan" data-cmd="acceptLocal" data-arg="${esc(c.relPath)}">LOCAL</button>
-            <button class="chip" data-cmd="acceptRemote" data-arg="${esc(c.relPath)}">REMOTE</button>
+              '<button class="chip chip-cyan" data-cmd="applyMerge" data-arg="' + esc(c.relPath) + '">' + tr('APPLY') + '</button>' : ''}
+            <button class="chip chip-cyan" data-cmd="acceptLocal" data-arg="${esc(c.relPath)}">${tr('LOCAL')}</button>
+            <button class="chip" data-cmd="acceptRemote" data-arg="${esc(c.relPath)}">${tr('REMOTE')}</button>
           </div>
         </div>
       `
@@ -116,7 +117,7 @@ export function renderTelemetryHtml(snap: TelemetryViewSnapshot): string {
     !heartbeat || !heartbeat.projectOpen || !state.baseCommitSha
       ? `
     <div style="margin-bottom:6px;">
-      <button class="btn btn-primary" style="width:100%;" data-cmd="connect">CONNECT WORKSPACE</button>
+      <button class="btn btn-primary" style="width:100%;" data-cmd="connect">${tr('CONNECT WORKSPACE')}</button>
     </div>
   `
       : '';
@@ -124,24 +125,24 @@ export function renderTelemetryHtml(snap: TelemetryViewSnapshot): string {
   const configuredBody = `
     <div class="bento-grid">
       <div class="cell cell-wide">
-        <span class="k">TARGET [${esc(targetKind)}]</span>
+        <span class="k">${tr('TARGET')} [${esc(targetKind)}]</span>
         <span class="v" title="${esc(rawTarget)}">${esc(targetBase)}</span>
       </div>
       <div class="cell">
-        <span class="k">BRIDGE</span>
+        <span class="k">${tr('BRIDGE')}</span>
         <span class="v">${badge(bridge)}</span>
       </div>
       <div class="cell">
-        <span class="k">BASELINE</span>
+        <span class="k">${tr('BASELINE')}</span>
         <span class="v val-cyan">${esc(shortSha)}</span>
       </div>
       <div class="cell">
-        <span class="k">LAST BUILD</span>
+        <span class="k">${tr('LAST BUILD')}</span>
         <span class="v">${badge(build)}</span>
       </div>
       <div class="cell">
-        <span class="k">OBJECTS / DISK</span>
-        <span class="v">${objectCount} · ${esc(saveTag)}</span>
+        <span class="k">${tr('OBJECTS / DISK')}</span>
+        <span class="v">${objectCount} · ${esc(tr(saveTag))}</span>
       </div>
     </div>
 
@@ -149,18 +150,21 @@ export function renderTelemetryHtml(snap: TelemetryViewSnapshot): string {
     ${conflictSection}
     ${launchDaemonStrip}
 
-    <button class="btn btn-primary" style="width:100%;" data-cmd="verifyAndSave">SYNC, BUILD &amp; SAVE</button>
+    <button class="btn btn-primary" style="width:100%;" data-cmd="verifyAndSave">${tr('SYNC, BUILD &amp; SAVE')}</button>
     <div class="action-grid">
-      <button class="btn btn-primary" data-cmd="syncNow">⇄ SYNC</button>
-      <button class="btn" data-cmd="build">⌘ BUILD</button>
-      <button class="btn" data-cmd="openProject">◈ TARGET</button>
-      <button class="btn" data-cmd="saveProject">⛁ SAVE</button>
-      <button class="btn" data-cmd="createObject">+ OBJECT</button>
+      <button class="btn" data-cmd="inspect">${tr('INSPECT')}</button>
+      <button class="btn" data-cmd="integrity">${tr('CHECK ST')}</button>
+      <button class="btn" data-cmd="capabilities">${tr('CAPABILITIES')}</button>
+      <button class="btn btn-primary" data-cmd="syncNow">${tr('⇄ SYNC')}</button>
+      <button class="btn" data-cmd="build">${tr('⌘ BUILD')}</button>
+      <button class="btn" data-cmd="openProject">${tr('◈ TARGET')}</button>
+      <button class="btn" data-cmd="saveProject">${tr('⛁ SAVE')}</button>
+      <button class="btn" data-cmd="createObject">${tr('+ OBJECT')}</button>
       <button class="btn" data-cmd="copyMcpConfig">⚡ MCP</button>
     </div>
 
     <div class="safety-foot">
-      <span class="shield-dot"></span> FIREWALL: OFFLINE-ONLY · PLC ACTUATION DISABLED
+      <span class="shield-dot"></span> ${tr('FIREWALL: OFFLINE-ONLY · PLC ACTUATION DISABLED')}
     </div>
   `;
 
@@ -413,8 +417,8 @@ export function renderTelemetryHtml(snap: TelemetryViewSnapshot): string {
 </head>
 <body>
   <div class="top-bar">
-    <span class="brand">CDS // SYNC</span>
-    ${isConfigured ? badge(sync) : 'GET STARTED'}
+    <span class="brand">${tr('CDS // SYNC')}</span>
+    ${isConfigured ? badge(sync) : tr('GET STARTED')}
   </div>
   ${mainBody}
   <script nonce="${esc(nonce)}">

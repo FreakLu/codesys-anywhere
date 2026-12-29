@@ -1,3 +1,4 @@
+import {translateStatus} from './language';
 import { AgentHeartbeat, EngineRuntimeState } from '@codesys-anywhere/core';
 
 export interface StatusBarPresentation {
@@ -43,12 +44,12 @@ export function formatStatusBarPills(configured: boolean, state: EngineRuntimeSt
   const severity = (tone: Tone) => tone === 'rose' ? 'error' : tone === 'amber' || tone === 'orange' ? 'warning' : 'normal';
   const icon = (tone: Tone) => ({emerald:'pulse', standby:'circle-outline', cyan:'sync~spin',
     amber:'warning', orange:'shield', rose:'error'})[tone];
-  const prefix = bridge.label === 'ONLINE' || bridge.label === sync.label ? '' : bridge.label + ' · ';
+  const prefix = bridge.label === 'ONLINE' || bridge.label === sync.label ? '' : translateStatus(bridge.label) + ' · ';
   return {
-    syncText: configured ? '$(' + icon(sync.tone) + ') CDS · ' + prefix + sync.label : '$(terminal) CDS · INIT',
+    syncText: configured ? '$(' + icon(sync.tone) + ') CDS · ' + prefix + translateStatus(sync.label) : '$(terminal) CDS · INIT',
     syncTooltip: configured ? 'Bridge ' + bridge.label + ' / Sync ' + sync.label + (state.lastError ? '\n' + state.lastError : '') : 'Get Started',
     syncSeverity: severity(sync.tone),
-    buildText: '$(' + icon(build.tone) + ') ' + build.label,
+    buildText: '$(' + icon(build.tone) + ') ' + translateStatus(build.label),
     buildTooltip: 'Last compiler check / ' + build.label,
     buildSeverity: severity(build.tone),
   };
