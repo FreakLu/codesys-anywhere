@@ -28,6 +28,12 @@ class TestCodesysBridge(unittest.TestCase):
             pou_type_enum=self.runtime.PouType,
         )
 
+    def test_unknown_version_is_read_only(self):
+        self.runtime.system.version = "3.5.15.01"
+        self.assertFalse(self.agent.build_status_payload()["writeCompatible"])
+        for action in ("apply_changes", "save_project"):
+            self.assertEqual(self.agent.dispatch_request({"action": action})["code"], "READ_ONLY")
+
     def tearDown(self):
         shutil.rmtree(self.temp_dir, ignore_errors=True)
 

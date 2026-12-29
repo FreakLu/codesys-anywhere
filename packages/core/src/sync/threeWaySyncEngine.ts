@@ -206,6 +206,46 @@ export class ThreeWaySyncEngine {
     throw new Error(reason);
   }
 
+  public capabilities() {
+    const hb = this.transport.getHeartbeat();
+    const ready = !!hb?.projectOpen && hb.plcOnline === false && hb.writeCompatible === true;
+    return { online: !!hb, ide: hb?.codesysVersion, bridge: hb?.agentVersion,
+      project: hb?.openProjectPath, stRead: !!hb?.projectOpen, stWriteEligible: ready,
+      configurationWrite: false, physicalControl: false,
+      manual: ready ? 'Check baseline and conflicts before writing. Edit configuration in CODESYS.'
+        : 'Check Bridge, SP15 build, open project and PLC logout in CODESYS. No automatic write authorization.' };
+  }
+
+  public async checkIntegrity() {
+    return this.exclusive(async () => {
+      const config = this.getConfig();
+      const expectedProjectPath = this.boundProject();
+      const res = await this.transport.sendRequest<ReadObjectsResponseData>('read_objects', {expectedProjectPath});
+      if (!res.ok || !res.data?.projectOpen) throw new Error(res.error || 'Open the workspace project in CODESYS.');
+      this.assertProject(expectedProjectPath, res.data.openProjectPath);
+      const base = this.gitStore.readBaselineFiles();
+      const entries = this.getObjectMap().objectsByGuid;
+      const seen = new Set<string>();
+      const ideChanges: string[] = [];
+      for (const obj of res.data.objects) {
+        const id = normalizeGuid(obj.guid);
+        const entry = entries[id];
+        if (seen.has(id) || !entry || entry.name !== obj.name || entry.kind !== obj.kind ||
+            base.get(this.toBaselineGitPath(config, entry.relPath)) !== canonicalizeStFile(formatStProjection(obj))) {
+          ideChanges.push(entry?.relPath || id);
+        }
+        seen.add(id);
+      }
+      for (const [id, entry] of Object.entries(entries)) if (!seen.has(id)) ideChanges.push(entry.relPath);
+      const localChanges = this.computeLocalPendingRelPaths(config, base);
+      const conflicts = Object.keys(this.getState().conflicts);
+      const matches = seen.size > 0 && !ideChanges.length && !localChanges.length && !conflicts.length;
+      return { matches, scope: 'Saved ST files, baseline and IDE text by GUID only', objects: seen.size,
+        ideChanges, localChanges, conflicts, checkedAt: new Date().toISOString(),
+        manual: matches ? 'Review configuration separately in CODESYS.' : 'Review differences before syncing. No repairs performed.' };
+    });
+  }
+
   private boundProject(): string {
     const state = this.getState();
     const map = this.getObjectMap();

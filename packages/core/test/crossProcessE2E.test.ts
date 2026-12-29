@@ -88,11 +88,15 @@ describe('Cross-Process E2E: TypeScript Core <-> Shared-Folder FileQueueTranspor
     const prgPath = path.join(ws, 'src', 'Application', 'PRG_Supervisor.st');
     expect(fs.existsSync(prgPath)).toBe(true);
 
+    expect((await engine.checkIntegrity()).matches).toBe(true);
+    expect(engine.capabilities().stWriteEligible).toBe(true);
+
     // 5. Edit PRG_Supervisor.st with a simulated compiler error, sync, run CODESYS build, verify exact .st line number!
     const brokenSt = fs
       .readFileSync(prgPath, 'utf8')
       .replace('Step := Step + 1;', 'Step := Step + 1;\n@ERROR_C0046(UndeclaredSensor);');
     fs.writeFileSync(prgPath, brokenSt, 'utf8');
+    expect((await engine.checkIntegrity()).localChanges).toContain('Application/PRG_Supervisor.st');
 
     const before = fs.readFileSync(path.join(ws, 'project/DriveCtrl.project'));
     await expect(engine.openAndInitializeProject('project/DriveMath.library')).rejects.toThrow(/Unsynced/);

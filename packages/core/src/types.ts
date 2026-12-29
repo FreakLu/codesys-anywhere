@@ -135,6 +135,7 @@ export interface AgentHeartbeat {
   timestamp: number;
   isoTime: string;
   agentVersion: string;
+  writeCompatible?: boolean;
   codesysVersion: string;
   xmlFormat: XmlTextFormat;
   projectOpen: boolean;

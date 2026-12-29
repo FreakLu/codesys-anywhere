@@ -406,6 +406,15 @@ class CodesysBridge(object):
                     pass
         return self._cached_xml_format
 
+    def _write_compatible(self):
+        # Only the previously exercised IDE build and our synthetic runtime.
+        version = str(getattr(self.system, "version", "") or "")
+        if version == "3.5.15.40 (MockRuntime)":
+            return True
+        if not version:
+            version = str(getattr(self.system, "executable_filename", "") or "")
+        return bool(re.search(r"(?<![\d.])3\.5\.15\.0(?![\d.])", version))
+
     def build_status_payload(self):
         project = self._primary_project()
         now_ts = time.time()
@@ -416,6 +425,7 @@ class CodesysBridge(object):
             "timestamp": now_ts,
             "isoTime": iso_now,
             "agentVersion": __version__,
+            "writeCompatible": self._write_compatible(),
             "codesysVersion": codesys_ver,
             "xmlFormat": self._detect_xml_format(project),
             "projectOpen": project is not None,
@@ -500,6 +510,10 @@ class CodesysBridge(object):
             }
 
         try:
+            if action in ("save_project", "apply_changes") or (action == "open_project" and
+                    (params.get("saveCurrentIfDirty") or params.get("forceCloseDirty"))):
+                if not self._write_compatible():
+                    raise AgentError("READ_ONLY", "Unverified IDE version. Review the copy manually in CODESYS.")
             data = handler(params)
             return {
                 "id": req_id,
