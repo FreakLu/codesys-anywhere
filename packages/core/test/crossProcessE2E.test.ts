@@ -1,3 +1,4 @@
+import { AutoSyncScheduler } from '../src';
 import { ChildProcess, execFileSync, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -10,7 +11,7 @@ import {
   writeJsonAtomic,
 } from '../src';
 
-describe('Cross-Process E2E: TypeScript Core <-> Shared-Folder FileQueueTransport <-> Python CODESYS Agent', () => {
+describe('Cross-Process E2E: TypeScript Core <-> Shared-Folder FileQueueTransport <-> Python CODESYS Bridge', () => {
   const tempDirs: string[] = [];
   const daemons: ChildProcess[] = [];
 
@@ -22,7 +23,7 @@ describe('Cross-Process E2E: TypeScript Core <-> Shared-Folder FileQueueTranspor
       }
       await new Promise((r) => setTimeout(r, 40));
     }
-    throw new Error('Timed out waiting for Python CODESYS agent heartbeat');
+    throw new Error('Timed out waiting for Python CODESYS Bridge heartbeat');
   }
 
   afterEach(async () => {
@@ -41,7 +42,7 @@ describe('Cross-Process E2E: TypeScript Core <-> Shared-Folder FileQueueTranspor
     const ws = fs.mkdtempSync(path.join(os.tmpdir(), 'cds-cross-e2e-'));
     tempDirs.push(ws);
 
-    // 1. Deploy bundled Python agent scripts into workspace
+    // 1. Deploy bundled Python bridge scripts into workspace
     const deployed = deployCodesysBridgeToWorkspace(ws);
     expect(fs.existsSync(deployed.daemonScriptPath)).toBe(true);
     expect(fs.existsSync(deployed.windowsLauncherPath)).toBe(true);
@@ -93,7 +94,11 @@ describe('Cross-Process E2E: TypeScript Core <-> Shared-Folder FileQueueTranspor
       .replace('Step := Step + 1;', 'Step := Step + 1;\n@ERROR_C0046(UndeclaredSensor);');
     fs.writeFileSync(prgPath, brokenSt, 'utf8');
 
-    const syncWithErr = await engine.sync({ buildAfterSync: true });
+    const before = fs.readFileSync(path.join(ws, 'project/DriveCtrl.project'));
+    await expect(engine.openAndInitializeProject('project/DriveMath.library')).rejects.toThrow(/Unsynced/);
+    const syncWithErr = await engine.sync({ buildAfterSync: true, saveProject: true });
+    expect(fs.readFileSync(path.join(ws, 'project/DriveCtrl.project'))).toEqual(before);
+    expect(engine.getState().projectSaveState).toBe('unsaved_in_memory');
     expect(syncWithErr.status).toBe('synced'); // Decoupled sync vs build: WIP code still syncs safely!
     expect(syncWithErr.buildResult?.errors).toBe(1);
     const diag = syncWithErr.buildResult!.diagnostics[0];
@@ -149,12 +154,24 @@ describe('Cross-Process E2E: TypeScript Core <-> Shared-Folder FileQueueTranspor
     // Return PLC offline -> queued edit flushes cleanly!
     writeJsonAtomic(ctlPath, { plcOnline: false });
     await new Promise((r) => setTimeout(r, 90));
-    const unlockedSync = await engine.sync({ saveProject: true });
+    const reconnect = await engine.openAndInitializeProject('project/DriveCtrl.project');
+    const unlockedSync = reconnect.syncSummary;
+    expect(fs.readFileSync(prgPath, 'utf8')).toContain('Step := Step + 3;');
+    expect(engine.getState().projectSaveState).toBe('unsaved_in_memory');
+    const scheduler = new AutoSyncScheduler(engine);
+    scheduler.scheduleDebounced(1000);
+    const saveOnly = await scheduler.verifyAndSave();
+    scheduler.dispose();
+    expect(saveOnly.buildResult?.errors).toBe(0);
+    expect(saveOnly.pushed).toHaveLength(0);
+    expect(engine.getState().projectSaveState).toBe('saved');
     expect(unlockedSync.status).toBe('synced');
     expect(unlockedSync.pushed).toContain('Application/PRG_Supervisor.st');
 
     // 8. Switch active target directly to DriveMath.library, verify stale .st cleanup + zero-diff sync + check_all_pool_objects!
     const switchedLib = await engine.openAndInitializeProject('project/DriveMath.library');
+    expect(engine.getState()).toMatchObject({ buildState: 'never_built', diagnostics: [], buildWarnings: 0, buildErrors: 0 });
+    expect(engine.getState().lastBuildAt).toBeUndefined();
     expect(switchedLib.openResult.projectKind).toBe('library');
     expect(fs.existsSync(prgPath)).toBe(false);
     const libZeroSync = await engine.sync();

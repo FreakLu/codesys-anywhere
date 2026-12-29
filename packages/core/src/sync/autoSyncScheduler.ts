@@ -39,8 +39,8 @@ export class AutoSyncScheduler {
         this.engine.transport.isAgentOnline()
       ) {
         const hb = this.engine.transport.getHeartbeat();
-        if (hb && !hb.plcOnline && hb.projectOpen) {
-          void this.triggerNow();
+        if (hb && hb.plcOnline === false && hb.projectOpen) {
+          void this.triggerNow().catch(() => { /* onSyncError already notified */ });
         }
       }
     }, intervalMs);
@@ -78,11 +78,19 @@ export class AutoSyncScheduler {
     const waitMs = Math.max(20, delayMs ?? this.engine.getConfig().debounceMs ?? 300);
     this.debounceTimer = setTimeout(() => {
       this.debounceTimer = null;
-      void this.triggerNow();
+      void this.triggerNow().catch(() => { /* onSyncError already notified */ });
     }, waitMs);
   }
 
-  public async triggerNow(): Promise<SyncRunSummary> {
+  public async verifyAndSave(): Promise<SyncRunSummary> {
+    // Flush a pending debounce and wait for a previous save to settle first.
+    while (this.inFlightPromise) await this.inFlightPromise;
+    if (this.disposed) throw new Error('Workspace closed.');
+    if (this.options?.getDirtyBufferRelPaths?.().size) throw new Error('Save your ST editor buffers first.');
+    return this.triggerNow(true);
+  }
+
+  public async triggerNow(verify = false): Promise<SyncRunSummary> {
     if (this.debounceTimer) {
       clearTimeout(this.debounceTimer);
       this.debounceTimer = null;
@@ -100,8 +108,13 @@ export class AutoSyncScheduler {
         const dirtyBuffers = this.options?.getDirtyBufferRelPaths?.() ?? new Set<string>();
         lastSummary = await this.engine.sync({
           dirtyBufferRelPaths: dirtyBuffers,
+          ...(verify ? { buildAfterSync: true, saveProject: true } : {}),
         });
         this.options?.onSyncCompleted?.(lastSummary);
+        if (verify && this.rerunRequested) {
+          this.scheduleDebounced();
+          throw new Error('New changes during verification. Check again after sync.');
+        }
       } while (this.rerunRequested && !this.disposed);
       return lastSummary;
     };

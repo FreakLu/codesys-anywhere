@@ -120,6 +120,8 @@ export interface EngineRuntimeState {
   baseCommitSha?: string;
   lastSyncAt?: string;
   lastBuildAt?: string;
+  builtProjectPath?: string;
+  builtBaseCommitSha?: string;
   lastError?: string;
   queuedRelPaths: string[];
   conflicts: Record<string, ConflictRecord>;
@@ -139,7 +141,7 @@ export interface AgentHeartbeat {
   openProjectPath: string;
   projectKind: 'project' | 'library' | 'none';
   projectDirty: boolean;
-  plcOnline: boolean;
+  plcOnline: boolean | null;
   safetyFirewall: 'offline_only_no_plc_execution';
 }
 
@@ -188,7 +190,7 @@ export interface ReadObjectsResponseData {
   openProjectPath: string;
   projectKind: 'project' | 'library' | 'none';
   projectDirty: boolean;
-  plcOnline: boolean;
+  plcOnline: boolean | null;
   xmlFormat: XmlTextFormat;
   objects: AgentLiveObjectDto[];
 }
@@ -218,6 +220,7 @@ export interface ApplyCreateItem {
 }
 
 export interface ApplyDeleteItem {
+  expectedBefore?: { declaration?: string; implementation?: string };
   guid: string;
   name: string;
 }

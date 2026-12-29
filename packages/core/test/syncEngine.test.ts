@@ -164,6 +164,37 @@ describe('ThreeWaySyncEngine & AutoSyncScheduler', () => {
     }
   });
 
+  it('blocks a manually switched IDE and a stale workspace baseline before applying changes', async () => {
+    const ws = fs.mkdtempSync(path.join(os.tmpdir(), 'cds-identity-'));
+    tempDirs.push(ws);
+    const transport = new InMemoryMockAgentTransport();
+    const engine = new ThreeWaySyncEngine(ws, { transport });
+    await engine.initializeFromIde();
+    const original = transport.openProjectPath;
+    transport.openProjectPath = 'Z:\\Other\\Demo.project';
+    await expect(engine.sync()).rejects.toThrow(/PROJECT_MISMATCH/);
+    transport.openProjectPath = original;
+    engine.gitStore.writeFullBaseline(new Map(), { timestamp: new Date().toISOString() });
+    await expect(engine.sync()).rejects.toThrow(/BASELINE_MISMATCH/);
+    await expect(engine.saveProject()).rejects.toThrow(/BASELINE_MISMATCH/);
+  });
+
+  it('serializes overlapping editor and CLI cycles and releases the workspace on failure', async () => {
+    const ws = fs.mkdtempSync(path.join(os.tmpdir(), 'cds-lock-'));
+    tempDirs.push(ws);
+    const transport = new InMemoryMockAgentTransport();
+    const editor = new ThreeWaySyncEngine(ws, { transport });
+    const cli = new ThreeWaySyncEngine(ws, { transport });
+    await editor.initializeFromIde();
+    const order: string[] = [];
+    editor.onStateChanged(s => order.push('editor-' + s.syncState));
+    cli.onStateChanged(s => order.push('cli-' + s.syncState));
+    await Promise.all([editor.sync(), cli.sync()]);
+    expect(order).toEqual(['editor-syncing', 'editor-synced', 'cli-syncing', 'cli-synced']);
+    await expect(cli.deleteStObject('nonexistent.st')).rejects.toThrow(/mapped/);
+    expect(fs.existsSync(path.join(ws, '.codesys-anywhere/operation.lock'))).toBe(false);
+  });
+
   it('handles full lifecycle: init -> push -> pull -> 3-way auto-merge -> conflict & resolve -> offline/PLC-online queue -> object CRUD', async () => {
     const ws = fs.mkdtempSync(path.join(os.tmpdir(), 'cds-engine-test-'));
     tempDirs.push(ws);

@@ -79,7 +79,9 @@ describe('Torture Regression Suite: SP16+ Blob Mode, Rapid Burst Saves, Offline 
     await engine.initializeFromIde();
 
     const stFile = path.join(ws, 'src', 'Application', 'PRG_FastLoop.st');
+    let completed = 0;
     const scheduler = new AutoSyncScheduler(engine, {
+      onSyncCompleted: () => { completed++; },
       debounceMs: 35,
       reconnectPollMs: 120,
     });
@@ -94,7 +96,12 @@ describe('Torture Regression Suite: SP16+ Blob Mode, Rapid Burst Saves, Offline 
       );
       scheduler.notifyFileSavedOrChanged('Application/PRG_FastLoop.st');
     }
-    await new Promise((r) => setTimeout(r, 240));
+    const initialDeadline = Date.now() + 6000;
+    while (!completed && Date.now() < initialDeadline) {
+      await new Promise((r) => setTimeout(r, 40));
+    }
+    expect(completed).toBe(1);
+    expect(engine.getState().projectSaveState).toBe('saved');
     expect(engine.getState().syncState).toBe('synced');
 
     // 2. Stop daemon (simulate VM suspend/close after saved state), edit while offline

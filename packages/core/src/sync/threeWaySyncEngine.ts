@@ -30,6 +30,7 @@ import {
 import { parseNativeXmlSnapshot } from '../codec/nativeXmlCodec';
 import { GitBaselineStore } from '../git/gitBaselineStore';
 import { AgentTransport, FileQueueTransport } from '../transport/fileQueueTransport';
+import { localChild } from '../config/workspaceSetup';
 import { PathMapper } from '../transport/pathMapper';
 import { DiagnosticMapper } from '../diagnostics/diagnosticMapper';
 import { WriteEchoGuard } from './writeEchoGuard';
@@ -107,6 +108,29 @@ export class ThreeWaySyncEngine {
       options?.transport ?? new FileQueueTransport(workspaceRoot);
   }
 
+  // The editor, MCP and CLI may share a folder, but must not write concurrently.
+  // Never steal a slow writer's lock. A crash leaves a visible recovery marker.
+  private async exclusive<T>(operation: () => Promise<T>): Promise<T> {
+    const lock = path.join(this.workspaceRoot, '.codesys-anywhere', 'operation.lock');
+    fs.mkdirSync(path.dirname(lock), { recursive: true });
+    const deadline = Date.now() + 10000;
+    for (;;) {
+      try {
+        fs.writeFileSync(lock, JSON.stringify({ pid: process.pid, started: new Date().toISOString() }), { flag: 'wx' });
+        break;
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err;
+        if (Date.now() >= deadline) throw new Error('Workspace busy. Wait for the other client. After a crash, check operation.lock.');
+        await new Promise(resolve => setTimeout(resolve, 100));
+      }
+    }
+    try {
+      return await operation();
+    } finally {
+      fs.unlinkSync(lock);
+    }
+  }
+
   public onStateChanged(listener: (state: EngineRuntimeState) => void): () => void {
     this.stateListeners.add(listener);
     return () => this.stateListeners.delete(listener);
@@ -133,12 +157,23 @@ export class ThreeWaySyncEngine {
       ...this.getConfig(),
       ...patch,
     };
+    localChild(this.workspaceRoot, next.sourceDir);
+    if (patch.sourceDir && patch.sourceDir !== this.getConfig().sourceDir && this.gitStore.hasBaseline()) {
+      throw new Error('Changing source directory requires a separate workspace.');
+    }
     saveWorkspaceConfig(this.workspaceRoot, next);
     return next;
   }
 
   public getState(): EngineRuntimeState {
-    return loadRuntimeState(this.workspaceRoot);
+    const state = loadRuntimeState(this.workspaceRoot);
+    if (state.lastBuildAt && (!state.builtProjectPath || state.builtProjectPath !== state.activeProjectPath ||
+        state.builtBaseCommitSha !== state.baseCommitSha)) {
+      state.buildState = 'stale';
+      state.diagnostics = [];
+      state.buildErrors = state.buildWarnings = 0;
+    }
+    return state;
   }
 
   public getObjectMap(): ObjectMapManifest {
@@ -152,7 +187,43 @@ export class ThreeWaySyncEngine {
 
   public getSourceRoot(config?: WorkspaceConfig): string {
     const cfg = config ?? this.getConfig();
-    return path.join(this.workspaceRoot, cfg.sourceDir);
+    return localChild(this.workspaceRoot, cfg.sourceDir);
+  }
+
+  private sameProject(a: string, b: string): boolean {
+    const mapper = this.getPathMapper();
+    const key = (s: string) => {
+      const normalized = path.normalize(mapper.toHostPath(s));
+      return /^[a-z]:|^\\\\/i.test(this.getConfig().windowsWorkspacePath) || process.platform === 'win32'
+        ? normalized.toLowerCase() : normalized;
+    };
+    return !!a && !!b && key(a) === key(b);
+  }
+
+  private failClosed(reason: string): never {
+    this.emitState({ ...this.getState(), syncState: 'error', lastError: reason,
+      buildState: 'stale', diagnostics: [], buildWarnings: 0, buildErrors: 0 });
+    throw new Error(reason);
+  }
+
+  private boundProject(): string {
+    const state = this.getState();
+    const map = this.getObjectMap();
+    const config = this.getConfig();
+    const target = config.projectFile || map.projectFile;
+    const sha = this.gitStore.getBaselineCommitSha();
+    if (!sha || state.baseCommitSha !== sha || !state.activeProjectPath ||
+        !this.sameProject(target, map.projectFile) || !this.sameProject(target, state.activeProjectPath) ||
+        this.gitStore.readBaselineFiles().get(OBJECT_MAP_REL_PATH) !== JSON.stringify(map, null, 2) + '\n') {
+      this.failClosed('BASELINE_MISMATCH: preserve local edits and import into a new workspace.');
+    }
+    return this.getPathMapper().toWindowsPath(target);
+  }
+
+  private assertProject(expected: string, actual: string): void {
+    if (!this.sameProject(expected, actual)) {
+      this.failClosed('PROJECT_MISMATCH: reconnect the workspace to the expected CODESYS project.');
+    }
   }
 
   private toBaselineGitPath(config: WorkspaceConfig, relPathUnderSource: string): string {
@@ -175,7 +246,7 @@ export class ThreeWaySyncEngine {
     relPath: string,
     content: string
   ): void {
-    const absPath = path.join(this.getSourceRoot(config), relPath);
+    const absPath = localChild(this.getSourceRoot(config), relPath);
     fs.mkdirSync(path.dirname(absPath), { recursive: true });
     this.echoGuard.recordDiskWrite(relPath, content);
     const tmpPath = `${absPath}.${process.pid}.tmp`;
@@ -184,7 +255,7 @@ export class ThreeWaySyncEngine {
   }
 
   private deleteStFileFromDisk(config: WorkspaceConfig, relPath: string): void {
-    const absPath = path.join(this.getSourceRoot(config), relPath);
+    const absPath = localChild(this.getSourceRoot(config), relPath);
     if (fs.existsSync(absPath)) {
       this.echoGuard.recordDiskWrite(relPath, '');
       fs.unlinkSync(absPath);
@@ -216,10 +287,24 @@ export class ThreeWaySyncEngine {
   }
 
   /**
-   * Direct project open/switch via the CODESYS daemon (`projects.open(...)`),
+   * Direct project open/switch via the CODESYS Bridge (`projects.open(...)`),
    * followed automatically by initial snapshot export and baseline initialization!
    */
   public async openAndInitializeProject(
+    projectFileOrPath: string,
+    options?: {
+      saveCurrentIfDirty?: boolean;
+      forceCloseDirty?: boolean;
+      timeoutMs?: number;
+    }
+  ): Promise<{
+    openResult: OpenProjectResponseData;
+    syncSummary: SyncRunSummary;
+  }> {
+    return this.exclusive(() => this.openCurrent(projectFileOrPath, options));
+  }
+
+  private async openCurrent(
     projectFileOrPath: string,
     options?: {
       saveCurrentIfDirty?: boolean;
@@ -234,11 +319,26 @@ export class ThreeWaySyncEngine {
     const mapper = this.getPathMapper(config);
     const windowsProjectPath = mapper.toWindowsPath(projectFileOrPath);
 
+    if (!/\.(project|library)$/i.test(projectFileOrPath)) throw new Error('Choose a .project or .library file.');
+    const local = path.relative(this.workspaceRoot, mapper.toHostPath(windowsProjectPath));
+    if (local.startsWith('..') || path.isAbsolute(local)) {
+      throw new Error('Import an external project with Get Started before opening it.');
+    }
+    localChild(this.workspaceRoot, local);
+    const hasBase = this.gitStore.hasBaseline();
+    if (!hasBase && (this.getState().baseCommitSha || this.getObjectMap().projectFile)) {
+      this.failClosed('BASELINE_MISMATCH: missing Git reference. Import into a new workspace.');
+    }
+    const resume = hasBase && this.sameProject(this.boundProject(), windowsProjectPath);
+    if (!resume && (this.computeLocalPendingRelPaths(config).length ||
+        Object.keys(this.getState().conflicts).length)) {
+      throw new Error('Unsynced ST files or conflicts. Sync them first or import into a new workspace.');
+    }
     const res = await this.transport.sendRequest<OpenProjectResponseData, OpenProjectParams>(
       'open_project',
       {
         projectPath: windowsProjectPath,
-        saveCurrentIfDirty: options?.saveCurrentIfDirty ?? true,
+        saveCurrentIfDirty: options?.saveCurrentIfDirty ?? false,
         forceCloseDirty: options?.forceCloseDirty ?? false,
       },
       options?.timeoutMs ?? 45000
@@ -252,13 +352,15 @@ export class ThreeWaySyncEngine {
       throw new Error(state.lastError);
     }
 
-    const hostPath = mapper.toHostPath(res.data.openProjectPath);
-    const relProject = hostPath.startsWith(`${this.workspaceRoot}/`)
-      ? path.relative(this.workspaceRoot, hostPath).replace(/\\/g, '/')
-      : projectFileOrPath;
-
-    this.updateConfig({ projectFile: relProject });
-    const syncSummary = await this.initializeFromIde({
+    this.assertProject(windowsProjectPath, res.data.openProjectPath);
+    // Reconnecting must preserve offline edits, even when the bridge has restarted.
+    if (resume) {
+      const syncSummary = await this.syncCycle({ saveProject: false, buildAfterSync: false });
+      return { openResult: res.data, syncSummary };
+    }
+    const relProject = local.replace(/\\/g, '/');
+    const syncSummary = await this.initializeCurrent({
+      projectFile: relProject,
       overwriteDisk: true,
       cleanStaleDiskFiles: true,
     });
@@ -271,46 +373,33 @@ export class ThreeWaySyncEngine {
 
   /**
    * Bootstraps workspace `.st` files, `object-map.json`, and `refs/codesys-anywhere/base`
-   * from either a live CODESYS agent (`read_objects`) or an offline `.export` XML snapshot file.
+   * from either a live CODESYS Bridge (`read_objects`) or an offline `.export` XML snapshot file.
    */
   public async initializeFromIde(options?: {
+    projectFile?: string;
+    snapshotXmlPath?: string;
+    overwriteDisk?: boolean;
+    cleanStaleDiskFiles?: boolean;
+  }): Promise<SyncRunSummary> {
+    return this.exclusive(() => this.initializeCurrent(options));
+  }
+
+  private async initializeCurrent(options?: {
+    projectFile?: string;
     snapshotXmlPath?: string;
     overwriteDisk?: boolean;
     cleanStaleDiskFiles?: boolean;
   }): Promise<SyncRunSummary> {
     const config = this.getConfig();
+    if (options?.projectFile) config.projectFile = options.projectFile;
     const sourceRoot = this.getSourceRoot(config);
     fs.mkdirSync(sourceRoot, { recursive: true });
 
-    // If switching/re-initializing with cleanStaleDiskFiles, archive any dirty local .st edits first so user work is never lost!
-    if (options?.cleanStaleDiskFiles && this.gitStore.hasBaseline()) {
-      const existingDisk = walkStFiles(sourceRoot);
-      const oldBaseRaw = this.gitStore.readBaselineFiles();
-      const dirtyFiles: Array<{ relPath: string; content: string }> = [];
-      for (const [relPath, diskContent] of existingDisk.entries()) {
-        const baseGitKey = this.toBaselineGitPath(config, relPath);
-        const oldBase = oldBaseRaw.get(baseGitKey);
-        if (
-          oldBase === undefined ||
-          canonicalizeStFile(oldBase) !== canonicalizeStFile(diskContent)
-        ) {
-          dirtyFiles.push({ relPath, content: diskContent });
-        }
-      }
-      if (dirtyFiles.length > 0) {
-        const stamp = new Date().toISOString().replace(/[:.]/g, '-');
-        const backupDir = path.join(
-          this.workspaceRoot,
-          '.codesys-anywhere',
-          'backups',
-          `${stamp}-pre-switch-src`
-        );
-        for (const df of dirtyFiles) {
-          const dst = path.join(backupDir, df.relPath);
-          fs.mkdirSync(path.dirname(dst), { recursive: true });
-          fs.writeFileSync(dst, df.content, 'utf8');
-        }
-      }
+    // Never discard a local file, deletion or unresolved conflict on export.
+    const previousSha = this.gitStore.getBaselineCommitSha();
+    if (previousSha) this.boundProject();
+    if (this.computeLocalPendingRelPaths(config).length || Object.keys(this.getState().conflicts).length) {
+      throw new Error('Uncommitted ST differences. Sync or choose an empty workspace.');
     }
 
     let liveObjects: AgentLiveObjectDto[] = [];
@@ -336,11 +425,12 @@ export class ThreeWaySyncEngine {
         implementation: o.implementation,
       }));
     } else {
-      const readRes = await this.transport.sendRequest<ReadObjectsResponseData>('read_objects', {});
+      const expected = config.projectFile ? this.getPathMapper(config).toWindowsPath(config.projectFile) : undefined;
+      const readRes = await this.transport.sendRequest<ReadObjectsResponseData>('read_objects', { expectedProjectPath: expected });
       if (!readRes.ok || !readRes.data) {
         const state = this.getState();
         state.syncState = 'error';
-        state.lastError = readRes.error || 'Unable to read objects from CODESYS agent';
+        state.lastError = readRes.error || 'Unable to read objects from CODESYS Bridge';
         this.emitState(state);
         throw new Error(state.lastError);
       }
@@ -349,12 +439,16 @@ export class ThreeWaySyncEngine {
           'No project is currently open in CODESYS. Use openAndInitializeProject() or open a .project/.library first.'
         );
       }
+      if (expected) this.assertProject(expected, readRes.data.openProjectPath);
       liveObjects = readRes.data.objects;
       xmlFormat = readRes.data.xmlFormat || xmlFormat;
       projectDirty = readRes.data.projectDirty;
       activeProjectPath = readRes.data.openProjectPath;
     }
 
+    if (this.gitStore.getBaselineCommitSha() !== previousSha || this.computeLocalPendingRelPaths(config).length) {
+      throw new Error('Workspace changed during export. Stopped before replacing ST files.');
+    }
     const objectsByGuid: Record<string, ObjectMapEntry> = {};
     const baselineFiles = new Map<string, string>();
     const usedPaths = new Set<string>();
@@ -379,7 +473,7 @@ export class ThreeWaySyncEngine {
         implementation: obj.implementation,
       });
 
-      const absPath = path.join(this.getSourceRoot(config), relPath);
+      const absPath = localChild(this.getSourceRoot(config), relPath);
       if (options?.overwriteDisk !== false || !fs.existsSync(absPath)) {
         this.writeStFileToDisk(config, relPath, stContent);
         createdOnDisk.push(relPath);
@@ -417,6 +511,7 @@ export class ThreeWaySyncEngine {
       projectFile: config.projectFile || activeProjectPath,
       objectsByGuid,
     };
+    if (options?.projectFile) this.updateConfig({ projectFile: options.projectFile });
     saveObjectMap(this.workspaceRoot, manifest);
     baselineFiles.set(OBJECT_MAP_REL_PATH, `${JSON.stringify(manifest, null, 2)}\n`);
 
@@ -428,7 +523,11 @@ export class ThreeWaySyncEngine {
     });
 
     const nextState: EngineRuntimeState = {
-      ...this.getState(),
+      version: 1,
+      buildState: 'never_built',
+      diagnostics: [],
+      buildErrors: 0,
+      buildWarnings: 0,
       syncState: 'synced',
       projectSaveState: projectDirty ? 'unsaved_in_memory' : 'saved',
       activeProjectPath,
@@ -455,9 +554,31 @@ export class ThreeWaySyncEngine {
     };
   }
 
-  private computeLocalPendingRelPaths(config: WorkspaceConfig): string[] {
+  public building = false;
+
+  private displayedBase?: {sha: string; files: Map<string,string>};
+
+  public presentationState(): EngineRuntimeState {
+    const state = this.getState();
+    if (state.baseCommitSha) {
+      try {
+        if (this.displayedBase?.sha !== state.baseCommitSha) {
+          const files = this.gitStore.readBaselineFiles();
+          if (this.gitStore.getBaselineCommitSha() !== state.baseCommitSha) throw new Error('Baseline changed');
+          this.displayedBase = {sha: state.baseCommitSha, files};
+        }
+        state.queuedRelPaths = this.computeLocalPendingRelPaths(this.getConfig(), this.displayedBase.files);
+      } catch {
+        state.syncState = 'error';
+        state.lastError = 'Cannot verify local changes';
+      }
+    }
+    return state;
+  }
+
+  private computeLocalPendingRelPaths(config: WorkspaceConfig, snapshot?: Map<string,string>): string[] {
     const diskFiles = walkStFiles(this.getSourceRoot(config));
-    const baseRawFiles = this.gitStore.readBaselineFiles();
+    const baseRawFiles = snapshot ?? this.gitStore.readBaselineFiles();
     const baseStFiles = new Map<string, string>();
 
     for (const [gitPath, content] of baseRawFiles.entries()) {
@@ -492,11 +613,20 @@ export class ThreeWaySyncEngine {
     buildAfterSync?: boolean;
     timeoutMs?: number;
   }): Promise<SyncRunSummary> {
+    return this.exclusive(() => this.syncCycle(options));
+  }
+
+  private async syncCycle(options?: Parameters<ThreeWaySyncEngine['sync']>[0]): Promise<SyncRunSummary> {
     const config = this.getConfig();
     if (!this.gitStore.hasBaseline()) {
+      if (this.getState().baseCommitSha || this.getObjectMap().projectFile) {
+        this.failClosed('BASELINE_MISMATCH: missing Git reference. Import into a new workspace.');
+      }
       // Auto-bootstrap if no baseline exists yet and agent is reachable
       if (this.transport.isAgentOnline()) {
-        return this.initializeFromIde({ overwriteDisk: false });
+        if (!config.projectFile) throw new Error('Open a project before syncing.');
+        await this.initializeCurrent({ overwriteDisk: false });
+        return this.syncCycle(options);
       }
       const queued = this.computeLocalPendingRelPaths(config);
       const state = this.getState();
@@ -514,10 +644,11 @@ export class ThreeWaySyncEngine {
         deletedOnDisk: [],
         conflicts: [],
         queued,
-        message: 'Agent offline and workspace baseline not initialized yet.',
+        message: 'Bridge offline and workspace baseline not initialized yet.',
       };
     }
 
+    const expectedProjectPath = this.boundProject();
     // 1. Check heartbeat / live status
     if (!this.transport.isAgentOnline()) {
       const queued = this.computeLocalPendingRelPaths(config);
@@ -537,7 +668,7 @@ export class ThreeWaySyncEngine {
         conflicts: Object.values(state.conflicts),
         queued,
         baseCommitSha: state.baseCommitSha,
-        message: `CODESYS agent offline; ${queued.length} file(s) queued safely on disk.`,
+        message: `CODESYS Bridge offline; ${queued.length} file(s) queued safely on disk.`,
       };
     }
 
@@ -550,7 +681,7 @@ export class ThreeWaySyncEngine {
 
     const readRes = await this.transport.sendRequest<ReadObjectsResponseData>(
       'read_objects',
-      {},
+      { expectedProjectPath },
       options?.timeoutMs ?? 20000
     );
 
@@ -579,6 +710,8 @@ export class ThreeWaySyncEngine {
       };
     }
 
+    if (readRes.data.projectOpen) this.assertProject(expectedProjectPath, readRes.data.openProjectPath);
+    if (readRes.data.plcOnline == null) this.failClosed('PLC_STATUS_UNKNOWN: cannot confirm offline status.');
     if (readRes.data.plcOnline) {
       const queued = this.computeLocalPendingRelPaths(config);
       const nextState: EngineRuntimeState = {
@@ -958,7 +1091,7 @@ export class ThreeWaySyncEngine {
       createdOnDisk.push(relPath);
     }
 
-    // 4. Send mutations to CODESYS Agent if any updates/creates/deletes exist
+    // 4. Send mutations to CODESYS Bridge if any updates/creates/deletes exist
     let projectDirtyAfterApply = readRes.data.projectDirty;
     let projectSavedAfterApply = !readRes.data.projectDirty;
 
@@ -968,7 +1101,7 @@ export class ThreeWaySyncEngine {
       deletesToIde.length > 0
     ) {
       const txId = `tx-${Date.now()}-${crypto.randomUUID().slice(0, 8)}`;
-      const shouldSave = options?.saveProject ?? config.autoSaveProject;
+
 
       const applyRes = await this.transport.sendRequest<
         ApplyChangesResponseData,
@@ -977,10 +1110,11 @@ export class ThreeWaySyncEngine {
         'apply_changes',
         {
           txId,
+          expectedProjectPath,
           updates: updatesToIde,
           creates: createsToIde,
           deletes: deletesToIde,
-          saveProject: shouldSave,
+          saveProject: false,
           createBackup: true,
         },
         options?.timeoutMs ?? 45000
@@ -1011,6 +1145,9 @@ export class ThreeWaySyncEngine {
         };
       }
 
+      if (!applyRes.data.readBackVerified || applyRes.data.txId !== txId) {
+        this.failClosed('Bridge could not verify this transaction. Reconcile before retrying.');
+      }
       projectDirtyAfterApply = applyRes.data.projectDirty;
       projectSavedAfterApply = applyRes.data.saved || !applyRes.data.projectDirty;
 
@@ -1097,7 +1234,7 @@ export class ThreeWaySyncEngine {
       if (writeJob.mode !== 'pull') {
         continue;
       }
-      const absFile = path.join(this.getSourceRoot(config), relPath);
+      const absFile = localChild(this.getSourceRoot(config), relPath);
       const currentDiskSha = fs.existsSync(absFile)
         ? WriteEchoGuard.sha256(fs.readFileSync(absFile, 'utf8'))
         : '';
@@ -1109,7 +1246,7 @@ export class ThreeWaySyncEngine {
     }
 
     for (const delRelPath of pendingDiskDeletes) {
-      const absFile = path.join(this.getSourceRoot(config), delRelPath);
+      const absFile = localChild(this.getSourceRoot(config), delRelPath);
       const currentDiskSha = fs.existsSync(absFile)
         ? WriteEchoGuard.sha256(fs.readFileSync(absFile, 'utf8'))
         : '';
@@ -1153,7 +1290,7 @@ export class ThreeWaySyncEngine {
     const conflictList = Object.values(nextConflicts);
     const currentState = this.getState();
     let nextBuildState = currentState.buildState;
-    if (hadCodeMutation && nextBuildState !== 'never_built') {
+    if ((hadCodeMutation || conflictList.length) && nextBuildState !== 'never_built') {
       nextBuildState = 'stale';
     }
 
@@ -1173,14 +1310,21 @@ export class ThreeWaySyncEngine {
       queuedRelPaths: [],
       conflicts: nextConflicts,
     };
+    const finishState = nextState.syncState;
+    const wantSave = options?.saveProject ?? (config.autoSaveProject && !projectSavedAfterApply);
+    const wantBuild = options?.buildAfterSync ?? config.autoBuildOnSync;
+    if (!conflictList.length && (wantSave || wantBuild)) nextState.syncState = 'syncing';
     this.emitState(nextState);
+    if ((wantSave || wantBuild) && !conflictList.length && this.computeLocalPendingRelPaths(config).length) {
+      this.failClosed('New changes during sync. Sync again before building or saving.');
+    }
 
     let buildSummary: SyncRunSummary['buildResult'];
     if (
-      (options?.buildAfterSync ?? config.autoBuildOnSync) &&
+      wantBuild &&
       conflictList.length === 0
     ) {
-      const buildOut = await this.build();
+      const buildOut = await this.buildCurrent();
       buildSummary = {
         errors: buildOut.errors,
         warnings: buildOut.warnings,
@@ -1188,6 +1332,17 @@ export class ThreeWaySyncEngine {
       };
     }
 
+    if (wantSave && !conflictList.length &&
+        (!buildSummary || buildSummary.errors === 0)) {
+      if (this.gitStore.getBaselineCommitSha() !== baseCommitSha ||
+          this.computeLocalPendingRelPaths(config).length) {
+        this.failClosed('Workspace changed during sync. Aborted save.');
+      }
+      await this.saveCurrent(true);
+    }
+    if (nextState.syncState === 'syncing') {
+      this.emitState({ ...this.getState(), syncState: finishState });
+    }
     return {
       status: this.getState().syncState,
       pushed,
@@ -1214,21 +1369,37 @@ export class ThreeWaySyncEngine {
     warnings: number;
     diagnostics: EngineRuntimeState['diagnostics'];
   }> {
+    return this.exclusive(() => this.buildCurrent(timeoutMs));
+  }
+
+  private async buildCurrent(timeoutMs = 60000): Promise<{
+    mode: 'rebuild' | 'check_all_pool_objects';
+    errors: number;
+    warnings: number;
+    diagnostics: EngineRuntimeState['diagnostics'];
+  }> {
     const config = this.getConfig();
+    const expectedProjectPath = this.boundProject();
+    if (Object.keys(this.getState().conflicts).length || this.computeLocalPendingRelPaths(config).length) {
+      throw new Error('Sync local changes and resolve conflicts before building.');
+    }
+    const base = this.getState().baseCommitSha;
+    this.building = true;
     const res = await this.transport.sendRequest<BuildResponseData>(
       'build',
-      {},
+      { expectedProjectPath },
       timeoutMs
-    );
+    ).finally(() => { this.building = false; });
 
     if (!res.ok || !res.data) {
-      const state = this.getState();
-      state.lastError = res.error || 'CODESYS build request failed';
-      this.emitState(state);
-      throw new Error(state.lastError);
+      this.failClosed(res.error || 'CODESYS build request failed');
     }
 
     const objectMap = this.getObjectMap();
+    this.assertProject(expectedProjectPath, res.data.projectPath);
+    if (base !== this.getState().baseCommitSha || this.computeLocalPendingRelPaths(config).length) {
+      this.failClosed('Workspace changed during build.');
+    }
     const mapper = new DiagnosticMapper(this.workspaceRoot, config.sourceDir);
     const diagnostics = mapper.mapMessages(
       res.data.messages,
@@ -1241,6 +1412,8 @@ export class ThreeWaySyncEngine {
     state.buildWarnings = res.data.warnings;
     state.diagnostics = diagnostics;
     state.lastBuildAt = new Date().toISOString();
+    state.builtProjectPath = state.activeProjectPath;
+    state.builtBaseCommitSha = base;
     state.lastError = undefined;
     this.emitState(state);
 
@@ -1253,9 +1426,17 @@ export class ThreeWaySyncEngine {
   }
 
   public async saveProject(createBackup = true): Promise<{ saved: boolean; backupDir?: string }> {
+    return this.exclusive(() => this.saveCurrent(createBackup));
+  }
+
+  private async saveCurrent(createBackup = true): Promise<{ saved: boolean; backupDir?: string }> {
+    const expectedProjectPath = this.boundProject();
+    if (Object.keys(this.getState().conflicts).length || this.computeLocalPendingRelPaths(this.getConfig()).length) {
+      throw new Error('Resolve conflicts and sync local changes before saving the CODESYS project.');
+    }
     const res = await this.transport.sendRequest<{ saved: boolean; backupDir?: string }>(
       'save_project',
-      { createBackup },
+      { createBackup, expectedProjectPath },
       30000
     );
     if (!res.ok || !res.data) {
@@ -1412,6 +1593,19 @@ export class ThreeWaySyncEngine {
     implementation?: string;
     syncImmediately?: boolean;
   }): Promise<{ relPath: string; absPath: string; syncSummary?: SyncRunSummary }> {
+    return this.exclusive(() => this.createCurrent(params));
+  }
+
+  private async createCurrent(params: {
+    name: string;
+    kind: StObjectKind;
+    containerPath?: string;
+    parentName?: string;
+    returnType?: string;
+    declaration?: string;
+    implementation?: string;
+    syncImmediately?: boolean;
+  }): Promise<{ relPath: string; absPath: string; syncSummary?: SyncRunSummary }> {
     const config = this.getConfig();
     const cleanContainer = (params.containerPath || '')
       .replace(/\\/g, '/')
@@ -1441,7 +1635,7 @@ export class ThreeWaySyncEngine {
         : `${params.name}.st`;
 
     const relPath = cleanContainer ? `${cleanContainer}/${fileName}` : fileName;
-    const absPath = path.join(this.getSourceRoot(config), relPath);
+    const absPath = localChild(this.getSourceRoot(config), relPath);
 
     if (fs.existsSync(absPath)) {
       throw new Error(`ST file already exists at "${relPath}"`);
@@ -1452,7 +1646,7 @@ export class ThreeWaySyncEngine {
 
     let syncSummary: SyncRunSummary | undefined;
     if (params.syncImmediately !== false) {
-      syncSummary = await this.sync();
+      syncSummary = await this.syncCycle();
     }
 
     return { relPath, absPath, syncSummary };
@@ -1462,14 +1656,22 @@ export class ThreeWaySyncEngine {
     relPathOrGuid: string,
     syncImmediately = true
   ): Promise<{ deletedRelPath: string; syncSummary?: SyncRunSummary }> {
+    return this.exclusive(() => this.deleteCurrent(relPathOrGuid, syncImmediately));
+  }
+
+  private async deleteCurrent(
+    relPathOrGuid: string,
+    syncImmediately = true
+  ): Promise<{ deletedRelPath: string; syncSummary?: SyncRunSummary }> {
     const config = this.getConfig();
     const objectMap = this.getObjectMap();
     const entry =
       objectMap.objectsByGuid[normalizeGuid(relPathOrGuid)] ||
       Object.values(objectMap.objectsByGuid).find((e) => e.relPath === relPathOrGuid);
 
-    const relPath = entry ? entry.relPath : relPathOrGuid;
-    const absPath = path.join(this.getSourceRoot(config), relPath);
+    if (!entry) throw new Error('Only a mapped ST object can be deleted.');
+    const relPath = entry.relPath;
+    const absPath = localChild(this.getSourceRoot(config), relPath);
     if (fs.existsSync(absPath)) {
       fs.unlinkSync(absPath);
       removeEmptyParentDirs(absPath, this.getSourceRoot(config));
@@ -1477,7 +1679,7 @@ export class ThreeWaySyncEngine {
 
     let syncSummary: SyncRunSummary | undefined;
     if (syncImmediately) {
-      syncSummary = await this.sync();
+      syncSummary = await this.syncCycle();
     }
 
     return { deletedRelPath: relPath, syncSummary };
