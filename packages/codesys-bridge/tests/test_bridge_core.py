@@ -29,6 +29,10 @@ class TestCodesysBridge(unittest.TestCase):
         )
 
     def test_unknown_version_is_read_only(self):
+        self.runtime.system.version = "3.5.15.0"
+        self.assertTrue(self.agent.build_status_payload()["writeCompatible"])
+        self.runtime.system.version = ""
+        self.assertFalse(self.agent.build_status_payload()["writeCompatible"])
         self.runtime.system.version = "3.5.15.01"
         self.assertFalse(self.agent.build_status_payload()["writeCompatible"])
         for action in ("apply_changes", "save_project"):

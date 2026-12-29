@@ -406,20 +406,32 @@ class CodesysBridge(object):
                     pass
         return self._cached_xml_format
 
+    def _ide_version(self):
+        reported = str(getattr(self.system, "version", "") or "")
+        if reported:
+            return reported
+        # SP15 can expose only "CODESYS.exe". Read the running binary, not the profile name.
+        try:
+            from System.Diagnostics import Process
+            module = Process.GetCurrentProcess().MainModule
+            if str(module.ModuleName).lower() == "codesys.exe":
+                info = module.FileVersionInfo
+                return "{0}.{1}.{2}.{3}".format(info.FileMajorPart, info.FileMinorPart,
+                                                info.FileBuildPart, info.FilePrivatePart)
+        except Exception:
+            pass
+        return "unknown"
+
     def _write_compatible(self):
-        # Only the previously exercised IDE build and our synthetic runtime.
-        version = str(getattr(self.system, "version", "") or "")
-        if version == "3.5.15.40 (MockRuntime)":
-            return True
-        if not version:
-            version = str(getattr(self.system, "executable_filename", "") or "")
-        return bool(re.search(r"(?<![\d.])3\.5\.15\.0(?![\d.])", version))
+        version = self._ide_version()
+        return version == "3.5.15.40 (MockRuntime)" or bool(
+            re.match(r"^(?:CODESYS\s+)?V?3\.5\.15\.0$", version.strip(), re.I))
 
     def build_status_payload(self):
         project = self._primary_project()
         now_ts = time.time()
         iso_now = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now_ts))
-        codesys_ver = str(getattr(self.system, "version", None) or getattr(self.system, "executable_filename", None) or "CODESYS V3.5")
+        codesys_ver = self._ide_version()
         return {
             "pid": os.getpid(),
             "timestamp": now_ts,
