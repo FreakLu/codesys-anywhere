@@ -33,8 +33,23 @@ export class CodesysAgentToolService {
 
   public diagnose(workspace?: string) { return this.getEngine(workspace).diagnoseProject(); }
 
-  public async inspect(workspace?: string, section?: string) {
-    return this.getEngine(workspace).inspectProject(section);
+  public async inspect(workspace?: string, section?: string, options: {
+    related?:boolean; query?:string; offset?:number; limit?:number
+  } = {}) {
+    const {related,query,offset=0,limit=30}=options;
+    const paged=query!==undefined || options.offset!==undefined || options.limit!==undefined;
+    if (paged && !section) throw new Error('Choose one section for search or pagination.');
+    if (!Number.isSafeInteger(offset) || offset<0 || !Number.isSafeInteger(limit) || limit<1 || limit>100)
+      throw new Error('Use a nonnegative offset and a limit between 1 and 100.');
+    const report=await this.getEngine(workspace).inspectProject(section,related);
+    if (!paged || !section) return report;
+    const part=report.sections[section];
+    const needle=query?.trim().toLowerCase() || '';
+    const rows=part.items.filter(item=>JSON.stringify(item).toLowerCase().includes(needle));
+    const page={section,offset,limit,available:part.items.length,matched:rows.length,
+      nextOffset:offset+limit<rows.length?offset+limit:null};
+    part.items=rows.slice(offset,offset+limit);
+    return {...report,page};
   }
 
   public capabilities(workspace?: string) { return this.getEngine(workspace).capabilities(); }

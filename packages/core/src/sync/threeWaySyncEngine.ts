@@ -1,3 +1,4 @@
+import {linkInspection} from '../diagnostics/inspectionLinks';
 import { diagnose } from '../diagnostics/projectDiagnosis';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -271,7 +272,7 @@ export class ThreeWaySyncEngine {
     return report;
   }
 
-  public async inspectProject(section?: string) {
+  public async inspectProject(section?: string, related = false) {
     const target = this.getConfig().projectFile || this.getState().activeProjectPath;
     if (!target || !this.transport.getHeartbeat()?.projectOpen) throw new Error('Open the configured copy in CODESYS first.');
     const expectedProjectPath = this.getPathMapper().toWindowsPath(target);
@@ -279,6 +280,11 @@ export class ThreeWaySyncEngine {
     if (!result.ok || !result.data) throw new Error(result.error || 'Restart the updated Bridge.');
     const report = result.data;
     if (!this.sameProject(expectedProjectPath, report.projectPath)) throw new Error('Unexpected project. Reconnect.');
+    if (related) {
+      const map = this.getObjectMap();
+      linkInspection(report, this.sameProject(report.projectPath,map.projectFile)
+        ? Object.values(map.objectsByGuid) : undefined);
+    }
     if (section) {
       if (!Object.prototype.hasOwnProperty.call(report.sections, section)) throw new Error('Unknown inspection section');
       report.sections = {[section]: report.sections[section]};

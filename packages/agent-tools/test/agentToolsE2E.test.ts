@@ -112,6 +112,15 @@ describe('AI Agent Toolchain (@codesys-anywhere/agent-tools): MCP Server + Struc
       expect((reply?.result as {isError:boolean}).isError).not.toBe(true);
     }
 
+    const inspect = async (args:object) => (await mcp.handleJsonRpcMessage({
+      jsonrpc:'2.0',id:32,method:'tools/call',params:{name:'codesys_inspect_project',arguments:args}
+    }))?.result as {content:{text:string}[],isError?:boolean};
+    const configPage=JSON.parse((await inspect({section:'project',query:'no_such_field',limit:1,related:true})).content[0].text);
+    expect(configPage.page).toMatchObject({matched:0,available:1,nextOffset:null});
+    expect(configPage.sections.project.status).not.toBe('empty');
+    expect((await inspect({limit:1})).isError).toBe(true);
+    expect((await inspect({section:'tasks',offset:-1})).isError).toBe(true);
+
     const configLines: string[] = [];
     expect(await runCli(['inspect','tasks','--workspace',ws,'--json'], {
       stdout: line => configLines.push(line), stderr: line => configLines.push(line),
