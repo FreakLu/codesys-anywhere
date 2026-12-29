@@ -222,6 +222,8 @@ CLI 路径见下文，可附加 `--workspace <工作区> --json`。分区包括�
 
 **只用智能体或脚本，可以跳过 VS Code。** 在运行客户端的电脑上安装 Git 和 Node.js 22 或更新版本。从 [Releases](https://github.com/FreakLu/codesys-anywhere/releases) 下载并解压 `codesys-anywhere-tools-*.zip`。如果还没有附件，在仓库根目录运行 `npm ci` 和 `npm run build`，进入 `packages/agent-tools/dist`。保持 `codesys-anywhere.cjs` 和 `bridge-bundle/` 相邻。无需 Docker。
 
+先在解压后的工具目录运行 `node codesys-anywhere.cjs help`。能看到命令列表，就可以继续。工具目录存放程序，工作区存放工程，建议分开。省略 `--workspace` 时默认使用当前目录，脚本里请明确传入工作区路径。
+
 ### 从工作副本开始
 
 以下示例在工具目录执行。将 `/work/Controller` 换成客户端看到的工作区绝对路径，在 Windows 本机可两处都用 `D:/Projects/Controller`。跨系统使用时，`--win-path` 指向同一目录在 Windows 的位置。先按上文配置共享目录。
@@ -245,6 +247,10 @@ node codesys-anywhere.cjs inspect tasks --workspace "/work/Controller" --json
 
 确认修改后再执行 `node codesys-anywhere.cjs sync --build --save --workspace "/work/Controller" --json`。脚本检查退出码和返回数据。0 表示命令执行成功，1 表示异常，2 表示排队、冲突或编译失败等未完成状态。查询成功也可能显示离线。
 
+**如何确认连对了工程？** 对照 `status` 返回的 `data.workspaceRoot` 和 `data.config.windowsWorkspacePath`。Bridge 在线后再看 `data.heartbeat.projectOpen` 和 `data.heartbeat.openProjectPath`。只看到配置里的工程名，不能说明 IDE 已打开它。首次导出前，`list` 可能为空。
+
+遇到冲突时先保留双方修改。CLI 的 `resolve` 必须明确指定 `--strategy accept-local` 或 `--strategy accept-remote`，会整份选用对应版本。要逐行合并，请使用 VS Code 的合并编辑器。
+
 ### 连接 MCP 客户端
 
 在支持 stdio 的客户端配置中加入以下服务。按客户端要求调整外层字段。两个路径都要换成绝对路径，Windows 可用正斜杠。使用插件时，也可以在 **工具与设置 → 复制 MCP 配置** 获取配置。
@@ -259,6 +265,8 @@ node codesys-anywhere.cjs inspect tasks --workspace "/work/Controller" --json
   }
 }
 ```
+
+客户端会自行启动服务。手动在终端运行 `mcp` 时，它会等待标准输入，不显示交互菜单。若客户端找不到 `node`，在 Windows 运行 `where.exe node`，在 macOS 或 Linux 运行 `command -v node`，把返回的可执行文件绝对路径填到 `command`。Windows 的 JSON 路径可写成 `C:/Program Files/nodejs/node.exe`。
 
 重启客户端，确认能列出 `codesys_status` 和 `codesys_inspect_project`。第一次可以这样问：
 

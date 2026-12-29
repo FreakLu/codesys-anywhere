@@ -25,6 +25,14 @@ def smoke(folder):
     ws = folder / 'Test workspace'
     args = ['node', str(folder / cli)]
     target = ['--workspace', str(ws)]
+    for command in ('init', 'mcp'):
+        missing = subprocess.run(args + [command, '--workspace', '--json'], cwd=folder,
+            input=b'', capture_output=True, timeout=10)
+        check(missing.returncode == 1 and b'--workspace' in missing.stdout + missing.stderr, command)
+        if command == 'mcp':
+            check(not missing.stdout, 'MCP must reserve stdout for protocol messages')
+    check(not (folder / '.git').exists() and not (folder / '.codesys-anywhere').exists(), 'unexpected initialization')
+    check(b'Usage:' in subprocess.check_output(args + ['help'], cwd=folder, timeout=10), 'CLI help')
     result = subprocess.check_output(args + ['init', '--win-path', 'Z:/Test workspace',
         '--project', 'project/Example.project', '--json'] + target, cwd=folder, timeout=30)
     check(json.loads(result)['ok'], 'init failed')
@@ -39,7 +47,7 @@ def smoke(folder):
         **({} if m.startswith('notifications/') else {'id':i})))+'\n' for i,(m,p) in enumerate(requests))
     response = subprocess.check_output(args + ['mcp'] + target, input=stream.encode(), cwd=folder, timeout=20)
     replies = {r['id']:r['result'] for r in map(json.loads,response.splitlines())}
-    check('serverInfo' in replies[0], 'MCP initialize')
+    check(replies[0]['serverInfo']['version'] == version, 'MCP version')
     names = {tool['name'] for tool in replies[2]['tools']}
     check({'codesys_status','codesys_inspect_project'} <= names, 'MCP discovery')
     check(json.loads(replies[3]['content'][0]['text'])['bridgeOnline'] is False, 'MCP status')

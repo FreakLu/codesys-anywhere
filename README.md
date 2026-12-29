@@ -220,6 +220,8 @@ VS Code display language selects the main UI and reports. English is the fallbac
 
 **You can run an agent or script without VS Code.** Install Git and Node.js 22 or newer on the client machine. Extract `codesys-anywhere-tools-*.zip` from [Releases](https://github.com/FreakLu/codesys-anywhere/releases). If it is unavailable, run `npm ci` and `npm run build` at the repository root and enter `packages/agent-tools/dist`. Keep `codesys-anywhere.cjs` beside `bridge-bundle/`. No Docker required.
 
+Run `node codesys-anywhere.cjs help` in the extracted tools folder. You should see a list of commands. Keep this folder separate from the project. The CLI defaults to the current directory when you omit `--workspace`, so pass an explicit workspace in scripts.
+
 ### Start with a working copy
 
 Run these examples from the tools directory. Replace `/work/Controller` with the absolute workspace path on the client. Use the same path twice on a single Windows PC, for example `D:/Projects/Controller`. Across systems, set `--win-path` to the same folder as seen from Windows.
@@ -243,6 +245,10 @@ node codesys-anywhere.cjs inspect tasks --workspace "/work/Controller" --json
 
 After reviewing edits, run `node codesys-anywhere.cjs sync --build --save --workspace "/work/Controller" --json`. Check the result as well as the exit code. Code 0 means execution succeeded, 1 indicates an exception, and 2 indicates an unmet outcome such as queued changes, conflicts or a failed build. A successful status query can still report an offline Bridge.
 
+**Check the target.** Compare `data.workspaceRoot` and `data.config.windowsWorkspacePath` in the status response. Once Bridge is online, verify `data.heartbeat.projectOpen` and `data.heartbeat.openProjectPath`. A configured filename alone does not prove that the IDE has it open. The object list can be empty before the first export.
+
+Preserve both edits before resolving a conflict. CLI `resolve` requires either `--strategy accept-local` or `--strategy accept-remote`. Each replaces the entire object with the selected version. Use the VS Code merge editor for line-by-line review.
+
 ### Connect an MCP client
 
 Add this server to a stdio client. Adapt the outer key to your client and replace both paths with absolute paths. Forward slashes also work on Windows. In the extension, **Tools and settings → Copy MCP configuration** prepares the entry for you.
@@ -257,6 +263,8 @@ Add this server to a stdio client. Adapt the outer key to your client and replac
   }
 }
 ```
+
+The client starts the server. Running `mcp` in a terminal waits for input over stdio without a menu. If your client cannot find Node, run `where.exe node` on Windows or `command -v node` on macOS or Linux. Use the full executable path for `command`, for example `C:/Program Files/nodejs/node.exe` on Windows.
 
 Restart the client and look for `codesys_status` and `codesys_inspect_project`. Try this first request:
 
