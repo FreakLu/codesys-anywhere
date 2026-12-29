@@ -268,6 +268,11 @@
       ],
       "view/item/context": [
         {
+          "command": "codesysAnywhere.createObject",
+          "when": "view == codesysAnywhere.objectsView && viewItem == stFolder",
+          "group": "1_create"
+        },
+        {
           "command": "codesysAnywhere.openConflictDiff",
           "when": "view == codesysAnywhere.objectsView && viewItem == stObjectConflict",
           "group": "inline@1"

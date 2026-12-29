@@ -8,7 +8,7 @@
   "codesysAnywhere.syncNow": "立即三方同步",
   "codesysAnywhere.build": "编译或检查工程",
   "codesysAnywhere.saveProject": "保存 CODESYS 工程",
-  "codesysAnywhere.createObject": "新建 ST 对象",
+  "codesysAnywhere.createObject": "新建 CODESYS 工程对象…",
   "codesysAnywhere.deleteObject": "删除 ST 对象",
   "codesysAnywhere.openConflictDiff": "打开合并编辑器",
   "codesysAnywhere.applyMerge": "应用合并结果",

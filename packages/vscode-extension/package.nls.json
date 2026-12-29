@@ -8,7 +8,7 @@
   "codesysAnywhere.syncNow": "Sync Now (3-Way)",
   "codesysAnywhere.build": "Build / Check Project",
   "codesysAnywhere.saveProject": "Save CODESYS Project",
-  "codesysAnywhere.createObject": "New ST Object...",
+  "codesysAnywhere.createObject": "New CODESYS Project Object…",
   "codesysAnywhere.deleteObject": "Delete ST Object",
   "codesysAnywhere.openConflictDiff": "Open Merge Editor",
   "codesysAnywhere.applyMerge": "Apply merge result",

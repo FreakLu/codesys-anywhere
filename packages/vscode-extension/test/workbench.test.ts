@@ -58,3 +58,12 @@ it('lights only live endpoints and respects reduced motion',()=>{
   expect(connecting).toContain('prefers-reduced-motion:no-preference');
   expect(renderTelemetryHtml(base).match(/light emerald lit/g)).toHaveLength(2);
 });
+
+import {destination,destinations,invalidName} from '../src/ui/objectDestination';
+it('suggests the mapped application and keeps actions beside their parent',()=>{
+  expect(destinations([{relPath:'Device/Application/Logic/Main.st'}] as any)).toEqual(['Device/Application','Device','Device/Application/Logic']);
+  expect(destination('Device/Application','Step','Main')).toBe('Device/Application/Main.Step.st');
+  expect(destination('','Task1')).toBe('Task1.st');
+  for(const value of ['../a','bad name','con','a__b','1st']) expect(invalidName(value)).toBeTruthy();
+  expect(invalidName('FB_Controller')).toBeUndefined();
+});

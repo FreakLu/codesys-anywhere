@@ -1858,7 +1858,7 @@ export class ThreeWaySyncEngine {
     }
 
     fs.mkdirSync(path.dirname(absPath), { recursive: true });
-    fs.writeFileSync(absPath, stContent, 'utf8');
+    fs.writeFileSync(absPath, stContent, {encoding:'utf8',flag:'wx'});
 
     let syncSummary: SyncRunSummary | undefined;
     if (params.syncImmediately !== false) {

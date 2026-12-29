@@ -1,3 +1,4 @@
+import {newObject} from './newObject';
 import {identity,digest,draftStatus} from './draft';
 import {actionsView} from './actionsView';
 import {HistoryView} from './historyView';
@@ -14,7 +15,6 @@ import {
   CONFIG_REL_PATH,
   excludeWorkspaceRuntime, checkDestination, localChild,
   MappedDiagnostic,
-  StObjectKind,
   ThreeWaySyncEngine,
   createDefaultWorkspaceConfig,
   createInitialRuntimeState,
@@ -30,6 +30,7 @@ let connecting = false;
 let settingUp = false;
 let verifying = false;
 let launching = false;
+let creating = false;
 function mismatch(engine:ThreeWaySyncEngine) {
   const hb=engine.transport.getHeartbeat();
   return !!(hb?.projectOpen && engine.getConfig().projectFile && !engine.sameProject(engine.getConfig().projectFile,hb.openProjectPath));
@@ -860,77 +861,20 @@ export function activate(context: vscode.ExtensionContext): void {
       }
     }),
 
-    vscode.commands.registerCommand('codesysAnywhere.createObject', async () => {
-      if (!engine || !isWorkspaceConfigured() || !engine.getState().baseCommitSha) {
-        return vscode.window.showWarningMessage(tr('Connect Workspace before verification.'));
+    vscode.commands.registerCommand('codesysAnywhere.createObject', async (node?: ObjectTreeNode) => {
+      if (creating) return;
+      const active = engine;
+      if (!active || !isWorkspaceConfigured() || !active.getState().baseCommitSha) {
+        return vscode.window.showWarningMessage(tr('Open your CODESYS project and finish the first sync before adding objects.'));
       }
-      const kindPick = await vscode.window.showQuickPick(
-        [
-          { label: 'PROGRAM', description: tr('PRG — Top-level cyclic/freewheeling program') },
-          { label: 'FUNCTION_BLOCK', description: tr('FB — Stateful function block') },
-          { label: 'FUNCTION', description: tr('FC — Stateless function with return type') },
-          { label: 'DUT', description: tr('DUT — Struct / Enum data unit type') },
-          { label: 'GVL', description: tr('GVL — Global variable list') },
-          { label: 'ACTION', description: tr('ACT — Child action attached to an existing POU') },
-        ],
-        { placeHolder: tr('Select IEC 61131-3 ST Object Type') }
-      );
-      if (!kindPick) {
-        return;
-      }
-      const kind = kindPick.label as StObjectKind;
-
-      const name = await vscode.window.showInputBox({
-        prompt: kind+' · '+tr('Identifier'),
-        placeHolder: kind === 'ACTION' ? 'ACT_Step' : kind === 'FUNCTION_BLOCK' ? 'FB_Controller' : 'PRG_Task',
-      });
-      if (!name) {
-        return;
-      }
-
-      let parentName: string | undefined;
-      if (kind === 'ACTION') {
-        parentName = await vscode.window.showInputBox({
-          prompt: tr('Enter owning PROGRAM or FUNCTION_BLOCK name'),
-          placeHolder: 'PRG_Main',
-        });
-        if (!parentName) {
-          return;
-        }
-      }
-
-      let returnType: string | undefined;
-      if (kind === 'FUNCTION') {
-        returnType = await vscode.window.showInputBox({
-          prompt: tr('Enter FUNCTION return type'),
-          value: 'BOOL',
-        });
-        if (!returnType) {
-          return;
-        }
-      }
-
-      const containerPath = await vscode.window.showInputBox({
-        prompt: tr('Container folder inside CODESYS project'),
-        value: 'Application',
-      });
-      if (containerPath === undefined) {
-        return;
-      }
-
+      creating = true;
       try {
-        const created = await engine.createStObject({
-          name,
-          kind,
-          containerPath,
-          parentName,
-          returnType,
-        });
-        refreshAllUi();
-        const doc = await vscode.workspace.openTextDocument(vscode.Uri.file(created.absPath));
-        await vscode.window.showTextDocument(doc);
+        await newObject(active, node, () => active === engine && !getDirtyBufferRelPaths().size);
       } catch (err) {
         void vscode.window.showErrorMessage(tr('Create Object failed')+' · '+recovery(err));
+      } finally {
+        creating = false;
+        refreshAllUi();
       }
     }),
 
