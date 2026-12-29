@@ -1,3 +1,4 @@
+import {identity,digest,draftStatus} from './draft';
 import {actionsView} from './actionsView';
 import {HistoryView} from './historyView';
 import { configureLanguage, tr } from './ui/language';
@@ -115,7 +116,7 @@ class ObjectsTreeDataProvider implements vscode.TreeDataProvider<ObjectTreeNode>
     const engine = this.getEngine();
     if (element.nodeType === 'object' && element.relPath && engine) {
       if (element.contextValue === 'stObjectConflict') {
-        item.command = {command:'codesysAnywhere.openConflictDiff', title:'Review conflict', arguments:[element.relPath]};
+        item.command = {command:'codesysAnywhere.review', title:'Review conflict', arguments:[element.relPath]};
         return item;
       }
       const absFile = path.join(engine.getSourceRoot(), element.relPath);
@@ -146,7 +147,8 @@ class TelemetryWebviewProvider implements vscode.WebviewViewProvider {
   constructor(
     private readonly extensionUri: vscode.Uri,
     private readonly getWorkspaceRoot: () => string | null,
-    private readonly getEngine: () => ThreeWaySyncEngine | null
+    private readonly getEngine: () => ThreeWaySyncEngine | null,
+    private readonly draftHint: (engine:ThreeWaySyncEngine)=>string|undefined
   ) {}
 
   public resolveWebviewView(webviewView: vscode.WebviewView): void {
@@ -207,7 +209,7 @@ class TelemetryWebviewProvider implements vscode.WebviewViewProvider {
           config: engine.getConfig(),
           state: displayState(engine),
           heartbeat: engine.transport.getHeartbeat(), building: engine.building, connecting:connecting||launching,
-          busy:verifying,mismatch:mismatch(engine),
+          draftHint:this.draftHint(engine),busy:verifying,mismatch:mismatch(engine),
           dirty:vscode.workspace.textDocuments.filter(d=>d.isDirty && d.uri.scheme==='file' && /\.st$/i.test(d.uri.fsPath) && d.uri.fsPath.startsWith(engine.getSourceRoot()+path.sep)).length,
           objectCount,
         });
@@ -322,7 +324,8 @@ export function activate(context: vscode.ExtensionContext): void {
   const telemetryProvider = new TelemetryWebviewProvider(
     context.extensionUri,
     getWorkspaceRoot,
-    () => engine
+    () => engine,
+    active=>{ const conflicts=Object.values(active.getState().conflicts); return conflicts.length===1 ? tr(statusFor(active,conflicts[0])) : undefined; }
   );
 
   context.subscriptions.push(
@@ -460,8 +463,6 @@ export function activate(context: vscode.ExtensionContext): void {
     refreshAllUi();
   };
 
-  attachWorkspaceEngine();
-
   // Periodic lightweight UI heartbeat & external CLI/MCP state refresh (diff-guarded, zero DOM flicker)
   const uiPollTimer = setInterval(() => {
     if (engine) {
@@ -528,6 +529,54 @@ export function activate(context: vscode.ExtensionContext): void {
     return picked?.relPath;
   };
 
+  const draftPath = (active:ThreeWaySyncEngine,c:ConflictRecord) =>
+    path.join(active.workspaceRoot,'.codesys-anywhere','conflicts',identity(c),'result.st');
+  const statusFor=(active:ThreeWaySyncEngine,c:ConflictRecord)=>{
+    const file=draftPath(active,c);
+    const dirty=vscode.workspace.textDocuments.some(doc=>doc.uri.fsPath===file && doc.isDirty);
+    let text:string|undefined;
+    try {
+      if (fs.lstatSync(file,{throwIfNoEntry:false})?.isFile()) text=fs.readFileSync(file,'utf8');
+    } catch { return 'Review and save result.st first.'; }
+    return draftStatus(c,text,dirty,context.workspaceState.get<string>('draft:'+identity(c)));
+  };
+  const ready='Draft saved · awaiting application';
+  context.subscriptions.push(vscode.workspace.onDidSaveTextDocument(async doc=>{
+    const active=engine;
+    if (!active || doc.uri.scheme!=='file' || path.basename(doc.uri.fsPath)!=='result.st') return;
+    const c=Object.values(active.getState().conflicts).find(c=>draftPath(active,c)===doc.uri.fsPath);
+    if (!c) return;
+    await context.workspaceState.update('draft:'+identity(c),digest(doc.getText()));
+    refreshAllUi();
+    if (statusFor(active,c)!==ready) {
+      void vscode.window.showWarningMessage(tr(statusFor(active,c)));
+      return;
+    }
+    const apply=tr('Apply merge result');
+    if (await vscode.window.showInformationMessage(tr(ready)+' · '+c.name,apply)===apply &&
+        active===engine && active.getState().conflicts[c.relPath] && identity(active.getState().conflicts[c.relPath])===identity(c))
+      await vscode.commands.executeCommand('codesysAnywhere.applyMerge',c.relPath);
+  }));
+  context.subscriptions.push(vscode.commands.registerCommand('codesysAnywhere.review',async(arg?:ObjectTreeNode)=>{
+    const active=engine;
+    const rel=await resolveConflictTargetArg(arg);
+    if (!active || active!==engine || !rel) return;
+    const c=active.getState().conflicts[rel];
+    if (!c) return;
+    const status=statusFor(active,c);
+    const structural=['modify_delete','delete_modify'].includes(c.reason);
+    const items=[{label:tr(structural?'Compare versions':'Open Merge Editor'),id:'openConflictDiff'}];
+    if (status===ready) items.unshift({label:tr('Apply merge result'),id:'applyMerge'});
+    if (c.reason!=='modify_delete') items.push({label:tr('Keep VS Code version'),id:'acceptLocal'});
+    items.push({label:tr('Keep CODESYS version'),id:'acceptRemote'});
+    const pick=await vscode.window.showQuickPick(items,{title:c.name,placeHolder:tr(status)});
+    const current=active.getState().conflicts[rel];
+    if (pick && active===engine && current && identity(c)===identity(current))
+      await vscode.commands.executeCommand('codesysAnywhere.'+pick.id,rel);
+  }));
+  let applying=false;
+
+  attachWorkspaceEngine();
   // Register Commands
   context.subscriptions.push(
     ...(['inspect','integrity','capabilities','diagnose'] as const).map(action =>
@@ -888,15 +937,13 @@ export function activate(context: vscode.ExtensionContext): void {
           if (!rel || engine !== active) return;
           const c = active.getState().conflicts[rel];
           if (!c) throw new Error('Conflict already changed. Refresh and retry.');
-          const identity = (record: ConflictRecord) => crypto.createHash('sha256').update(JSON.stringify([
-            record.guid, record.relPath, record.reason, record.baseContent, record.localContent, record.remoteContent
-          ])).digest('hex');
           const key = identity(c);
           const structural = c.reason === 'modify_delete' || c.reason === 'delete_modify';
           if (action === 'acceptLocal' && c.reason === 'modify_delete') {
             throw new Error('Copy the local source outside src before accepting the deletion. Recreate the object explicitly.');
           }
           const merging = action === 'applyMerge';
+          if (merging && statusFor(active,c)!==ready) throw new Error(tr(statusFor(active,c)));
           const project = active.getState().activeProjectPath;
           const folder = path.join(active.workspaceRoot, '.codesys-anywhere', 'conflicts', key);
           const result = vscode.Uri.file(path.join(folder, 'result.st'));
@@ -928,7 +975,7 @@ export function activate(context: vscode.ExtensionContext): void {
             const local = snapshot('local.st', c.localContent);
             if (structural) {
               if (merging) throw new Error('Choose the whole file for deletion conflicts.');
-              await vscode.commands.executeCommand('vscode.diff', remote, local, 'CODESYS ↔ Local · ' + rel);
+              await vscode.commands.executeCommand('vscode.diff', remote, local, 'CODESYS ↔ VS Code · ' + rel);
               return;
             }
             const base = snapshot('base.st', c.baseContent);
@@ -937,13 +984,13 @@ export function activate(context: vscode.ExtensionContext): void {
               try {
                 if (!(await vscode.commands.getCommands(false)).includes('_open.mergeEditor')) throw new Error('Unsupported');
                 await vscode.commands.executeCommand('_open.mergeEditor', {
-                  base, input1:{uri:remote,title:'CODESYS · Incoming',description:rel},
-                  input2:{uri:local,title:'VS Code · Current',description:rel}, output:result,
+                  base, input1:{uri:remote,title:'CODESYS',description:rel},
+                  input2:{uri:local,title:'VS Code',description:rel}, output:result,
                 });
               } catch {
-                await vscode.commands.executeCommand('vscode.diff', remote, result, 'CODESYS ↔ Result · ' + rel);
+                await vscode.commands.executeCommand('vscode.diff', remote, result, 'CODESYS ↔ result.st · ' + rel);
               }
-              void vscode.window.showInformationMessage(tr('Review and save result.st, then choose APPLY in CODESYS Anywhere.'));
+              void vscode.window.showInformationMessage(tr('Save result.st, then apply the merge result to both sides.'));
               return;
             }
           }
@@ -955,17 +1002,34 @@ export function activate(context: vscode.ExtensionContext): void {
             return fs.readFileSync(result.fsPath, 'utf8');
           };
           const text = merging ? readDraft() : undefined;
-          const description = deletion ? tr('Confirm deletion of ') : merging ? tr('Apply saved merge result to ') :
+          if (applying) return;
+          applying=true;
+          try {
+          const description = deletion ? tr('Confirm deletion of ') : merging ? tr('Apply the saved draft to VS Code and CODESYS for ') :
             local ? tr('Keep entire local version of ') : tr('Keep entire CODESYS version of ');
-          if (!await vscode.window.showWarningMessage(description + rel + '?', {modal:true}, tr('Apply'))) return;
+          if (!await vscode.window.showWarningMessage(description + rel + '?', {modal:true}, tr(merging?'Apply merge result':'Apply'))) return;
           await active.resolveConflict(rel, merging ? 'merged-text' : local ? 'accept-local' : 'accept-remote',
             text, current => {
               check(current);
               if (merging && readDraft() !== text) throw new Error('Merge draft changed during review.');
             });
           refreshAllUi();
+          void context.workspaceState.update('draft:'+key,undefined);
+          void vscode.window.showInformationMessage(tr('Resolution applied to both sides.')+' · '+rel);
+          // Only close an unambiguously identified, clean result tab. Some hosts expose no merge input.
+          const tabs=vscode.window.tabGroups;
+          for (const tab of tabs.all.flatMap(group=>group.tabs)) {
+            const input=tab.input as {result?:vscode.Uri;output?:vscode.Uri}|undefined;
+            const uri=input instanceof vscode.TabInputTextDiff?input.modified:input?.result??input?.output;
+            if (uri?.fsPath===result.fsPath && !tab.isDirty &&
+                !vscode.workspace.textDocuments.some(doc=>doc.isDirty && path.dirname(doc.uri.fsPath)===folder))
+              await tabs.close(tab,true);
+          }
+          const source=localChild(active.getSourceRoot(),rel);
+          if (active===engine && fs.existsSync(source)) await vscode.commands.executeCommand('vscode.open',vscode.Uri.file(source));
+          } finally { applying=false; }
         } catch (err) {
-          void vscode.window.showErrorMessage('Conflict review stopped. ' + String(err));
+          void vscode.window.showErrorMessage(tr('Conflict review stopped. ') + String(err));
         }
       })
     ),

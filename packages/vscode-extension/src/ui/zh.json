@@ -273,5 +273,22 @@
   "Open the project to see ST objects.": "打开工程后显示 ST 对象。",
   "No build results yet.": "暂无编译记录。",
   "Save local ST buffers first.": "请先保存 ST 文件再重试。",
-  "Start .codesys-anywhere/bridge/start_codesys_daemon.bat in Windows, then reconnect.": "请在 Windows 运行 .codesys-anywhere/bridge/start_codesys_daemon.bat 后重新连接。"
+  "Start .codesys-anywhere/bridge/start_codesys_daemon.bat in Windows, then reconnect.": "请在 Windows 运行 .codesys-anywhere/bridge/start_codesys_daemon.bat 后重新连接。",
+  "Deleted in VS Code, edited in CODESYS": "VS Code 已删除，CODESYS 有修改",
+  "Edited in VS Code, deleted in CODESYS": "VS Code 有修改，CODESYS 已删除",
+  "Unsaved draft · save result.st": "合并草稿未保存，请保存 result.st",
+  "Save the ST file and sync again.": "请保存 ST 文件后重新同步。",
+  "Both sides edited the same lines": "两端修改了相同的代码行",
+  "Review and save result.st without conflict markers.": "请清除冲突标记，检查并保存 result.st。",
+  "Review and save result.st first.": "请先检查并保存 result.st。",
+  "Draft saved · awaiting application": "草稿已保存，待应用到双方",
+  "Apply merge result": "应用合并结果",
+  "Compare versions": "比较两端版本",
+  "Open Merge Editor": "打开合并编辑器",
+  "Keep VS Code version": "保留 VS Code 版本",
+  "Keep CODESYS version": "保留 CODESYS 版本",
+  "Resolution applied to both sides.": "处理结果已应用到双方。",
+  "Conflict review stopped. ": "冲突处理中止。",
+  "Save result.st, then apply the merge result to both sides.": "请保存 result.st，再选择“应用合并结果”写入双方。",
+  "Apply the saved draft to VS Code and CODESYS for ": "确认将已保存的草稿应用到 VS Code 和 CODESYS 两端？文件 "
 }
