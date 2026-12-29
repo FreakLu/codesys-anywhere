@@ -1,3 +1,4 @@
+import {execFileSync} from 'node:child_process';
 import { tr } from './ui/language';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -52,6 +53,8 @@ export async function getStarted(context: vscode.ExtensionContext, mode?: StartM
     await vscode.commands.executeCommand('vscode.openFolder', vscode.Uri.file(root), true);
     return;
   }
+  // Preflight before creating the destination or copying a project.
+  execFileSync('git',['--version'],{stdio:'pipe'});
   if (choice.id === 'new') {
     const ready = await vscode.window.showInformationMessage(
       tr('In Windows CODESYS use File → New Project, select your controller and ST, then save and close the project. Choose any location visible to this computer.'),

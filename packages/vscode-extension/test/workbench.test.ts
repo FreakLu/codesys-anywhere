@@ -136,3 +136,13 @@ it('offers one confirmed apply only for a saved draft and a writable matching ta
     expect(primaryAction({...snap,...patch})[0]).toBe('review');
   expect(primaryAction({...snap,heartbeat:null,checking:true})[0]).toBe('');
 });
+
+import {gitHelp} from '../src/gitHelp';
+it('offers a reviewed Git exception only for the exact reported repository',()=>{
+  const issue="fatal: detected dubious ownership in repository at '//host/share/work'\n";
+  const cmd="git config --global --add safe.directory '%(prefix)///host/share/work'";
+  expect(gitHelp(issue+cmd,true)?.command).toBe(cmd);
+  expect(gitHelp(issue+cmd.replace('work','other'),true)?.command).toBeUndefined();
+  expect(gitHelp((issue+cmd).replaceAll('work','*'),true)?.command).toBeUndefined();
+  expect(gitHelp(new Error('spawnSync git ENOENT'),false)?.download).toBe(true);
+});

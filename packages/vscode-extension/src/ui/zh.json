@@ -1,4 +1,9 @@
 {
+  "History unavailable. Check Git. Retrying automatically.": "暂时无法读取历史，请检查 Git。插件会自动重试。",
+  "Git was not found. Install Git and restart VS Code.": "未找到 Git。请安装 Git 并完全退出后重新打开 VS Code。",
+  "Git blocked this folder. Run git status and verify ownership before trusting this repository.": "Git 拒绝访问此目录。请运行 git status 核对路径，仅信任归属明确的仓库。",
+  "Download Git": "下载 Git",
+  "Copy trust command": "复制信任命令",
   "Applying resolution to both sides…": "正在将处理结果应用到双方…",
   "Copy Windows launcher path": "复制 Windows 启动脚本路径",
   "Launcher path copied. Open in Windows Explorer only if Bridge is offline.": "已复制路径。仅在 Bridge 离线时，用 Windows 文件资源管理器打开。",

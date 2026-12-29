@@ -76,9 +76,10 @@ export const historyCss = `
 export class HistoryView implements vscode.WebviewViewProvider {
   private view?:vscode.WebviewView;
   private revision?:string;
+  private retryAt=0;
   private records:RecordEntry[] = [];
   private blobs = new Map<string,string>();
-  constructor(private engine:()=>ThreeWaySyncEngine|null, context:vscode.ExtensionContext) {
+  constructor(private engine:()=>ThreeWaySyncEngine|null, context:vscode.ExtensionContext,private notify:(error?:unknown)=>void) {
     context.subscriptions.push(vscode.workspace.registerTextDocumentContentProvider('codesys-baseline',{
       provideTextDocumentContent:uri=>{
         const root = this.blobs.get(uri.query);
@@ -120,7 +121,7 @@ export class HistoryView implements vscode.WebviewViewProvider {
     const engine = this.engine();
     if ((!view?.visible && !this.embedded) || !engine) return;
     const revision = JSON.stringify([engine.workspaceRoot,engine.getConfig().sourceDir,engine.getState().baseCommitSha]);
-    if (!force && this.revision===revision) {
+    if (!force && this.revision===revision && (this.rendered!==null || Date.now()<this.retryAt)) {
       if (replay && this.rendered) this.embedded?.(this.rendered);
       return;
     }
@@ -130,6 +131,7 @@ export class HistoryView implements vscode.WebviewViewProvider {
     try {
       const records = engine.gitStore.hasBaseline() ? await readHistory(engine.workspaceRoot,engine.getConfig().sourceDir) : [];
       if (view!==this.view || revision!==this.revision) return;
+      this.notify();
       this.records = records;
       const content = renderHistory(records);
       this.rendered=content;
@@ -148,9 +150,12 @@ export class HistoryView implements vscode.WebviewViewProvider {
       }
       for(const b of document.querySelectorAll('button')) b.onclick=()=>api.postMessage({sha:b.parentElement.id,index:Number(b.dataset.file)});
       </script></body></html>`;
-    } catch {
+    } catch (err) {
       if (view!==this.view || revision!==this.revision) return;
-      const message = esc(tr('History unavailable. Check Git and reopen this view.'));
+      this.notify(err);
+      this.retryAt=Date.now()+5000;
+      this.records=[];
+      const message = esc(tr('History unavailable. Check Git. Retrying automatically.'));
       this.rendered=null;
       this.embedded?.(message);
       if (view?.visible) view.webview.html=message;

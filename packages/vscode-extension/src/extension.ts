@@ -1,3 +1,4 @@
+import {gitHelp} from './gitHelp';
 import {sidebar,sidebarCommands,sidebarCss,sidebarScript} from './sidebar';
 import {newObject} from './newObject';
 import {identity,digest,draftStatus} from './draft';
@@ -304,9 +305,23 @@ class TelemetryWebviewProvider implements vscode.WebviewViewProvider {
 export function activate(context: vscode.ExtensionContext): void {
   configureLanguage(vscode.env.language || Intl.DateTimeFormat().resolvedOptions().locale);
   const output = vscode.window.createOutputChannel('CODESYS Anywhere');
+  let lastGitNotice='';
+  function gitNotice(error:unknown) {
+    const help=gitHelp(error,process.platform==='win32');
+    if (!help || lastGitNotice===String(error)) return;
+    lastGitNotice=String(error);
+    const action=help.download ? tr('Download Git') : help.command ? tr('Copy trust command') : undefined;
+    void vscode.window.showWarningMessage(tr(help.message),...(action?[action]:[])).then(choice=>{
+      if (!choice || choice!==action) return;
+      if (help.download) void vscode.env.openExternal(vscode.Uri.parse('https://git-scm.com/downloads'));
+      else if (help.command) void vscode.env.clipboard.writeText(help.command);
+    });
+  }
   function recovery(err:unknown) {
     const message = err instanceof Error ? err.message : String(err);
     output.appendLine('[CODESYS] '+message);
+    const help=gitHelp(err,process.platform==='win32');
+    if (help) { gitNotice(err); return tr(help.message); }
     if (/PLC|queued_plc_online/i.test(message)) return tr('Check PLC status in CODESYS. Local editing remains available.');
     if (/baseline|project_mismatch|wrong project|unexpected project/i.test(message))
       return tr('Check the bound project and sync again. Keep local files until the baseline is verified.');
@@ -391,7 +406,7 @@ export function activate(context: vscode.ExtensionContext): void {
     }
   };
 
-  const history = new HistoryView(()=>engine,context);
+  const history = new HistoryView(()=>engine,context,err=>{ if (err) gitNotice(err); else lastGitNotice=''; });
   context.subscriptions.push(vscode.window.registerWebviewViewProvider('codesysAnywhere.history',history));
   const treeProvider = new ObjectsTreeDataProvider(context.extensionUri, () => engine);
   const resolveNode = (arg?:ObjectTreeNode & {objectKey?:string}) =>
