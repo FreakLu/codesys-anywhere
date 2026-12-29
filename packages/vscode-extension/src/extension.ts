@@ -1,3 +1,4 @@
+import {HistoryView} from './historyView';
 import { configureLanguage, tr } from './ui/language';
 import { renderReport } from './ui/report';
 import { getStarted, StartMode } from './getStarted';
@@ -312,6 +313,8 @@ export function activate(context: vscode.ExtensionContext): void {
     }
   };
 
+  const history = new HistoryView(()=>engine,context);
+  context.subscriptions.push(vscode.window.registerWebviewViewProvider('codesysAnywhere.history',history));
   const treeProvider = new ObjectsTreeDataProvider(context.extensionUri, () => engine);
   const telemetryProvider = new TelemetryWebviewProvider(
     context.extensionUri,
@@ -335,6 +338,7 @@ export function activate(context: vscode.ExtensionContext): void {
     }
 
     const configured = isWorkspaceConfigured();
+    if (configured) void history.refresh();
     const state = displayState(engine);
     const hb = engine.transport.getHeartbeat();
     const pills = formatStatusBarPills(configured, state, hb, engine.building, connecting);

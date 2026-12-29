@@ -218,5 +218,14 @@
   "Creating working copy…": "正在创建工作副本…",
   "Setup stopped. Original unchanged. Check Git, folder permissions and any partial copy before retrying. ": "初始化中止，原件未改动。请检查 Git、目录权限和未完成的副本后重试。",
   "Local Git exclusions updated. Tracked files remain tracked.": "已更新本地 Git 排除规则。已跟踪文件保持原样。",
-  "Keep the existing source directory for this baseline.": "已有同步基线，请保留原源码目录。"
+  "Keep the existing source directory for this baseline.": "已有同步基线，请保留原源码目录。",
+  "ST changes appear after sync.": "同步后将在这里显示 ST 变更。",
+  "History unavailable. Check Git and reopen this view.": "无法读取历史，请检查 Git 后重新展开。",
+  "Initial export": "首次导出",
+  "Conflict resolved": "冲突已解决",
+  "Automatic merge": "自动合并",
+  "Mixed sync": "双向同步",
+  "Baseline update": "基线更新",
+  "ST files": "个 ST 文件",
+  "Baseline recorded": "已记录基线"
 }

@@ -20,7 +20,7 @@ export interface TelemetryViewSnapshot {
   objectCount: number;
 }
 
-function esc(value: string | number | undefined | null): string {
+export function esc(value: string | number | undefined | null): string {
   return String(value ?? '')
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
