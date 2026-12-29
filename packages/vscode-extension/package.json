@@ -2,7 +2,7 @@
   "name": "codesys-anywhere",
   "displayName": "CODESYS Anywhere",
   "description": "Modern cross-platform CODESYS V3.5 IDE bridge & AI Agent MCP toolchain — save-to-auto-sync, Git 3-way merge, live compiler diagnostics.",
-  "version": "0.1.3",
+  "version": "0.1.5",
   "publisher": "freaklu",
   "license": "MIT",
   "repository": {
@@ -76,19 +76,34 @@
     "viewsWelcome": [
       {
         "view": "codesysAnywhere.objectsView",
-        "contents": "No PLC workspace folder mounted.\n[Open Workspace Folder](command:vscode.openFolder)",
+        "contents": "No PLC workspace folder mounted.\n[Get Started](command:codesysAnywhere.getStarted)",
         "when": "workbenchState == empty"
       },
       {
         "view": "codesysAnywhere.objectsView",
-        "contents": "No Structured Text objects mapped yet.\n[Initialize Workspace](command:codesysAnywhere.initWorkspace)\n[Open / Switch .project](command:codesysAnywhere.openProject)",
+        "contents": "No Structured Text objects mapped yet.\n[Get Started](command:codesysAnywhere.getStarted)\n[Connect Workspace](command:codesysAnywhere.connect)\n[Open / Switch .project](command:codesysAnywhere.openProject)",
         "when": "workbenchState != empty"
       }
     ],
     "commands": [
       {
+        "command": "codesysAnywhere.verifyAndSave",
+        "title": "Sync, Build & Save",
+        "category": "CODESYS Anywhere"
+      },
+      {
+        "command": "codesysAnywhere.getStarted",
+        "title": "Get Started",
+        "category": "CODESYS Anywhere"
+      },
+      {
+        "command": "codesysAnywhere.connect",
+        "title": "Connect Workspace",
+        "category": "CODESYS Anywhere"
+      },
+      {
         "command": "codesysAnywhere.initWorkspace",
-        "title": "Initialize Workspace & Deploy Agent",
+        "title": "Initialize Workspace & Deploy Bridge",
         "category": "CODESYS Anywhere",
         "icon": "$(terminal)"
       },
@@ -158,7 +173,7 @@
       },
       {
         "command": "codesysAnywhere.launchDaemon",
-        "title": "Launch Windows CODESYS Daemon (VM / Host)",
+        "title": "Launch Windows CODESYS Bridge (VM / Host)",
         "category": "CODESYS Anywhere",
         "icon": "$(vm-running)"
       }
@@ -242,7 +257,7 @@
   },
   "scripts": {
     "build": "node esbuild.mjs",
-    "package:vsix": "node esbuild.mjs && npx vsce package --no-dependencies --allow-missing-repository -o ../../codesys-anywhere-0.1.3.vsix"
+    "package:vsix": "node esbuild.mjs && npx vsce package --no-dependencies --allow-missing-repository -o ../../codesys-anywhere-0.1.5.vsix"
   },
   "dependencies": {
     "@codesys-anywhere/core": "0.1.0",
