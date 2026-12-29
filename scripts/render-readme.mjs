@@ -72,7 +72,11 @@ function draw({facets,centerFace}) {
       text(name,31,y+21,fg,14,'Arial',600);
     }
     heading('Project objects',214);text('+',271,236);path('M12 7a5 5 0 1 1-10 0 5 5 0 1 1 10 0m-1 4 4 4',298,222,fg);
-    heading('Sync history',245,true);text('VS Code · CODESYS',14,294,muted,13);
+    heading('Sync history',245,true);
+    path('M1 5 3 3.5 5.8 5.7 11.8 1 15 2.5V13.5L11.8 15 5.8 10.3 3 12.5 1 11 4 8Z M7.6 8 11.8 5V11Z M11.8 1V15',9,278,'#668ad5',false,1,1.1);
+    facets.forEach(d=>path(d,34,277,fg,false,.75,.95));
+    path(centerFace,34,277,fg,true,.75);
+    text('Files',58,291,muted,13);text('Lines',220,291,muted,13);text('Time',280,291,muted,13);
     let y=312;
     for(const [time,file,dir] of rows.slice(t>=10?0:saved?1:2)){
       if(y+12>452)break;
@@ -80,7 +84,13 @@ function draw({facets,centerFace}) {
       rect(17,y-12,1,25,'#485673');rect(43,y-12,1,25,'#485673');
       rect(18,y,25,1,blue);
       path(dir>0?'M-3-4l4 4-4 4':dir<0?'M3-4l-4 4 4 4':'M-3-3l6 6m0-6-6 6',30,y,blue);
-      dot(17,y,blue,dir>=0);dot(43,y,blue,dir<=0);text(file,58,y+5,fg,14);text(time,276,y+5,muted,13);
+      dot(17,y,blue,dir>=0);dot(43,y,blue,dir<=0);let label=file;
+      g.font='14px Arial';
+      while(g.measureText(label+(label===file?'':'…')).width>147)label=label.slice(0,-1);
+      text(label===file?file:label+'…',58,y+5,fg,14);
+      text(time==='10:02'?'+48':dir?'+1':'+4',213,y+5,green,13);
+      text(time==='10:02'?'−0':dir?'−1':'−2',241,y+5,'#ed8280',13);
+      text(time,276,y+5,muted,13);
       if(expanded&&y===312){y+=25;text('Main.st',70,y+5,blue,14);text('+1  −1',268,y+5,fg,13);}
       y+=25;
     }
