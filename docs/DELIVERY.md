@@ -37,3 +37,9 @@
 用户在 Parallels Windows 11 ARM64 中从 VSIX 安装，Git 单仓库信任后复用共享工作区，验证了同机 IDE 的任务配置读取、历史 Diff、双向保存和冲突处理。此前 macOS + Parallels 已验证双向同步。未验证 Windows 本地盘全新导入、x64 真实 IDE、Linux 真实 IDE 和物理 PLC 登录保护。
 
 本轮 macOS 和 Linux ARM64（Debian 容器）各通过 68 项 TypeScript 与 13 项 Python 测试、类型检查、VSIX 构建，以及独立工具包解压后的初始化、Bridge 部署、离线状态、MCP 握手和工具发现。模拟检查不证明控制器行为。Windows 用户验收早于本轮 Git 批处理、短暂掉线复查和合并按钮调整，最终包仍需人工回归。见[首发清单](RELEASE-CHECKLIST.zh-CN.md)。
+
+### 首发独立复查
+
+干净归档在 macOS 通过 70 项 TypeScript 和 13 项 Python 测试。新增两项覆盖 CLI 空工作区、未明确选择冲突策略及 MCP 参数异常。Linux ARM64 的 68 + 13 项记录来自上轮，未重跑最后两个用例。新包已核验 VSIX 内中文链接、独立工具包命令行帮助、离线初始化、MCP 版本与 17 个工具、只读状态及 SHA-256。干净归档与本地生成包解压后逐文件一致。
+
+独立工具包在含中文和空格的隔离工作区内，通过合成工程和同机 Python 模拟器验证打开、列出对象、读取 ST 和一致性检查。模拟器使用本地绝对路径，无法解析 Windows 映射盘，也没有真实设备的任务配置。Windows 批处理文件只核对了部署位置和入口，未在本轮执行。最终包需重新安装后再做桌面回归。
