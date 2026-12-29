@@ -375,6 +375,23 @@ class CodesysBridge(object):
             return "library"
         return "project"
 
+    def _save_stamp(self, project):
+        # No export or file reads on idle ticks. Use native ticks on SP15 shared drives.
+        if project is None:
+            return None
+        try:
+            if os.name == "nt":
+                from System.IO import FileInfo
+                info = FileInfo(project.path)
+                return "{0}:{1}".format(info.LastWriteTimeUtc.Ticks, info.Length)
+        except Exception:
+            pass
+        try:
+            stat = os.stat(project.path)
+            return "{0}:{1}".format(getattr(stat, "st_mtime_ns", stat.st_mtime), stat.st_size)
+        except Exception:
+            return None
+
     def _project_dirty(self, project):
         if project is None:
             return False
@@ -518,6 +535,7 @@ class CodesysBridge(object):
             "projectOpen": project is not None,
             "openProjectPath": getattr(project, "path", "") if project is not None else "",
             "projectKind": self._project_kind(project),
+            "projectSaveStamp": self._save_stamp(project),
             "projectDirty": self._project_dirty(project),
             "plcOnline": logged_in,
             "plcProbe": self.plc_probe,
@@ -805,6 +823,7 @@ class CodesysBridge(object):
             "projectOpen": True,
             "openProjectPath": project.path,
             "projectKind": self._project_kind(project),
+            "projectSaveStamp": self._save_stamp(project),
             "projectDirty": self._project_dirty(project),
             "plcOnline": self.is_plc_online(),
             "xmlFormat": self._detect_xml_format(project),
@@ -1286,7 +1305,7 @@ class CodesysBridge(object):
         if params.get("createBackup", True):
             backup_dir = self._create_rolling_backup(project, "manual-save")
         project.save()
-        res = {"saved": True}
+        res = {"saved": True, "projectSaveStamp": self._save_stamp(project)}
         if backup_dir:
             res["backupDir"] = backup_dir
         return res

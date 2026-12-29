@@ -191,7 +191,7 @@ export class ThreeWaySyncEngine {
     return localChild(this.workspaceRoot, cfg.sourceDir);
   }
 
-  private sameProject(a: string, b: string): boolean {
+  public sameProject(a: string, b: string): boolean {
     const mapper = this.getPathMapper();
     const key = (s: string) => {
       const normalized = path.normalize(mapper.toHostPath(s));
@@ -537,6 +537,7 @@ export class ThreeWaySyncEngine {
     let liveObjects: AgentLiveObjectDto[] = [];
     let xmlFormat = config.xmlFormatPreference;
     let projectDirty = false;
+    let projectSaveStamp: string | undefined;
     let activeProjectPath = config.projectFile;
 
     if (options?.snapshotXmlPath) {
@@ -575,6 +576,7 @@ export class ThreeWaySyncEngine {
       liveObjects = readRes.data.objects;
       xmlFormat = readRes.data.xmlFormat || xmlFormat;
       projectDirty = readRes.data.projectDirty;
+      projectSaveStamp = readRes.data.projectSaveStamp ?? undefined;
       activeProjectPath = readRes.data.openProjectPath;
     }
 
@@ -661,6 +663,7 @@ export class ThreeWaySyncEngine {
       buildErrors: 0,
       buildWarnings: 0,
       syncState: 'synced',
+      projectSaveStamp,
       projectSaveState: projectDirty ? 'unsaved_in_memory' : 'saved',
       activeProjectPath,
       baseCommitSha,
@@ -692,6 +695,11 @@ export class ThreeWaySyncEngine {
 
   public presentationState(): EngineRuntimeState {
     const state = this.getState();
+    const hb = this.transport.getHeartbeat();
+    if (hb?.projectOpen && state.activeProjectPath && this.transport.isAgentOnline() &&
+        this.sameProject(state.activeProjectPath, hb.openProjectPath)) {
+      state.projectSaveState = hb.projectDirty ? 'unsaved_in_memory' : 'saved';
+    }
     if (state.baseCommitSha) {
       try {
         if (this.displayedBase?.sha !== state.baseCommitSha) {
@@ -741,6 +749,8 @@ export class ThreeWaySyncEngine {
    */
   public async sync(options?: {
     dirtyBufferRelPaths?: Set<string>;
+    automatic?: boolean;
+    currentDirtyBuffers?: () => Set<string>;
     saveProject?: boolean;
     buildAfterSync?: boolean;
     timeoutMs?: number;
@@ -930,7 +940,20 @@ export class ThreeWaySyncEngine {
     const createdOnDisk: string[] = [];
     const deletedInIde: string[] = [];
     const deletedOnDisk: string[] = [];
-    const dirtyBuffers = options?.dirtyBufferRelPaths ?? new Set<string>();
+    const dirtyBuffers = options?.currentDirtyBuffers?.() ?? options?.dirtyBufferRelPaths ?? new Set<string>();
+    // A push alone marks the IDE dirty. Only defer when the IDE actually diverged
+    // from the last baseline. Never import unsaved IDE edits on an automatic pass.
+    const protectIde = options?.automatic && readRes.data.projectDirty;
+    const defer = (): SyncRunSummary => {
+      const queued = this.computeLocalPendingRelPaths(config, baseRawFiles);
+      this.emitState({ ...prevState, queuedRelPaths: queued,
+        projectSaveState: readRes.data!.projectDirty ? 'unsaved_in_memory' : 'saved' });
+      return { waitingForSave: true, status: prevState.syncState, pushed: [], pulled: [], merged: [], queued,
+        createdInIde: [], createdOnDisk: [], deletedInIde: [], deletedOnDisk: [],
+        conflicts: Object.values(prevState.conflicts), message: 'Waiting for unsaved edits.' };
+    };
+    if (options?.automatic && dirtyBuffers.size) return defer();
+    if (protectIde && ideByGuid.size !== Object.keys(objectMap.objectsByGuid).length) return defer();
 
     // Pending baseline updates gated on IDE apply_changes succeeding
     const ideGatedBaseline = new Map<string, { relPath: string; canonicalContent: string }>();
@@ -957,6 +980,8 @@ export class ThreeWaySyncEngine {
             })
           )
         : undefined;
+
+      if (protectIde && ideText !== baseText) return defer();
 
       // Case 1: Deleted on Disk
       if (diskText === undefined && baseText !== undefined) {
@@ -1430,6 +1455,7 @@ export class ThreeWaySyncEngine {
     const nextState: EngineRuntimeState = {
       ...currentState,
       syncState: conflictList.length > 0 ? 'conflict' : 'synced',
+      projectSaveStamp: readRes.data.projectSaveStamp ?? undefined,
       projectSaveState: projectSavedAfterApply
         ? 'saved'
         : projectDirtyAfterApply
@@ -1471,7 +1497,7 @@ export class ThreeWaySyncEngine {
           this.computeLocalPendingRelPaths(config).length) {
         this.failClosed('Workspace changed during sync. Aborted save.');
       }
-      await this.saveCurrent(true);
+      await this.saveCurrent(true, true);
     }
     if (nextState.syncState === 'syncing') {
       this.emitState({ ...this.getState(), syncState: finishState });
@@ -1562,12 +1588,12 @@ export class ThreeWaySyncEngine {
     return this.exclusive(() => this.saveCurrent(createBackup));
   }
 
-  private async saveCurrent(createBackup = true): Promise<{ saved: boolean; backupDir?: string }> {
+  private async saveCurrent(createBackup = true, synced = false): Promise<{ saved: boolean; backupDir?: string }> {
     const expectedProjectPath = this.boundProject();
     if (Object.keys(this.getState().conflicts).length || this.computeLocalPendingRelPaths(this.getConfig()).length) {
       throw new Error('Resolve conflicts and sync local changes before saving the CODESYS project.');
     }
-    const res = await this.transport.sendRequest<{ saved: boolean; backupDir?: string }>(
+    const res = await this.transport.sendRequest<{ saved: boolean; backupDir?: string; projectSaveStamp?: string | null }>(
       'save_project',
       { createBackup, expectedProjectPath },
       30000
@@ -1576,6 +1602,8 @@ export class ThreeWaySyncEngine {
       throw new Error(res.error || 'Failed to save CODESYS project');
     }
     const state = this.getState();
+    // Only a save following a sync is known to match the ST baseline.
+    if (synced && res.data.saved && res.data.projectSaveStamp) state.projectSaveStamp = res.data.projectSaveStamp;
     state.projectSaveState = res.data.saved ? 'saved' : state.projectSaveState;
     this.emitState(state);
     return res.data;

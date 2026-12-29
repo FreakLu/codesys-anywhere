@@ -23,27 +23,49 @@ export class AutoSyncScheduler {
     private readonly options?: AutoSyncSchedulerOptions
   ) {}
 
+  private observedProject?: string;
+  private initialStamp?: string;
+  private dirtyAtSync?: string;
+  private delayedByEditor = false;
+
   public startReconnectMonitor(): void {
     if (this.reconnectTimer || this.disposed) {
       return;
     }
     const intervalMs = this.options?.reconnectPollMs ?? 2500;
     this.reconnectTimer = setInterval(() => {
-      if (this.disposed || this.inFlightPromise) {
-        return;
-      }
-      const state = this.engine.getState();
-      if (
-        (state.syncState === 'queued_offline' ||
-          state.syncState === 'queued_plc_online') &&
-        this.engine.transport.isAgentOnline()
-      ) {
-        const hb = this.engine.transport.getHeartbeat();
-        if (hb && hb.plcOnline === false && hb.projectOpen) {
-          void this.triggerNow().catch(() => { /* onSyncError already notified */ });
-        }
-      }
+      void this.poll().catch(() => { /* sync errors already reported */ });
     }, intervalMs);
+  }
+
+  public async poll(): Promise<void> {
+    if (this.disposed || this.inFlightPromise || this.debounceTimer || !this.engine.transport.isAgentOnline()) return;
+    const hb = this.engine.transport.getHeartbeat();
+    const state = this.engine.getState();
+    if (!hb?.projectOpen || !state.activeProjectPath ||
+        !this.engine.sameProject(state.activeProjectPath, hb.openProjectPath)) return;
+    if (this.observedProject !== hb.openProjectPath) {
+      this.observedProject = hb.openProjectPath;
+      this.initialStamp = hb.projectSaveStamp ?? undefined;
+      this.delayedByEditor = false;
+      this.dirtyAtSync = undefined;
+    }
+    // Older workspaces/Bridges have no persisted marker until their first v0.5.4 sync.
+    if (!this.initialStamp && hb.projectSaveStamp) this.initialStamp = hb.projectSaveStamp;
+    if (hb.projectDirty) this.dirtyAtSync = state.lastSyncAt;
+    if (hb.plcOnline !== false || this.options?.getDirtyBufferRelPaths?.().size) return;
+    const reconnect = state.syncState === 'queued_offline' || state.syncState === 'queued_plc_online';
+    const previous = state.projectSaveStamp ?? this.initialStamp;
+    const changed = hb.projectSaveStamp && previous && hb.projectSaveStamp !== previous;
+    // A completed sync already consumed the transition if it also saved the project.
+    const becameClean = this.dirtyAtSync !== undefined && this.dirtyAtSync === state.lastSyncAt;
+    const saved = !hb.projectDirty && (changed || this.delayedByEditor || becameClean ||
+      state.projectSaveState === 'unsaved_in_memory');
+    if (!reconnect && !(saved && state.syncState === 'synced' && state.baseCommitSha &&
+        this.engine.getConfig().autoSyncOnSave && !Object.keys(state.conflicts).length)) return;
+    if (reconnect && hb.projectDirty && this.delayedByEditor) return;
+    this.dirtyAtSync = undefined;
+    await this.triggerNow(false, true);
   }
 
   public notifyFileSavedOrChanged(relPathUnderSource: string): boolean {
@@ -78,7 +100,7 @@ export class AutoSyncScheduler {
     const waitMs = Math.max(20, delayMs ?? this.engine.getConfig().debounceMs ?? 300);
     this.debounceTimer = setTimeout(() => {
       this.debounceTimer = null;
-      void this.triggerNow().catch(() => { /* onSyncError already notified */ });
+      void this.triggerNow(false, true).catch(() => { /* onSyncError already notified */ });
     }, waitMs);
   }
 
@@ -90,7 +112,7 @@ export class AutoSyncScheduler {
     return this.triggerNow(true);
   }
 
-  public async triggerNow(verify = false): Promise<SyncRunSummary> {
+  public async triggerNow(verify = false, automatic = false): Promise<SyncRunSummary> {
     if (this.debounceTimer) {
       clearTimeout(this.debounceTimer);
       this.debounceTimer = null;
@@ -108,9 +130,14 @@ export class AutoSyncScheduler {
         const dirtyBuffers = this.options?.getDirtyBufferRelPaths?.() ?? new Set<string>();
         lastSummary = await this.engine.sync({
           dirtyBufferRelPaths: dirtyBuffers,
+          automatic, currentDirtyBuffers: this.options?.getDirtyBufferRelPaths,
           ...(verify ? { buildAfterSync: true, saveProject: true } : {}),
         });
-        this.options?.onSyncCompleted?.(lastSummary);
+        this.delayedByEditor = !!lastSummary.waitingForSave;
+        if (!this.delayedByEditor) {
+          if (lastSummary.status === 'synced') this.dirtyAtSync = undefined;
+          this.options?.onSyncCompleted?.(lastSummary);
+        }
         if (verify && this.rerunRequested) {
           this.scheduleDebounced();
           throw new Error('New changes during verification. Check again after sync.');

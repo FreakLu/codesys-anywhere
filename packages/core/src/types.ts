@@ -115,6 +115,7 @@ export interface EngineRuntimeState {
   version: 1;
   syncState: IdeSyncState;
   projectSaveState: ProjectSaveState;
+  projectSaveStamp?: string;
   buildState: BuildCheckState;
   activeProjectPath?: string;
   baseCommitSha?: string;
@@ -143,6 +144,7 @@ export interface AgentHeartbeat {
   openProjectPath: string;
   projectKind: 'project' | 'library' | 'none';
   projectDirty: boolean;
+  projectSaveStamp?: string | null;
   plcOnline: boolean | null;
   safetyFirewall: 'offline_only_no_plc_execution';
 }
@@ -194,6 +196,7 @@ export interface ReadObjectsResponseData {
   openProjectPath: string;
   projectKind: 'project' | 'library' | 'none';
   projectDirty: boolean;
+  projectSaveStamp?: string | null;
   plcOnline: boolean | null;
   xmlFormat: XmlTextFormat;
   objects: AgentLiveObjectDto[];
@@ -288,6 +291,7 @@ export interface OpenProjectResponseData {
 }
 
 export interface SyncRunSummary {
+  waitingForSave?: boolean;
   status: IdeSyncState;
   pushed: string[];
   pulled: string[];

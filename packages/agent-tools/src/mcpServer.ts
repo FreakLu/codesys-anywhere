@@ -260,7 +260,7 @@ export class CodesysMcpServer {
             },
             serverInfo: {
               name: 'codesys-anywhere',
-              version: '0.5.3',
+              version: '0.5.4',
             },
           },
         };

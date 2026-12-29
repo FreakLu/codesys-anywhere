@@ -24,6 +24,7 @@ class InMemoryMockAgentTransport implements AgentTransport {
   public plcOnline = false;
   public projectOpen = true;
   public projectDirty = false;
+  public projectSaveStamp = '1';
   public openProjectPath = 'Z:\\Demo\\Demo.project';
   public objects = new Map<string, AgentLiveObjectDto>();
   public buildMessages: BuildResponseData['messages'] = [];
@@ -53,6 +54,7 @@ class InMemoryMockAgentTransport implements AgentTransport {
       openProjectPath: this.openProjectPath,
       projectKind: 'project',
       projectDirty: this.projectDirty,
+      projectSaveStamp: this.projectSaveStamp,
       plcOnline: this.plcOnline,
       safetyFirewall: 'offline_only_no_plc_execution',
     };
@@ -76,6 +78,7 @@ class InMemoryMockAgentTransport implements AgentTransport {
         openProjectPath: this.openProjectPath,
         projectKind: 'project',
         projectDirty: this.projectDirty,
+        projectSaveStamp: this.projectSaveStamp,
         plcOnline: this.plcOnline,
         xmlFormat: 'sp15_lines',
         objects: Array.from(this.objects.values()).map((o) => ({ ...o })),
@@ -140,6 +143,13 @@ class InMemoryMockAgentTransport implements AgentTransport {
       return { id: '3', ok: true, data: res as unknown as TData, timestamp: Date.now() };
     }
 
+    if (action === 'save_project') {
+      this.projectDirty = false;
+      this.projectSaveStamp = String(Number(this.projectSaveStamp) + 1);
+      return { id: 'save', ok: true, timestamp: Date.now(),
+        data: { saved: true, projectSaveStamp: this.projectSaveStamp } as TData };
+    }
+
     if (action === 'build') {
       const data: BuildResponseData = {
         mode: 'rebuild',
@@ -193,6 +203,68 @@ describe('ThreeWaySyncEngine & AutoSyncScheduler', () => {
     expect(order).toEqual(['editor-syncing', 'editor-synced', 'cli-syncing', 'cli-synced']);
     await expect(cli.deleteStObject('nonexistent.st')).rejects.toThrow(/mapped/);
     expect(fs.existsSync(path.join(ws, '.codesys-anywhere/operation.lock'))).toBe(false);
+  });
+
+  it('pulls once per IDE save, including quick saves, and protects both editors', async () => {
+    const ws = fs.mkdtempSync(path.join(os.tmpdir(), 'cds-save-'));
+    tempDirs.push(ws);
+    const transport = new InMemoryMockAgentTransport();
+    const id = transport.addObject({ parentGuid: '', name: 'Main', kind: 'PROGRAM',
+      containerPath: 'App', hasDeclaration: true, hasImplementation: true,
+      declaration: 'PROGRAM Main\nVAR\nEND_VAR', implementation: '// original' });
+    const obj = transport.objects.get(id)!;
+    const engine = new ThreeWaySyncEngine(ws, { transport });
+    await engine.initializeFromIde();
+    const file = path.join(ws, 'src/App/Main.st');
+    const read = () => fs.readFileSync(file, 'utf8');
+    const dirty = new Set<string>();
+    let runs = 0;
+    const scheduler = new AutoSyncScheduler(engine, { getDirtyBufferRelPaths: () => dirty,
+      onSyncCompleted: () => { runs++; } });
+    await scheduler.poll();
+    expect(runs).toBe(0);
+    obj.implementation = '// saved in IDE';
+    transport.projectSaveStamp = '2';
+    dirty.add('App/Main.st');
+    await scheduler.poll();
+    expect(read()).toContain('// original');
+    dirty.clear();
+    transport.plcOnline = true;
+    await scheduler.poll();
+    transport.plcOnline = false;
+    const target = transport.openProjectPath;
+    transport.openProjectPath = 'Z:\\Other.project';
+    await scheduler.poll();
+    transport.openProjectPath = target;
+    engine.updateConfig({autoSyncOnSave: false});
+    await scheduler.poll();
+    expect(runs).toBe(0);
+    engine.updateConfig({autoSyncOnSave: true});
+    await scheduler.poll();
+    await scheduler.poll();
+    expect(runs).toBe(1);
+    expect(read()).toContain('// saved in IDE');
+    transport.projectDirty = true;
+    obj.implementation = '// editing';
+    expect(engine.presentationState().projectSaveState).toBe('unsaved_in_memory');
+    await scheduler.poll();
+    expect((await scheduler.triggerNow(false, true)).waitingForSave).toBe(true);
+    expect(read()).not.toContain('// editing');
+    transport.projectDirty = false; // dirty transition even on a coarse filesystem
+    await scheduler.poll();
+    expect(read()).toContain('// editing');
+    expect(runs).toBe(2);
+    for (const label of ['one', 'two']) {
+      fs.writeFileSync(file, read().replace(/\/\/ (editing|one)/, '// ' + label));
+      await scheduler.triggerNow(false, true);
+      expect(obj.implementation).toContain(label);
+    }
+    await scheduler.poll();
+    await engine.sync({saveProject:true});
+    expect(engine.getState().projectSaveStamp).toBe('3');
+    await scheduler.poll();
+    expect(runs).toBe(4);
+    scheduler.dispose();
   });
 
   it('handles full lifecycle: init -> push -> pull -> 3-way auto-merge -> conflict & resolve -> offline/PLC-online queue -> object CRUD', async () => {

@@ -102,6 +102,19 @@ class TestCodesysBridge(unittest.TestCase):
             timer.Dispose.assert_called_once()
             self.assertFalse(state["running"])
 
+    def test_save_stamp_tracks_disk_without_export(self):
+        target = os.path.join(self.temp_dir, "Saved.project")
+        self.runtime.seed_project_file(target, [])
+        self.runtime.projects.open(target)
+        stamp = self.agent.write_heartbeat()["projectSaveStamp"]
+        self.assertTrue(stamp)
+        self.assertEqual(stamp, self.agent._handle_read_objects({})["projectSaveStamp"])
+        with open(target, "ab") as stream:
+            stream.write(b" ")
+        self.assertNotEqual(stamp, self.agent.write_heartbeat()["projectSaveStamp"])
+        saved = self.agent._handle_save_project({"createBackup": False})
+        self.assertEqual(saved["projectSaveStamp"], self.agent.write_heartbeat()["projectSaveStamp"])
+
     def tearDown(self):
         shutil.rmtree(self.temp_dir, ignore_errors=True)
 
