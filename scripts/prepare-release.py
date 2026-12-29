@@ -4,6 +4,7 @@ from tempfile import TemporaryDirectory
 from zipfile import ZipFile, ZIP_DEFLATED
 import hashlib
 import json
+import re
 import shutil
 import subprocess
 
@@ -59,6 +60,11 @@ with TemporaryDirectory() as tmp:
     with ZipFile(vsix) as archive, ZipFile(work / tools.name, 'w', ZIP_DEFLATED) as package:
         check(json.loads(archive.read('extension/package.json'))['version']==version, 'version mismatch')
         check(archive.testzip() is None, 'VSIX integrity')
+        for guide in ('extension/readme.md','extension/README.zh-CN.md'):
+            links = re.findall(r'\]\(([^)]+)\)',archive.read(guide).decode('utf-8'))
+            for link in links:
+                if not link.startswith(('https://','#')):
+                    check('extension/' + link.split('#')[0] in archive.namelist(), 'Missing VSIX link: '+link)
         for name in archive.namelist():
             check(not name.lower().endswith(('.project','.library','.pyc','.map','.env','.log')),name)
             if name.startswith('extension/dist/bridge-bundle/') or name=='extension/dist/'+cli:
