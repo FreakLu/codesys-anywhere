@@ -1,4 +1,6 @@
 {
+  "READ ONLY": "只读",
+  "targetMatches": "目标工程匹配",
   "inspect": "工程配置",
   "integrity": "ST 一致性检查",
   "capabilities": "当前能力",
@@ -159,5 +161,15 @@
   "Open a single workspace folder per window.": "每个窗口请打开一个工作区。",
   "Saved ST files, baseline and IDE text by GUID only": "仅按 GUID 比较已保存 ST、基线和 IDE 文本",
   "Review differences before syncing. No repairs performed.": "请在同步前核对差异。未执行修复。",
-  "Review configuration separately in CODESYS.": "请在 CODESYS 中单独核对配置。"
+  "Review configuration separately in CODESYS.": "请在 CODESYS 中单独核对配置。",
+  "Delete": "删除",
+  "Delete from disk and CODESYS?": "确认从磁盘和 CODESYS 删除以下对象？",
+  "Interactive CODESYS IDE Mode": "交互式 CODESYS 窗口",
+  "Headless Background Engine (--noUI)": "后台运行（--noUI）",
+  "Select Windows CODESYS V3.5 Daemon Launch Mode": "选择 Windows CODESYS 启动模式",
+  "Opens visible CODESYS V3.5 window in Windows + live UI sync daemon": "打开 Windows CODESYS 窗口并运行同步服务",
+  "Runs invisible CODESYS V3.5 compiler & sync daemon in background": "在后台运行编译和同步服务",
+  "Check baseline and conflicts before writing. Edit configuration in CODESYS.": "写入前核对基线及冲突。请在 CODESYS 中修改配置。",
+  "Check Bridge, SP15 build, open project and PLC logout in CODESYS. No automatic write authorization.": "请检查 Bridge、SP15 版本、已打开的工程和 PLC 登出状态。当前不可自动写入。",
+  "Local source changed. Sync and review again.": "本地源码已变化，请重新同步并检查。"
 }

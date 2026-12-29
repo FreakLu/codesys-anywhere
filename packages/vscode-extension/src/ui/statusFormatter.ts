@@ -22,6 +22,7 @@ export function indicators(s: EngineRuntimeState, hb: AgentHeartbeat | null, bui
   const mismatch = hb?.projectOpen && s.activeProjectPath && hb.openProjectPath !== s.activeProjectPath;
   const sync = count || s.syncState === 'conflict' ? lamp('CONFLICT [' + count + ']', 'rose')
     : hb?.projectOpen && hb.plcOnline !== false ? lamp((hb.plcOnline ? 'PLC-LOCKED' : 'PLC UNKNOWN') + suffix, 'orange')
+    : hb?.projectOpen && hb.writeCompatible !== true ? lamp('READ ONLY', 'orange')
     : mismatch ? lamp('WRONG TARGET', 'rose')
     : s.syncState === 'error' ? lamp('ERROR', 'rose')
     : hb && s.syncState === 'syncing' ? lamp('SYNCING', 'cyan')

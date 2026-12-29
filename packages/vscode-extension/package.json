@@ -194,7 +194,7 @@
       },
       {
         "command": "codesysAnywhere.capabilities",
-        "title": "Check Capabilities",
+        "title": "%codesysAnywhere.capabilities%",
         "category": "CODESYS Anywhere"
       }
     ],

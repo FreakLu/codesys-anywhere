@@ -13,7 +13,7 @@ import { renderTelemetryHtml } from '../src/ui/telemetryRenderer';
 
 describe('VS Code Extension UI Models (Telemetry Webview, Abstract Object Tree, Status Bar)', () => {
   const sampleHeartbeat: AgentHeartbeat = {
-    pid: 4242,
+    pid: 4242, writeCompatible: true,
     timestamp: Date.now() / 1000,
     isoTime: new Date().toISOString(),
     agentVersion: '0.1.0',

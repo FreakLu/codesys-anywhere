@@ -27,5 +27,6 @@
   "codesysAnywhere.autoSaveProject.description": "Automatically save the .project/.library binary on disk after each sync.",
   "codesysAnywhere.autoBuildOnSync.description": "Automatically trigger CODESYS compiler check after each sync.",
   "codesysAnywhere.macWorkspacePath.description": "Host workspace root path (e.g. /Users/you/projects/MyPLC).",
-  "codesysAnywhere.windowsWorkspacePath.description": "Mapped Windows workspace root path inside VM/host (e.g. Z:\\projects\\MyPLC)."
+  "codesysAnywhere.windowsWorkspacePath.description": "Mapped Windows workspace root path inside VM/host (e.g. Z:\\projects\\MyPLC).",
+  "codesysAnywhere.capabilities": "Check Capabilities"
 }

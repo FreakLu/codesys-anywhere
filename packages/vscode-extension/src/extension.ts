@@ -799,11 +799,11 @@ export function activate(context: vscode.ExtensionContext): void {
         return;
       }
       const confirm = await vscode.window.showWarningMessage(
-        `Delete "${node.label}" from disk and CODESYS?`,
+        tr(tr('Delete from disk and CODESYS?')) + ' ' + node.label,
         { modal: true },
-        'Delete'
+        tr('Delete')
       );
-      if (confirm !== 'Delete') {
+      if (confirm !== tr('Delete')) {
         return;
       }
       try {
@@ -941,17 +941,17 @@ export function activate(context: vscode.ExtensionContext): void {
       const modePick = await vscode.window.showQuickPick(
         [
           {
-            label: 'Interactive CODESYS IDE Mode',
-            description: 'Opens visible CODESYS V3.5 window in Windows + live UI sync daemon',
+            label: tr('Interactive CODESYS IDE Mode'),
+            description: tr('Opens visible CODESYS V3.5 window in Windows + live UI sync daemon'),
             headless: false,
           },
           {
-            label: 'Headless Background Engine (--noUI)',
-            description: 'Runs invisible CODESYS V3.5 compiler & sync daemon in background',
+            label: tr('Headless Background Engine (--noUI)'),
+            description: tr('Runs invisible CODESYS V3.5 compiler & sync daemon in background'),
             headless: true,
           },
         ],
-        { placeHolder: 'Select Windows CODESYS V3.5 Daemon Launch Mode' }
+        { placeHolder: tr('Select Windows CODESYS V3.5 Daemon Launch Mode') }
       );
       if (!modePick) {
         return;
