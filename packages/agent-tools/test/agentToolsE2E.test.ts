@@ -105,6 +105,13 @@ describe('AI Agent Toolchain (@codesys-anywhere/agent-tools): MCP Server + Struc
     expect(openPayload.openResult.projectOpen).toBe(true);
     expect(openPayload.openResult.objectCount).toBe(1);
 
+    for (const name of ['codesys_get_capabilities','codesys_inspect_project','codesys_check_integrity']) {
+      expect(tools.map(t => t.name)).toContain(name);
+      const reply = await mcp.handleJsonRpcMessage({ jsonrpc:'2.0', id:31, method:'tools/call', params:{name,arguments:{}} });
+      expect(reply?.result).toBeDefined();
+      expect((reply?.result as {isError:boolean}).isError).not.toBe(true);
+    }
+
     // Create a new FUNCTION with an intentional compiler error via MCP tool!
     const createRpc = await mcp.handleJsonRpcMessage({
       jsonrpc: '2.0',

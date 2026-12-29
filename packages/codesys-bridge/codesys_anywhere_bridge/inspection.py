@@ -89,10 +89,67 @@ def read_task(node, path, section):
     section.items.append(row)
 
 
+def read_hardware(node, path, sections):
+    devices = sections["devices"]
+    buses = sections["buses"]
+    params = sections["parameters"]
+    io = sections["io"]
+    ident = devices.get(node, "get_device_identification")
+    row = devices.values(ident, "type id version")
+    row["path"] = path
+    devices.items.append(row)
+
+    def elements(owner, values, depth=0):
+        if values is None or depth > 12 or len(params.items) >= 4096:
+            for sec in (params, io):
+                sec.issue(owner + ": missing or limited parameter set")
+            return
+        for el in params.seq(values, "parameters"):
+            if len(params.items) >= 4096:
+                params.issue("4096 element limit")
+                io.issue("4096 element limit")
+                return
+            data = params.values(el, "identifier visible_name bit_size")
+            key = data.get("identifier", "?")
+            address = owner + "/" + key
+            data["path"] = address
+            # Exclude arbitrary text values (credentials, scripts and other secrets).
+            label = data.get("visible_name", "").lower().replace(" ", "")
+            if label in ("baudrate", "bitrate", "nodeid", "stationaddress"):
+                val = params.get(el, "value")
+                if val is not None and text(val).isdigit():
+                    data["value"] = text(val)
+            params.items.append(data)
+            if io.get(el, "is_mappable_io"):
+                mapping = io.get(el, "io_mapping")
+                entry = dict(path=address)
+                if mapping is not None:
+                    entry.update(io.values(mapping, "manual_iec_address automatic_iec_address variable"))
+                else:
+                    io.issue(address + ": mapping unavailable")
+                io.items.append(entry)
+            if params.get(el, "has_sub_elements"):
+                elements(address, el, depth + 1)
+
+    elements(path, params.get(node, "device_parameters"))
+    connectors = buses.get(node, "connectors")
+    for conn in buses.seq(connectors, "connectors"):
+        bus = buses.values(conn, "connector_id interface_name module_type connector_role")
+        bus["path"] = path
+        buses.items.append(bus)
+        elements(path + "/@" + bus.get("connector_id", "?"), params.get(conn, "host_parameters"))
+    if buses.issues or params.issues:
+        io.issue("Incomplete connector or parameter scan")
+
+
 def inspect_project(project, name):
     sections = dict(project=Section("Project > Project Information / Project Settings > Compile options"),
                     libraries=Section("Library Manager > References and placeholder resolution"),
                     tasks=Section("Application > Task Configuration > Task / POU calls"))
+    hardware = dict(devices="Device > Device identification", buses="Device tree > Connector / fieldbus settings",
+                    parameters="Device > Parameters (values restricted to selected numeric bus settings)",
+                    io="Device > I/O Mapping")
+    sections.update((key, Section(hint)) for key, hint in hardware.items())
     info = sections["project"]
     info.available = True
     row = info.values(project, "path dirty library")
@@ -124,9 +181,24 @@ def inspect_project(project, name):
                             reader(obj, path, sec)
                     except Exception:
                         sec.issue(path + ": failed", True)
+                try:
+                    flag = sections["devices"].get(obj, "is_device")
+                    if flag is not None:
+                        for key in hardware:
+                            sections[key].available = True
+                    else:
+                        for key in hardware:
+                            sections[key].issue(path + ": device detection unavailable")
+                    if flag:
+                        read_hardware(obj, path, sections)
+                except Exception:
+                    for key in hardware:
+                        sections[key].issue(path + ": failed", True)
                 walk(obj, path + "/", depth + 1)
         except Exception:
-            for _, key, _ in readers:
+            for key in sections:
+                if key == "project":
+                    continue
                 sections[key].issue(prefix + "children: failed", True)
 
     readers = [("is_libman", "libraries", read_libraries), ("is_task", "tasks", read_task)]
