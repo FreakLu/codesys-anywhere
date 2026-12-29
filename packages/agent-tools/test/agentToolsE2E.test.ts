@@ -24,7 +24,7 @@ describe('AI Agent Toolchain (@codesys-anywhere/agent-tools): MCP Server + Struc
     const ws = fs.mkdtempSync(path.join(os.tmpdir(), 'cds-mcp-e2e-'));
     tempDirs.push(ws);
 
-    // 1. CLI `init --json` initializes workspace and deploys Python agent scripts
+    // 1. CLI `init --json` initializes workspace and deploys Python bridge scripts
     const cliLogs: string[] = [];
     const initCode = await runCli(
       ['init', '--workspace', ws, '--source-dir', 'src', '--json'],
@@ -37,14 +37,14 @@ describe('AI Agent Toolchain (@codesys-anywhere/agent-tools): MCP Server + Struc
     const initOut = JSON.parse(cliLogs.join('\n'));
     expect(initOut.ok).toBe(true);
 
-    const agentDir = initOut.data.agentDeployment.targetAgentDir as string;
+    const bridgeDir = initOut.data.bridgeDeployment.targetBridgeDir as string;
     const projFile = path.join(ws, 'project', 'AutonomousVCU.project');
 
     // Seed clean-room synthetic .project
     const seedPy = [
       'import sys',
-      `sys.path.insert(0, ${JSON.stringify(agentDir)})`,
-      'from codesys_anywhere_agent.mock_runtime import MockCodesysRuntime',
+      `sys.path.insert(0, ${JSON.stringify(bridgeDir)})`,
+      'from codesys_anywhere_bridge.mock_runtime import MockCodesysRuntime',
       'rt = MockCodesysRuntime(xml_format="sp15_lines")',
       `rt.seed_project_file(${JSON.stringify(projFile)}, [`,
       '  {"kind": "PROGRAM", "name": "PRG_Control", "declaration": "PROGRAM PRG_Control\\nVAR\\n    Tick : DINT := 0;\\nEND_VAR", "implementation": "Tick := Tick + 1;"}',
@@ -55,8 +55,8 @@ describe('AI Agent Toolchain (@codesys-anywhere/agent-tools): MCP Server + Struc
     // Launch live Python daemon with NO project open (empty window)
     const daemon = spawn(
       'python3',
-      ['-m', 'codesys_anywhere_agent.daemon_runner', '--workspace', ws, '--poll-ms', '25'],
-      { cwd: agentDir, stdio: 'pipe' }
+      ['-m', 'codesys_anywhere_bridge.daemon_runner', '--workspace', ws, '--poll-ms', '25'],
+      { cwd: bridgeDir, stdio: 'pipe' }
     );
     daemons.push(daemon);
 
@@ -140,7 +140,13 @@ describe('AI Agent Toolchain (@codesys-anywhere/agent-tools): MCP Server + Struc
     const build1 = JSON.parse(
       (build1Rpc?.result as { content: Array<{ text: string }> }).content[0].text
     );
+    expect(build1Rpc?.result).toMatchObject({ isError: true });
     expect(build1.errors).toBe(1);
+    const failed: string[] = [];
+    expect(await runCli(['build', '--workspace', ws, '--json'], {
+      stdout: text => failed.push(text), stderr: text => failed.push(text),
+    })).toBe(2);
+    expect(JSON.parse(failed.join(''))).toMatchObject({ ok: false, data: { errors: 1 } });
     expect(build1.diagnostics[0].code).toBe('C0046');
     expect(build1.diagnostics[0].relPath).toBe('src/Application/FC_ComputeTorque.st');
 

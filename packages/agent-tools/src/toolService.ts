@@ -49,7 +49,8 @@ export class CodesysAgentToolService {
     return {
       workspaceRoot: ws,
       config,
-      agentDeployment: deployed,
+      bridgeDeployment: deployed,
+      agentDeployment: { ...deployed, targetAgentDir: deployed.targetBridgeDir }, // legacy CLI key
     };
   }
 
@@ -63,7 +64,8 @@ export class CodesysAgentToolService {
 
     return {
       workspaceRoot: ws,
-      agentOnline: heartbeat !== null,
+      bridgeOnline: heartbeat !== null,
+      agentOnline: heartbeat !== null, // legacy CLI key
       heartbeat,
       syncState: state.syncState,
       projectSaveState: state.projectSaveState,
@@ -245,4 +247,14 @@ export class CodesysAgentToolService {
       waitOnlineMs: args?.waitOnlineMs ?? 45000,
     });
   }
+}
+
+// A completed JSON-RPC call can still be a failed engineering operation.
+export function operationFailed(result: unknown): boolean {
+  if (!result || typeof result !== 'object') return false;
+  const r = result as Record<string, unknown>;
+  return (typeof r.status === 'string' && r.status !== 'synced') ||
+    r.online === false || r.saved === false ||
+    (typeof r.errors === 'number' && r.errors > 0) ||
+    operationFailed(r.buildResult) || operationFailed(r.syncSummary);
 }

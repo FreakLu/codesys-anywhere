@@ -1,6 +1,6 @@
 import { Readable, Writable } from 'node:stream';
 import { StObjectKind } from '@codesys-anywhere/core';
-import { CodesysAgentToolService } from './toolService';
+import { CodesysAgentToolService, operationFailed } from './toolService';
 
 interface JsonRpcRequest {
   jsonrpc: '2.0';
@@ -23,7 +23,7 @@ export const MCP_TOOL_DEFINITIONS = [
   {
     name: 'codesys_status',
     description:
-      'Get live CODESYS daemon heartbeat, currently open .project/.library, sync baseline SHA, conflict count, queued offline edits, and compiler status.',
+      'Get live CODESYS Bridge heartbeat, currently open .project/.library, sync baseline SHA, conflict count, queued offline edits, and compiler status.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -37,7 +37,7 @@ export const MCP_TOOL_DEFINITIONS = [
   {
     name: 'codesys_init_workspace',
     description:
-      'Initialize a CODESYS Anywhere workspace (.codesys-anywhere/config.json) and deploy the Windows CODESYS Python daemon & launcher scripts.',
+      'Initialize a CODESYS Anywhere workspace (.codesys-anywhere/config.json) and deploy the Windows CODESYS Bridge & launcher scripts.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -52,7 +52,7 @@ export const MCP_TOOL_DEFINITIONS = [
   {
     name: 'codesys_open_project',
     description:
-      'Directly instruct the running CODESYS daemon to open or switch to a .project or .library file (projects.open), export all ST POUs/DUTs/GVLs/Actions, and initialize the Git 3-way baseline.',
+      'Directly instruct the running CODESYS Bridge to open or switch to a .project or .library file (projects.open), export all ST POUs/DUTs/GVLs/Actions, and initialize the Git 3-way baseline.',
     inputSchema: {
       type: 'object',
       required: ['projectPath'],
@@ -64,7 +64,7 @@ export const MCP_TOOL_DEFINITIONS = [
         },
         saveCurrentIfDirty: {
           type: 'boolean',
-          description: 'Automatically backup and save any currently open dirty project before switching (default true).',
+          description: 'Automatically backup and save any currently open dirty project before switching (default false).',
         },
       },
     },
@@ -289,7 +289,7 @@ export class CodesysMcpServer {
                   text: JSON.stringify(toolResult, null, 2),
                 },
               ],
-              isError: false,
+              isError: operationFailed(toolResult),
             },
           };
         } catch (toolErr) {
@@ -354,7 +354,7 @@ export class CodesysMcpServer {
           saveCurrentIfDirty:
             typeof args.saveCurrentIfDirty === 'boolean'
               ? args.saveCurrentIfDirty
-              : true,
+              : false,
         });
       case 'codesys_list_objects':
         return this.service.listObjects({

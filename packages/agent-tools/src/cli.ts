@@ -1,5 +1,5 @@
 import { StObjectKind } from '@codesys-anywhere/core';
-import { CodesysAgentToolService } from './toolService';
+import { CodesysAgentToolService, operationFailed } from './toolService';
 import { CodesysMcpServer } from './mcpServer';
 
 interface ParsedCliArgs {
@@ -131,8 +131,8 @@ export async function runCli(
       case 'sync':
         payload = await service.sync({
           workspace,
-          saveProject: Boolean(flags.save),
-          buildAfterSync: Boolean(flags.build),
+          saveProject: flags.save === true ? true : undefined,
+          buildAfterSync: flags.build === true ? true : undefined,
         });
         break;
       case 'create': {
@@ -189,12 +189,13 @@ export async function runCli(
         throw new Error(`Unknown command "${command}". Run "codesys-anywhere help" for usage.`);
     }
 
+    const ok = !operationFailed(payload);
     if (asJson) {
-      io.stdout(JSON.stringify({ ok: true, data: payload }, null, 2));
+      io.stdout(JSON.stringify({ ok, data: payload }, null, 2));
     } else {
       io.stdout(JSON.stringify(payload, null, 2));
     }
-    return 0;
+    return ok ? 0 : 2;
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     if (asJson) {
