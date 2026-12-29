@@ -20,6 +20,18 @@ describe('GitBaselineStore — Isolated refs/codesys-anywhere/base & 3-Way Merge
     return dir;
   }
 
+  it('reads multiple batches without truncating Unicode, empty files or embedded newlines',()=>{
+    const store = new GitBaselineStore(makeTempRepo());
+    const files = new Map(Array.from({length:133},(_,i):[string,string]=>['src/示例 '+i+'.st', i%3 ? '文字\n\n'+i+'\r\n' : '']));
+    store.writeFullBaseline(files,{timestamp:new Date().toISOString()});
+    expect(store.readBaselineFiles()).toEqual(files);
+    const patch = new Map<string,string|null>([['src/示例 1.st',null],['src/示例 2.st','edited']]);
+    store.updatePartialBaseline(patch,{timestamp:new Date().toISOString()});
+    files.delete('src/示例 1.st');
+    files.set('src/示例 2.st','edited');
+    expect(store.readBaselineFiles()).toEqual(files);
+  });
+
   afterEach(() => {
     for (const d of tempDirs.splice(0)) {
       fs.rmSync(d, { recursive: true, force: true });

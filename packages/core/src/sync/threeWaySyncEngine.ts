@@ -699,10 +699,9 @@ export class ThreeWaySyncEngine {
 
   private displayedBase?: {sha: string; files: Map<string,string>};
 
-  public presentationState(): EngineRuntimeState {
+  public presentationState(hb = this.transport.getHeartbeat()): EngineRuntimeState {
     const state = this.getState();
-    const hb = this.transport.getHeartbeat();
-    if (hb?.projectOpen && state.activeProjectPath && this.transport.isAgentOnline() &&
+    if (hb?.projectOpen && state.activeProjectPath &&
         this.sameProject(state.activeProjectPath, hb.openProjectPath)) {
       state.projectSaveState = hb.projectDirty ? 'unsaved_in_memory' : 'saved';
     }

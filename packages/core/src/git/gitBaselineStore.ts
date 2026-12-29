@@ -26,7 +26,11 @@ export class GitBaselineStore {
       cwd: this.workspaceRoot,
       encoding: 'utf8',
     });
-    if (gitCheck.status !== 0 || !fs.existsSync(path.join(this.workspaceRoot, '.git'))) {
+    if (gitCheck.error) throw gitCheck.error;
+    if (gitCheck.status !== 0 && fs.existsSync(path.join(this.workspaceRoot, '.git'))) {
+      throw new Error(gitCheck.stderr || 'Cannot access workspace Git repository');
+    }
+    if (!fs.existsSync(path.join(this.workspaceRoot, '.git'))) {
       execFileSync('git', ['init'], {
         cwd: this.workspaceRoot,
         stdio: 'pipe',
@@ -36,13 +40,13 @@ export class GitBaselineStore {
 
   public getBaselineCommitSha(): string | undefined {
     if (!fs.existsSync(path.join(this.workspaceRoot, '.git'))) return undefined;
-    const res = spawnSync('git', ['rev-parse', '--verify', `${BASELINE_REF}^{commit}`], {
+    const res = spawnSync('git', ['rev-parse', '--verify', '--quiet', `${BASELINE_REF}^{commit}`], {
       cwd: this.workspaceRoot,
       encoding: 'utf8',
     });
-    if (res.status !== 0) {
-      return undefined;
-    }
+    if (res.error) throw res.error;
+    if (res.status === 1 && !res.stderr) return undefined;
+    if (res.status !== 0) throw new Error(res.stderr || 'Cannot read Git baseline');
     return res.stdout.trim() || undefined;
   }
 
@@ -68,26 +72,29 @@ export class GitBaselineStore {
     );
 
     const entries = lsOut.split('\0').filter(Boolean);
-    for (const entry of entries) {
-      // format: "<mode> <type> <object>\t<file>"
-      const tabIdx = entry.indexOf('\t');
-      if (tabIdx === -1) {
-        continue;
-      }
-      const headerParts = entry.slice(0, tabIdx).trim().split(/\s+/);
-      const blobSha = headerParts[2];
-      const relPath = entry.slice(tabIdx + 1);
-      if (!blobSha || !relPath) {
-        continue;
-      }
-      const content = execFileSync('git', ['cat-file', 'blob', blobSha], {
-        cwd: this.workspaceRoot,
-        encoding: 'utf8',
-        maxBuffer: 32 * 1024 * 1024,
+    // One Git process per snapshot. Parse lengths in bytes, including embedded newlines.
+    const blobs = entries.map(entry => {
+      const tab = entry.indexOf('\t');
+      const [,type,sha] = entry.slice(0, tab).split(/\s+/);
+      if (tab < 0 || type !== 'blob' || !/^[0-9a-f]+$/.test(sha)) throw new Error('Invalid baseline entry');
+      return {sha, file:entry.slice(tab+1)};
+    });
+    for (let i=0; i<blobs.length; i+=128) {
+      const group = blobs.slice(i,i+128);
+      const bytes = execFileSync('git', ['cat-file', '--batch'], {
+        cwd:this.workspaceRoot, input:group.map(b=>b.sha+'\n').join(''), maxBuffer:128*1024*1024,
       });
-      files.set(relPath, content);
+      let start=0;
+      for (const {sha,file} of group) {
+        const line = bytes.indexOf(10,start);
+        const [id,type,length] = bytes.toString('ascii',start,line).split(' ');
+        const end = line+1+Number(length);
+        if (line<0 || id!==sha || type!=='blob' || !/^\d+$/.test(length) || bytes[end]!==10)
+          throw new Error('Incomplete baseline response');
+        files.set(file,bytes.toString('utf8',line+1,end));
+        start=end+1;
+      }
     }
-
     return files;
   }
 
@@ -95,7 +102,12 @@ export class GitBaselineStore {
     files: Map<string, string>,
     metadata: BaselineCommitMetadata
   ): string {
+    return this.commitSnapshot(files,metadata,false);
+  }
+
+  private commitSnapshot(files:Map<string,string|null>, metadata:BaselineCommitMetadata, partial:boolean):string {
     this.ensureGitRepo();
+    const prevSha = this.getBaselineCommitSha();
     const tempIndexFile = path.join(
       os.tmpdir(),
       `codesys-anywhere-index-${process.pid}-${crypto.randomUUID()}`
@@ -111,6 +123,9 @@ export class GitBaselineStore {
     };
 
     try {
+      // Reuse unchanged blobs in the private index. update-ref verifies the same parent below.
+      if (partial && prevSha) execFileSync('git',['read-tree',prevSha],{cwd:this.workspaceRoot,env:gitEnv});
+      const index:string[]=[];
       const sortedEntries = Array.from(files.entries()).sort(([a], [b]) =>
         a.localeCompare(b)
       );
@@ -118,6 +133,10 @@ export class GitBaselineStore {
       for (const [rawPath, content] of sortedEntries) {
         const gitPath = rawPath.replace(/\\/g, '/').replace(/^\/+/, '');
         if (!gitPath) {
+          continue;
+        }
+        if (content===null) {
+          index.push('0 '+ '0'.repeat(prevSha?.length ?? 40) + '\t' + gitPath + '\0');
           continue;
         }
         const blobSha = execFileSync('git', ['hash-object', '-w', '--stdin'], {
@@ -128,16 +147,11 @@ export class GitBaselineStore {
           maxBuffer: 32 * 1024 * 1024,
         }).trim();
 
-        execFileSync(
-          'git',
-          ['update-index', '--add', '--cacheinfo', `100644,${blobSha},${gitPath}`],
-          {
-            cwd: this.workspaceRoot,
-            env: gitEnv,
-            stdio: 'pipe',
-          }
-        );
+        index.push('100644 '+blobSha+'\t'+gitPath+'\0');
       }
+      execFileSync('git',['update-index','-z','--index-info'],{
+        cwd:this.workspaceRoot,env:gitEnv,input:index.join(''),
+      });
 
       const treeSha = execFileSync('git', ['write-tree'], {
         cwd: this.workspaceRoot,
@@ -145,7 +159,7 @@ export class GitBaselineStore {
         encoding: 'utf8',
       }).trim();
 
-      const prevSha = this.getBaselineCommitSha();
+
       const commitArgs = ['commit-tree', treeSha];
       if (prevSha) {
         commitArgs.push('-p', prevSha);
@@ -180,16 +194,7 @@ export class GitBaselineStore {
     updates: Map<string, string | null>,
     metadata: BaselineCommitMetadata
   ): string {
-    const current = this.readBaselineFiles();
-    for (const [relPath, nextContent] of updates.entries()) {
-      const normalizedKey = relPath.replace(/\\/g, '/').replace(/^\/+/, '');
-      if (nextContent === null) {
-        current.delete(normalizedKey);
-      } else {
-        current.set(normalizedKey, nextContent);
-      }
-    }
-    return this.writeFullBaseline(current, metadata);
+    return this.commitSnapshot(updates,metadata,true);
   }
 
   public static threeWayMergeText(

@@ -39,7 +39,7 @@ export class AutoSyncScheduler {
   }
 
   public async poll(): Promise<void> {
-    if (this.disposed || this.inFlightPromise || this.debounceTimer || !this.engine.transport.isAgentOnline()) return;
+    if (this.disposed || this.inFlightPromise || this.debounceTimer) return;
     const hb = this.engine.transport.getHeartbeat();
     const state = this.engine.getState();
     if (!hb?.projectOpen || !state.activeProjectPath ||

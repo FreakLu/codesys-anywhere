@@ -47,9 +47,6 @@ export class FileQueueTransport implements AgentTransport {
 
   public getHeartbeat(maxAgeMs?: number): AgentHeartbeat | null {
     const budget = maxAgeMs ?? this.options?.heartbeatMaxAgeMs ?? 8000;
-    if (!fs.existsSync(this.heartbeatFile)) {
-      return null;
-    }
     try {
       const raw = fs.readFileSync(this.heartbeatFile, 'utf8');
       const parsed = JSON.parse(raw) as AgentHeartbeat;
