@@ -260,9 +260,19 @@ describe('ThreeWaySyncEngine & AutoSyncScheduler', () => {
     expect(conflictSummary.status).toBe('conflict');
     expect(conflictSummary.conflicts).toHaveLength(1);
 
+    const resolve = (value: string) => engine.resolveConflict('Application/PRG_Main.st', 'merged-text', value);
+    await expect(resolve('<<<<<<< unresolved')).rejects.toThrow(/markers/);
+    fs.writeFileSync(mainFile, diskConflict + '// newer');
+    await expect(resolve(diskConflict)).rejects.toThrow(/Local source changed/);
+    fs.writeFileSync(mainFile, diskConflict);
+    const remote = mockAgent.objects.get(mainGuid)!;
+    const previous = remote.implementation;
+    remote.implementation += '// newer';
+    await expect(resolve(diskConflict)).rejects.toThrow(/CODESYS source changed/);
+    remote.implementation = previous;
     const resolveSummary = await engine.resolveConflict(
       'Application/PRG_Main.st',
-      'accept-local'
+      'merged-text', diskConflict
     );
     expect(resolveSummary.status).toBe('synced');
     expect(mockAgent.objects.get(mainGuid)!.implementation).toContain('Mode := 77;');

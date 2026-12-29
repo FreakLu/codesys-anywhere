@@ -1454,12 +1454,23 @@ export class ThreeWaySyncEngine {
   public async resolveConflict(
     relPathOrGuid: string,
     strategy: 'accept-local' | 'accept-remote' | 'merged-text',
-    mergedText?: string
+    mergedText?: string,
+    checkEditor?: (current: ConflictRecord) => void
+  ): Promise<SyncRunSummary> {
+    return this.exclusive(() => this.resolveCurrent(relPathOrGuid, strategy, mergedText, checkEditor));
+  }
+
+  private async resolveCurrent(
+    relPathOrGuid: string,
+    strategy: 'accept-local' | 'accept-remote' | 'merged-text',
+    mergedText?: string,
+    checkEditor?: (current: ConflictRecord) => void
   ): Promise<SyncRunSummary> {
     const config = this.getConfig();
     const state = this.getState();
     const objectMap = this.getObjectMap();
 
+    const expectedProjectPath = this.boundProject();
     const conflict =
       state.conflicts[relPathOrGuid] ||
       Object.values(state.conflicts).find(
@@ -1473,6 +1484,32 @@ export class ThreeWaySyncEngine {
     const entry = objectMap.objectsByGuid[conflict.guid];
     const baseGitPath = this.toBaselineGitPath(config, conflict.relPath);
 
+    if (!entry || entry.relPath !== conflict.relPath) throw new Error('Object mapping changed. Sync again.');
+    const checkLocal = () => {
+      checkEditor?.(conflict);
+      const raw = walkStFiles(this.getSourceRoot(config)).get(conflict.relPath);
+      if (conflict.reason === 'delete_modify' ? raw !== undefined :
+          raw === undefined || canonicalizeStFile(raw) !== conflict.localContent) {
+        throw new Error('Local source changed. Sync and review again.');
+      }
+    };
+    checkLocal();
+    const read = await this.transport.sendRequest<ReadObjectsResponseData>('read_objects', {expectedProjectPath});
+    if (!read.ok || !read.data?.projectOpen || read.data.plcOnline !== false) {
+      throw new Error(read.error || 'Cannot verify offline CODESYS project.');
+    }
+    this.assertProject(expectedProjectPath, read.data.openProjectPath);
+    const live = read.data.objects.find(o => normalizeGuid(o.guid) === conflict.guid);
+    if (conflict.reason === 'modify_delete' ? !!live :
+        !live || canonicalizeStFile(formatStProjection(live)) !== conflict.remoteContent) {
+      throw new Error('CODESYS source changed. Sync and review again.');
+    }
+    checkLocal();
+    const expectedBefore = { declaration: live?.hasDeclaration ? live.declaration : undefined,
+      implementation: live?.hasImplementation ? live.implementation : undefined };
+    state.buildState = 'stale';
+    state.diagnostics = [];
+    if (strategy !== 'accept-remote') state.projectSaveState = 'unsaved_in_memory';
     let chosenContent: string;
     if (strategy === 'accept-local') {
       chosenContent = conflict.localContent;
@@ -1486,22 +1523,32 @@ export class ThreeWaySyncEngine {
     }
 
     // Handle delete-modify / modify-delete resolution cleanly
-    if (!chosenContent) {
+    if (strategy === 'merged-text' && (!chosenContent.trim() || /^(?:<{7}|={7}|>{7}|\|{7})/m.test(chosenContent))) {
+      throw new Error('Empty result or unresolved merge markers.');
+    }
+    if (!live && strategy !== 'accept-remote') {
+      throw new Error('Object deleted in CODESYS. Preserve local text separately and recreate explicitly.');
+    }
+    if (!live || (conflict.reason === 'delete_modify' && strategy === 'accept-local')) {
       // Chosen resolution is deletion
-      if (conflict.remoteContent && entry) {
+      if (live) {
+        const txId = 'resolve-del-' + Date.now();
         const delRes = await this.transport.sendRequest<ApplyChangesResponseData, ApplyChangesParams>(
           'apply_changes',
           {
-            txId: `resolve-del-${Date.now()}`,
+            expectedProjectPath,
+            txId,
             updates: [],
             creates: [],
-            deletes: [{ guid: conflict.guid, name: conflict.name }],
+            deletes: [{ guid: conflict.guid, name: conflict.name, expectedBefore }],
           }
         );
-        if (!delRes.ok) {
+        if (!delRes.ok || !delRes.data?.readBackVerified || delRes.data.txId !== txId ||
+            !delRes.data.deletedGuids.some(g => normalizeGuid(g) === conflict.guid)) {
           throw new Error(delRes.error || 'Failed deleting object in CODESYS during conflict resolution');
         }
       }
+      checkLocal();
       this.deleteStFileFromDisk(config, conflict.relPath);
       delete objectMap.objectsByGuid[conflict.guid];
       saveObjectMap(this.workspaceRoot, objectMap);
@@ -1518,11 +1565,11 @@ export class ThreeWaySyncEngine {
       state.baseCommitSha = sha;
       state.syncState = Object.keys(state.conflicts).length > 0 ? 'conflict' : 'synced';
       this.emitState(state);
-      return this.sync();
+      return this.syncCycle();
     }
 
     // Chosen resolution keeps/updates content on both Disk and IDE
-    this.writeStFileToDisk(config, conflict.relPath, chosenContent);
+
 
     if (strategy !== 'accept-remote' && entry) {
       const parsed = parseStProjection(chosenContent, {
@@ -1531,14 +1578,17 @@ export class ThreeWaySyncEngine {
         hasDeclaration: entry.hasDeclaration,
         hasImplementation: entry.hasImplementation,
       });
+      const txId = 'resolve-' + Date.now();
       const applyRes = await this.transport.sendRequest<ApplyChangesResponseData, ApplyChangesParams>(
         'apply_changes',
         {
-          txId: `resolve-${Date.now()}`,
+          expectedProjectPath,
+          txId,
           updates: [
             {
               guid: conflict.guid,
               name: conflict.name,
+              expectedBefore,
               after: {
                 declaration: entry.hasDeclaration ? parsed.declaration : undefined,
                 implementation: entry.hasImplementation ? parsed.implementation : undefined,
@@ -1549,11 +1599,14 @@ export class ThreeWaySyncEngine {
           deletes: [],
         }
       );
-      if (!applyRes.ok) {
+      if (!applyRes.ok || !applyRes.data?.readBackVerified || applyRes.data.txId !== txId ||
+          !applyRes.data.updatedGuids.some(g => normalizeGuid(g) === conflict.guid)) {
         throw new Error(applyRes.error || 'Failed applying conflict resolution to CODESYS');
       }
     }
 
+    checkLocal();
+    this.writeStFileToDisk(config, conflict.relPath, chosenContent);
     const updates = new Map<string, string | null>([[baseGitPath, chosenContent]]);
     const sha = this.gitStore.updatePartialBaseline(updates, {
       timestamp: new Date().toISOString(),
