@@ -32,6 +32,19 @@ function row(r:RecordEntry) {
     ${r.files.map((f,i)=>`<button data-file="${i}" title="${esc(f.file)}"><span>${esc(path.posix.basename(f.file))}</span>+${f.added} −${f.removed}</button>`).join('')}</details>`;
 }
 
+export const historyCss = `
+      summary,button{display:flex;align-items:center;gap:6px;cursor:pointer;padding:0 10px 0 8px}
+      button{background:none;border:none;color:inherit;font:inherit;width:100%;padding-left:50px;height:24px}
+      span{flex:1;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;text-align:left}
+      svg{color:var(--vscode-charts-blue);flex:none;overflow:visible}
+      @media(forced-colors:none){circle[fill="currentColor"]{filter:drop-shadow(0 0 2px color-mix(in srgb,currentColor 42%,transparent))}}
+      time,header{color:var(--vscode-descriptionForeground);font-variant-numeric:tabular-nums}
+      header{padding:3px 9px;font-size:.92em}
+      summary:hover,button:hover{background:var(--vscode-list-hoverBackground)}
+      summary:focus-visible,button:focus-visible{outline:1px solid var(--vscode-focusBorder);outline-offset:-1px}
+      details[open] summary{background:var(--vscode-list-inactiveSelectionBackground);color:var(--vscode-list-inactiveSelectionForeground)}
+`;
+
 export class HistoryView implements vscode.WebviewViewProvider {
   private view?:vscode.WebviewView;
   private revision?:string;
@@ -51,7 +64,11 @@ export class HistoryView implements vscode.WebviewViewProvider {
     view.webview.options = {enableScripts:true,localResourceRoots:[]};
     view.onDidDispose(()=>{ if (view===this.view) this.view=undefined; });
     view.onDidChangeVisibility(()=>void this.refresh(true));
-    view.webview.onDidReceiveMessage(async ({sha,index})=>{
+    view.webview.onDidReceiveMessage(({sha,index})=>this.open(sha,index));
+    void this.refresh(true);
+  }
+
+  async open(sha:string,index:number) {
       const file = this.records.find(r=>r.sha===sha)?.files[index];
       const engine = this.engine();
       if (!file || !engine || !Number.isInteger(index)) return;
@@ -61,14 +78,18 @@ export class HistoryView implements vscode.WebviewViewProvider {
       };
       await vscode.commands.executeCommand('vscode.diff',uri(file.before),uri(file.after),
         path.basename(file.file)+' · '+sha.slice(0,8));
-    });
-    void this.refresh(true);
+  }
+
+  private embedded?: (html:string)=>void;
+  embed(update?: (html:string)=>void) {
+    this.embedded = update;
+    if (update) void this.refresh(true);
   }
 
   async refresh(force=false) {
     const view = this.view;
     const engine = this.engine();
-    if (!view?.visible || !engine) return;
+    if ((!view?.visible && !this.embedded) || !engine) return;
     const revision = engine.workspaceRoot+'@'+engine.getState().baseCommitSha;
     if (!force && this.revision===revision) return;
     this.revision=revision;
@@ -77,21 +98,16 @@ export class HistoryView implements vscode.WebviewViewProvider {
       const records = engine.gitStore.hasBaseline() ? await readHistory(engine.workspaceRoot,engine.getConfig().sourceDir) : [];
       if (view!==this.view || revision!==this.revision) return;
       this.records = records;
+      const content = `<header>${records.length?'VS Code · CODESYS':tr('ST changes appear after sync.')}</header>
+      ${records.map(row).join('')}
+`;
+      this.embedded?.(content);
+      if (!view?.visible) return;
       view.webview.html = `<!doctype html><html><head><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'nonce-${nonce}'; script-src 'nonce-${nonce}'">
       <style nonce="${nonce}">
       body{--bg:var(--vscode-sideBar-background);padding:0;font:var(--vscode-font-size) var(--vscode-font-family)}
-      summary,button{display:flex;align-items:center;gap:6px;cursor:pointer;padding:0 10px 0 8px}
-      button{background:none;border:none;color:inherit;font:inherit;width:100%;padding-left:50px;height:24px}
-      span{flex:1;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;text-align:left}
-      svg{color:var(--vscode-charts-blue);flex:none;overflow:visible}
-      @media(forced-colors:none){circle[fill="currentColor"]{filter:drop-shadow(0 0 2px color-mix(in srgb,currentColor 42%,transparent))}}
-      time,header{color:var(--vscode-descriptionForeground);font-variant-numeric:tabular-nums}
-      header{padding:3px 9px;font-size:.92em}
-      summary:hover,button:hover{background:var(--vscode-list-hoverBackground)}
-      summary:focus-visible,button:focus-visible{outline:1px solid var(--vscode-focusBorder);outline-offset:-1px}
-      details[open] summary{background:var(--vscode-list-inactiveSelectionBackground);color:var(--vscode-list-inactiveSelectionForeground)}
-      </style></head><body><header>${records.length?'VS Code · CODESYS':tr('ST changes appear after sync.')}</header>
-      ${records.map(row).join('')}
+      ${historyCss}
+      </style></head><body>${content}
       <script nonce="${nonce}">
       const api=acquireVsCodeApi();
       for(const d of document.querySelectorAll('details')){
@@ -101,8 +117,10 @@ export class HistoryView implements vscode.WebviewViewProvider {
       for(const b of document.querySelectorAll('button')) b.onclick=()=>api.postMessage({sha:b.parentElement.id,index:Number(b.dataset.file)});
       </script></body></html>`;
     } catch {
-      if (view===this.view && revision===this.revision)
-        view.webview.html=esc(tr('History unavailable. Check Git and reopen this view.'));
+      if (view!==this.view || revision!==this.revision) return;
+      const message = esc(tr('History unavailable. Check Git and reopen this view.'));
+      this.embedded?.(message);
+      if (view?.visible) view.webview.html=message;
     }
   }
 }

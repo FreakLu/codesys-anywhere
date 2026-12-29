@@ -37,5 +37,7 @@
   "codesysAnywhere.review": "处理冲突",
   "codesysAnywhere.excludeRuntime": "在本地 Git 排除运行文件",
   "codesysAnywhere.toggleRuntime": "显示或隐藏运行目录",
-  "codesysAnywhere.problems": "查看编译问题"
+  "codesysAnywhere.problems": "查看编译问题",
+  "codesysAnywhere.nativeSections": "使用可独立调整高度的 VS Code 原生分栏，关闭紧凑布局。",
+  "codesysAnywhere.showOnStartup": "打开已配置的工作区时自动显示 CODESYS Anywhere 侧栏。"
 }

@@ -70,25 +70,25 @@
           "id": "codesysAnywhere.objectsView",
           "name": "%codesysAnywhere.objectsView%",
           "initialSize": 8,
-          "when": "codesysAnywhere.configured"
+          "when": "codesysAnywhere.configured && config.codesysAnywhere.nativeSections"
         },
         {
           "id": "codesysAnywhere.history",
           "name": "%codesysAnywhere.history%",
           "type": "webview",
-          "when": "codesysAnywhere.configured",
+          "when": "codesysAnywhere.configured && config.codesysAnywhere.nativeSections",
           "visibility": "collapsed"
         },
         {
           "id": "codesysAnywhere.checks",
           "name": "%codesysAnywhere.checks%",
-          "when": "codesysAnywhere.configured",
+          "when": "codesysAnywhere.configured && config.codesysAnywhere.nativeSections",
           "visibility": "collapsed"
         },
         {
           "id": "codesysAnywhere.tools",
           "name": "%codesysAnywhere.tools%",
-          "when": "codesysAnywhere.configured",
+          "when": "codesysAnywhere.configured && config.codesysAnywhere.nativeSections",
           "visibility": "collapsed"
         }
       ]
@@ -297,6 +297,33 @@
           "when": "view == codesysAnywhere.objectsView && viewItem == stObjectConflict",
           "group": "1_conflict@0"
         }
+      ],
+      "webview/context": [
+        {
+          "command": "codesysAnywhere.createObject",
+          "when": "webviewId == codesysAnywhere.telemetryView && webviewSection == stFolder",
+          "group": "1_create"
+        },
+        {
+          "command": "codesysAnywhere.acceptLocal",
+          "when": "webviewId == codesysAnywhere.telemetryView && webviewSection == stObjectConflict",
+          "group": "1_conflict@1"
+        },
+        {
+          "command": "codesysAnywhere.acceptRemote",
+          "when": "webviewId == codesysAnywhere.telemetryView && webviewSection == stObjectConflict",
+          "group": "1_conflict@2"
+        },
+        {
+          "command": "codesysAnywhere.deleteObject",
+          "when": "webviewId == codesysAnywhere.telemetryView && (webviewSection == stObject || webviewSection == stObjectConflict)",
+          "group": "9_manage@1"
+        },
+        {
+          "command": "codesysAnywhere.review",
+          "when": "webviewId == codesysAnywhere.telemetryView && webviewSection == stObjectConflict",
+          "group": "1_conflict@0"
+        }
       ]
     },
     "configuration": {
@@ -331,6 +358,16 @@
           "type": "string",
           "default": "",
           "description": "%codesysAnywhere.windowsWorkspacePath.description%"
+        },
+        "codesysAnywhere.nativeSections": {
+          "type": "boolean",
+          "default": false,
+          "description": "%codesysAnywhere.nativeSections%"
+        },
+        "codesysAnywhere.showOnStartup": {
+          "type": "boolean",
+          "default": true,
+          "description": "%codesysAnywhere.showOnStartup%"
         }
       }
     }

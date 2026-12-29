@@ -9,6 +9,7 @@ import {
 
 export interface TelemetryViewSnapshot {
   nonce: string;
+  sidebar?: {session:string;html:string;css:string;script:string};
   cspSource?: string;
   hasWorkspace?: boolean;
   isConfigured: boolean;
@@ -106,7 +107,7 @@ export function renderTelemetryHtml(snap:TelemetryViewSnapshot):string {
     ${button('getStarted','Start from a template',false,'template')}
     ${button('getStarted','No project yet?',false,'new')}</div>`;
   return `<!DOCTYPE html><html><head><meta charset="UTF-8">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'nonce-${snap.nonce}'; script-src 'nonce-${snap.nonce}'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src ${snap.cspSource||"'none'"}; style-src 'nonce-${snap.nonce}'; script-src 'nonce-${snap.nonce}'">
   <style nonce="${snap.nonce}">
   body{margin:0;padding:4px 12px;color:var(--vscode-foreground);font-family:var(--vscode-font-family);font-size:var(--vscode-font-size);line-height:1.45;overflow-wrap:anywhere}
   button{background:none;color:inherit;font:inherit;cursor:pointer;border:1px solid transparent;border-radius:3px;padding:2px 0;max-width:100%;overflow-wrap:anywhere}
@@ -151,9 +152,11 @@ export function renderTelemetryHtml(snap:TelemetryViewSnapshot):string {
   .rose{color:var(--vscode-errorForeground)}
   @media(max-width:240px){body{padding:3px 8px}}
   @media(min-width:360px){body{padding-inline:18px}}
-  </style></head><body>${body}
+  ${snap.sidebar?.css||''}
+  </style></head><body><main>${body}</main>${snap.sidebar?'<nav data-session="'+esc(snap.sidebar.session)+'">'+snap.sidebar.html+'</nav>':''}
   <script nonce="${snap.nonce}">
   const api=acquireVsCodeApi();
-  document.querySelectorAll('button').forEach(b=>b.onclick=()=>api.postMessage({command:b.dataset.command,arg:b.dataset.arg||undefined}));
+  document.querySelectorAll('button[data-command]').forEach(b=>b.onclick=()=>api.postMessage({command:b.dataset.command,arg:b.dataset.arg||undefined}));
+  ${snap.sidebar?.script||''}
   </script></body></html>`;
 }

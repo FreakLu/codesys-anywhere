@@ -1,3 +1,4 @@
+import {sidebar,sidebarCommands,sidebarCss,sidebarScript} from './sidebar';
 import {newObject} from './newObject';
 import {identity,digest,draftStatus} from './draft';
 import {actionsView} from './actionsView';
@@ -141,14 +142,29 @@ class ObjectsTreeDataProvider implements vscode.TreeDataProvider<ObjectTreeNode>
   }
 }
 
+function nativeSections() {
+  return vscode.workspace.getConfiguration('codesysAnywhere').get<boolean>('nativeSections',false);
+}
+
+function findNode(nodes:ObjectTreeNode[], key:string):ObjectTreeNode|undefined {
+  for (const node of nodes) {
+    if (node.id===key) return node;
+    const child = findNode(node.children,key);
+    if (child) return child;
+  }
+}
+
 class TelemetryWebviewProvider implements vscode.WebviewViewProvider {
   private view?: vscode.WebviewView;
+  private readonly session = crypto.randomBytes(8).toString('hex');
   private lastTemplateWithoutNonce = '';
 
   constructor(
     private readonly extensionUri: vscode.Uri,
     private readonly getWorkspaceRoot: () => string | null,
     private readonly getEngine: () => ThreeWaySyncEngine | null,
+    private readonly history:HistoryView,
+    private readonly tree:ObjectsTreeDataProvider,
     private readonly draftHint: (engine:ThreeWaySyncEngine)=>string|undefined
   ) {}
 
@@ -160,14 +176,33 @@ class TelemetryWebviewProvider implements vscode.WebviewViewProvider {
       localResourceRoots: [this.extensionUri],
     };
     webviewView.webview.onDidReceiveMessage(
-      (msg: { command?: string; arg?: string; vscodeCommand?: string }) => {
-        if (!msg?.command || !['openProject','getStarted','connect','review','capabilities','verifyAndSave','diagnose','problems'].includes(msg.command)) return;
+      (msg: { command?: string; arg?: string; key?:string; visible?:boolean; sha?:string; index?:number }) => {
+        if (msg?.command==='history') {
+          this.history.embed(msg.visible ? html=>void webviewView.webview.postMessage({command:'records',html}) : undefined);
+          return;
+        }
+        if (msg?.command==='diff' && msg.sha && msg.index!==undefined) {
+          void this.history.open(msg.sha,msg.index);
+          return;
+        }
+        if (msg?.command==='node' && msg.key) {
+          const node=findNode(this.tree.getChildren(),msg.key);
+          const action=node && this.tree.getTreeItem(node).command;
+          if (action) void vscode.commands.executeCommand(action.command,...(action.arguments||[]));
+          return;
+        }
+        if (msg?.command && sidebarCommands.has(msg.command)) {
+          void vscode.commands.executeCommand(msg.command.includes('.')?msg.command:'codesysAnywhere.'+msg.command);
+          return;
+        }
+        if (!msg?.command || !['createObject','search','openProject','getStarted','connect','review','capabilities','verifyAndSave','diagnose','problems'].includes(msg.command)) return;
         const cmdId = `codesysAnywhere.${msg.command}`;
         void vscode.commands.executeCommand(cmdId, msg.arg);
       }
     );
     webviewView.onDidDispose(() => {
       if (this.view === webviewView) {
+        this.history.embed();
         this.view = undefined;
         this.lastTemplateWithoutNonce = '';
       }
@@ -207,6 +242,12 @@ class TelemetryWebviewProvider implements vscode.WebviewViewProvider {
           cspSource,
           hasWorkspace: true,
           isConfigured,
+          sidebar:isConfigured && !nativeSections() ? {
+            session:this.session,
+            html:sidebar(this.tree.getChildren(), key=>this.view!.webview.asWebviewUri(vscode.Uri.joinPath(
+              this.extensionUri,'resources','icons',vscode.window.activeColorTheme.kind===vscode.ColorThemeKind.Light?'light':'dark',key+'.svg')).toString()),
+            css:sidebarCss,script:sidebarScript
+          }:undefined,
           config: engine.getConfig(),
           state: displayState(engine),
           heartbeat: engine.transport.getHeartbeat(), building: engine.building, connecting:connecting||launching,
@@ -234,6 +275,7 @@ class TelemetryWebviewProvider implements vscode.WebviewViewProvider {
     if (!force && template === this.lastTemplateWithoutNonce) {
       return;
     }
+    this.history.embed();
     this.lastTemplateWithoutNonce = template;
     const realNonce = crypto.randomBytes(16).toString('hex');
     this.view.webview.html = template.split(placeholderNonce).join(realNonce);
@@ -333,10 +375,13 @@ export function activate(context: vscode.ExtensionContext): void {
   const history = new HistoryView(()=>engine,context);
   context.subscriptions.push(vscode.window.registerWebviewViewProvider('codesysAnywhere.history',history));
   const treeProvider = new ObjectsTreeDataProvider(context.extensionUri, () => engine);
+  const resolveNode = (arg?:ObjectTreeNode & {objectKey?:string}) =>
+    arg?.objectKey ? findNode(treeProvider.getChildren(),arg.objectKey) : arg;
   const telemetryProvider = new TelemetryWebviewProvider(
     context.extensionUri,
     getWorkspaceRoot,
     () => engine,
+    history,treeProvider,
     active=>{ const conflicts=Object.values(active.getState().conflicts); return conflicts.length===1 ? tr(statusFor(active,conflicts[0])) : undefined; }
   );
 
@@ -517,7 +562,9 @@ export function activate(context: vscode.ExtensionContext): void {
     stWatcher.onDidCreate((uri) => handlePossibleStChange(uri)),
     stWatcher.onDidDelete((uri) => handlePossibleStChange(uri)),
     vscode.workspace.onDidChangeConfiguration((ev) => {
-      if (ev.affectsConfiguration('codesysAnywhere')) {
+      if (ev.affectsConfiguration('codesysAnywhere.nativeSections') || ev.affectsConfiguration('codesysAnywhere.showOnStartup')) {
+        telemetryProvider.refresh(true);
+      } else if (ev.affectsConfiguration('codesysAnywhere')) {
         syncSettingsFromVsCodeConfig();
         refreshAllUi();
       }
@@ -528,6 +575,10 @@ export function activate(context: vscode.ExtensionContext): void {
   const resolveConflictTargetArg = async (arg?: string | ObjectTreeNode): Promise<string | undefined> => {
     if (typeof arg === 'string' && arg) {
       return arg;
+    }
+    if (typeof arg==='object') {
+      arg=resolveNode(arg);
+      if (!arg) return;
     }
     if (arg && typeof arg === 'object' && arg.relPath) {
       return arg.relPath;
@@ -869,7 +920,7 @@ export function activate(context: vscode.ExtensionContext): void {
       }
       creating = true;
       try {
-        await newObject(active, node, () => active === engine && !getDirtyBufferRelPaths().size);
+        await newObject(active, resolveNode(node), () => active === engine && !getDirtyBufferRelPaths().size);
       } catch (err) {
         void vscode.window.showErrorMessage(tr('Create Object failed')+' · '+recovery(err));
       } finally {
@@ -879,6 +930,7 @@ export function activate(context: vscode.ExtensionContext): void {
     }),
 
     vscode.commands.registerCommand('codesysAnywhere.deleteObject', async (node?: ObjectTreeNode) => {
+      node=resolveNode(node);
       if (!engine || !node?.relPath) {
         return;
       }
@@ -1097,6 +1149,12 @@ export function activate(context: vscode.ExtensionContext): void {
       } finally { launching=false;refreshAllUi(); }
     })
   );
+  if (isWorkspaceConfigured() && vscode.workspace.getConfiguration('codesysAnywhere').get('showOnStartup',true)) {
+    void (async()=>{
+      await vscode.commands.executeCommand('codesysAnywhere.telemetryView.focus',{preserveFocus:true});
+      if (nativeSections()) await vscode.commands.executeCommand('codesysAnywhere.objectsView.focus',{preserveFocus:true});
+    })().catch(error=>output.appendLine('[Sidebar] '+String(error)));
+  }
   const once = 'openOnce:' + getWorkspaceRoot();
   const requested = context.globalState.get<number>(once);
   if (requested && isWorkspaceConfigured()) {

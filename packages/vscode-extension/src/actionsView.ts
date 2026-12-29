@@ -3,7 +3,7 @@ import {tr} from './ui/language';
 
 type Entry = [string,string,string?,string?];
 
-export function actionsView(tools:boolean):vscode.TreeDataProvider<vscode.TreeItem> {
+export function actionEntries(tools:boolean) {
   const entries:Entry[] = tools ? [
     ['Bridge information','plug','bridgeInfo'],
     ['View log','output','showOutput'],
@@ -24,6 +24,11 @@ export function actionsView(tools:boolean):vscode.TreeDataProvider<vscode.TreeIt
     ['Exclude runtime files locally','git-commit','excludeRuntime'],
     ['Show or hide runtime files','eye','toggleRuntime'],
   ];
+  return {entries,advanced};
+}
+
+export function actionsView(tools:boolean):vscode.TreeDataProvider<vscode.TreeItem> {
+  const {entries,advanced}=actionEntries(tools);
   return {
     getTreeItem:item=>item,
     getChildren:parent=>(parent?advanced:entries).map(([title,icon,command])=>{
