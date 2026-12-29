@@ -69,7 +69,10 @@ export const facets = [
 ];
 export const centerFace = 'M12 8.63 17.04 11.4 12 14.17 6.96 11.4Z';
 
-function bridgeMark(tone:string, syncing:boolean) {
+export const editorMark = `<svg class="editorMark" viewBox="0 0 16 16" aria-hidden="true">
+      <path d="M1 5 3 3.5 5.8 5.7 11.8 1 15 2.5V13.5L11.8 15 5.8 10.3 3 12.5 1 11 4 8Z M7.6 8 11.8 5V11Z M11.8 1V15"/></svg>`;
+
+export function bridgeMark(tone:string, syncing:boolean) {
   return `<svg class="ideMark" viewBox="0 0 24 24" aria-hidden="true" data-syncing="${syncing}">
     ${facets.map(d=>'<path class="facet" d="'+d+'"/>').join('')}
     <path class="centerFace ${tone}" d="${centerFace}"/></svg>`;
@@ -127,8 +130,7 @@ function project(snap:TelemetryViewSnapshot) {
       <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2 7a6 6 0 0 1 10-3l2 2m0-4v4h-4M14 9a6 6 0 0 1-10 3l-2-2m0 4v-4h4"/></svg>${tr('Sync now')}</button>
   </div>
   <div class="channel ${working?'working':''} ${!h?'offline':''}" role="group" aria-label="${esc(linkLabel)}" title="${esc(linkLabel)}">
-    <span class="endpoint"><svg class="editorMark" viewBox="0 0 16 16" aria-hidden="true">
-      <path d="M1 5 3 3.5 5.8 5.7 11.8 1 15 2.5V13.5L11.8 15 5.8 10.3 3 12.5 1 11 4 8Z M7.6 8 11.8 5V11Z M11.8 1V15"/></svg>VS Code</span>
+    <span class="endpoint">${editorMark}VS Code</span>
     <div class="track ${h?tone:'standby'}" aria-hidden="true">
       <i class="light ${localTone} lit"></i>
       <div class="wire">${healthy?'<i class="signal"></i>':''}</div>

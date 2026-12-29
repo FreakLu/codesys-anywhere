@@ -89,7 +89,7 @@ nav:has(.drag){user-select:none}
 nav details .entry{padding-left:37px}
 nav p{padding:0 12px}
 #history{ ${historyCss} }
-#history svg{width:36px;height:24px;stroke-width:1}
+
 #history button{border:none}
 `;
 

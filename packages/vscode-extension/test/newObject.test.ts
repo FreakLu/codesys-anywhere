@@ -68,3 +68,15 @@ it('opens objects and history with a keyboard accessible divider',()=>{
   expect(html).toContain('data-command="createObject"');
   expect(()=>new Function(sidebarScript)).not.toThrow();
 });
+
+import {renderHistory} from '../src/historyView';
+
+it('labels history rails and totals only recorded changes',()=>{
+  const html=renderHistory([{sha:'abc',time:'2026-01-01T12:00:00Z',kind:'Mixed sync',
+    files:['a.st','b.st'].map((file,i)=>({file,before:'a',after:'b',added:i+1,removed:1}))}]);
+  expect(html).toContain('class="editorMark"');
+  expect(html).toContain('class="ideMark"');
+  expect(html).toContain('<b>+3</b><i>−2</i>');
+  expect(html).toContain('data-file="1"');
+  expect(renderHistory([])).not.toContain('class="heads"');
+});
