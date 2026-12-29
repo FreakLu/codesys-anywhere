@@ -2,7 +2,7 @@
   "name": "codesys-anywhere",
   "displayName": "CODESYS Anywhere",
   "description": "Modern cross-platform CODESYS V3.5 IDE bridge & AI Agent MCP toolchain — save-to-auto-sync, Git 3-way merge, live compiler diagnostics.",
-  "version": "0.1.5",
+  "version": "0.4.0",
   "publisher": "freaklu",
   "license": "MIT",
   "repository": {
@@ -277,10 +277,10 @@
   },
   "scripts": {
     "build": "node esbuild.mjs",
-    "package:vsix": "node esbuild.mjs && npx vsce package --no-dependencies --allow-missing-repository -o ../../codesys-anywhere-0.1.5.vsix"
+    "package:vsix": "node esbuild.mjs && npx vsce package --no-dependencies --allow-missing-repository -o ../../codesys-anywhere-0.4.0.vsix"
   },
   "dependencies": {
-    "@codesys-anywhere/core": "0.1.0",
-    "@codesys-anywhere/agent-tools": "0.1.0"
+    "@codesys-anywhere/core": "0.4.0",
+    "@codesys-anywhere/agent-tools": "0.4.0"
   }
 }
