@@ -368,20 +368,34 @@ class CodesysBridge(object):
             return None
 
     def is_plc_online(self):
-        # None means indeterminate. Never treat an API failure as proof of logout.
+        self.plc_probe = "no_application_required"
         project = self._primary_project()
         if project is None or self._project_kind(project) == "library":
             return False
         try:
+            self.plc_probe = "active_application"
             app = project.active_application
-            if app is None or self.online is None:
+            if app is None:
                 return None
-            status = self.online.create_online_application(app).is_logged_in
+            self.plc_probe = "online_api"
+            if self.online is None:
+                return None
+            self.plc_probe = "create_online_application"
+            try:
+                handle = self.online.create_online_application(app)
+            except TypeError:
+                handle = self.online.create_online_application()
+            self.plc_probe = "is_logged_in"
+            status = handle.is_logged_in
             if callable(status):
                 status = status()
-            return status if isinstance(status, bool) else None
-        except Exception:
-            return None
+            if isinstance(status, bool):
+                self.plc_probe = "verified"
+                return status
+            self.plc_probe = "unexpected_type:" + type(status).__name__
+        except Exception as err:
+            self.plc_probe += ":" + type(err).__name__ + ": " + str(err)[:240]
+        return None
 
     def _detect_xml_format(self, project):
         if project is None:
@@ -432,6 +446,7 @@ class CodesysBridge(object):
         now_ts = time.time()
         iso_now = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now_ts))
         codesys_ver = self._ide_version()
+        logged_in = self.is_plc_online()
         return {
             "pid": os.getpid(),
             "timestamp": now_ts,
@@ -444,7 +459,8 @@ class CodesysBridge(object):
             "openProjectPath": getattr(project, "path", "") if project is not None else "",
             "projectKind": self._project_kind(project),
             "projectDirty": self._project_dirty(project),
-            "plcOnline": self.is_plc_online(),
+            "plcOnline": logged_in,
+            "plcProbe": self.plc_probe,
             "safetyFirewall": "offline_only_no_plc_execution",
         }
 
@@ -505,6 +521,7 @@ class CodesysBridge(object):
             "get_status": self._handle_get_status,
             "open_project": self._handle_open_project,
             "export_snapshot": self._handle_export_snapshot,
+            "read_messages": self._handle_read_messages,
             "inspect_project": self._handle_inspect_project,
             "read_objects": self._handle_read_objects,
             "apply_changes": self._handle_apply_changes,
@@ -1103,6 +1120,33 @@ class CodesysBridge(object):
             app.rebuild()
             mode = "rebuild"
 
+        messages, errors, warnings = self._category_messages(category)
+        return {
+            "mode": mode,
+            "projectPath": project.path,
+            "errors": errors,
+            "warnings": warnings,
+            "messages": messages,
+        }
+
+    def _handle_read_messages(self, params):
+        project = self._require_open_project(params.get("expectedProjectPath"))
+        categories = []
+        for category in self.system.get_message_categories():
+            label = str(category)
+            try:
+                label = str(self.system.get_message_category_description(category) or category)
+                messages, errors, warnings = self._category_messages(category)
+                if errors or warnings:
+                    categories.append(dict(category=label, errors=errors, warnings=warnings,
+                                           messages=[m for m in messages if
+                                                     "error" in m["severity"].lower() or
+                                                     "warn" in m["severity"].lower()]))
+            except Exception as err:
+                categories.append(dict(category=label, issue=type(err).__name__, messages=[]))
+        return dict(projectPath=project.path, categories=categories)
+
+    def _category_messages(self, category):
         messages = []
         errors = 0
         warnings = 0
@@ -1173,13 +1217,7 @@ class CodesysBridge(object):
 
             messages.append(dto)
 
-        return {
-            "mode": mode,
-            "projectPath": project.path,
-            "errors": errors,
-            "warnings": warnings,
-            "messages": messages,
-        }
+        return messages, errors, warnings
 
     def _handle_save_project(self, params):
         self._require_offline()

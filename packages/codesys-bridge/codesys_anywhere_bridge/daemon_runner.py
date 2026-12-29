@@ -12,7 +12,7 @@ import sys
 import time
 
 from .bridge_core import CodesysBridge
-from .mock_runtime import MockCodesysRuntime
+
 
 APPDOMAIN_SLOT = "codesys-anywhere.daemon.state"
 _FALLBACK_ANCHOR = {}
@@ -144,6 +144,7 @@ def start_codesys_ui_daemon(workspace_root, projects_api, system_api, online_api
 
 
 def run_mock_daemon_cli(argv=None):
+    from .mock_runtime import MockCodesysRuntime
     parser = argparse.ArgumentParser(description="Run CODESYS Bridge against MockCodesysRuntime")
     parser.add_argument("--workspace", required=True, help="Workspace root directory")
     parser.add_argument("--project", default="", help="Optional initial .project or .library to open")

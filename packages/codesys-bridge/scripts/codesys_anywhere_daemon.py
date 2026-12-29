@@ -26,7 +26,7 @@ from scriptengine import projects, system  # type: ignore
 try:
     from scriptengine import online as _online  # type: ignore
 except Exception:
-    _online = None
+    _online = globals().get("online")
 
 try:
     from scriptengine import PouType as _pou_type  # type: ignore

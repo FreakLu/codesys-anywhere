@@ -10,7 +10,13 @@ from __future__ import print_function
 
 import io
 import sys
-import xml.etree.ElementTree as ET
+import warnings
+
+# IronPython falls back to xmllib. Scope the exception to this exact import.
+with warnings.catch_warnings():
+    warnings.filterwarnings("ignore", r"^The xmllib module is obsolete\.\s+Use xml\.sax instead\.$",
+                            DeprecationWarning, r"^xmllib$")
+    import xml.etree.ElementTree as ET
 
 _XMLNS_URI = "http://www.w3.org/2000/xmlns/"
 ZERO_GUID = "00000000-0000-0000-0000-000000000000"
