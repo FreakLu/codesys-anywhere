@@ -21,7 +21,7 @@
    - Cross-platform VS Code extension (`CODESYS Anywhere for VS Code`) for macOS, Linux, and Windows.
    - Save-triggered debounced auto-sync scheduler, echo suppression, offline edit queue, and conflict resolution UI.
    - Cross-OS transport adapters (shared-directory atomic file-queue transport for VM/host setups such as macOS + Parallels/VMware, and TCP JSON-RPC transport for remote Windows hosts).
-   - Universal IronPython 2.7 / Python 3 CODESYS Agent supporting CODESYS V3.5 SP15 through SP22+ (including `.project` and `.library` pool checks).
+   - Universal IronPython 2.7 / Python 3 CODESYS Bridge supporting CODESYS V3.5 SP15 through SP22+ (including `.project` and `.library` pool checks).
 3. **Bundled / Adapted Code Policy**:
    - Any code directly copied or adapted from `ArthurkaX/cds-text-sync` retains its original copyright notice and the full MIT license text below, including inside packaged `.vsix` distributions.
 

@@ -4,7 +4,7 @@
 
 ### Milestone 0: Foundation & Monorepo Setup
 - [x] MIT licensing, upstream `ArthurkaX/cds-text-sync` attribution, and architecture specs.
-- [x] `npm` workspaces monorepo (`core`, `codesys-agent`, `agent-tools`, `vscode-extension`) with `typescript`, `vitest`, `esbuild`, and `@vscode/vsce`.
+- [x] `npm` workspaces monorepo (`core`, `codesys-bridge`, `agent-tools`, `vscode-extension`) with `typescript`, `vitest`, `esbuild`, and `@vscode/vsce`.
 
 ### Milestone 1: `@codesys-anywhere/core`
 - [x] Dual-format CODESYS Native XML ↔ `.st` Codec (SP15 `TextLines` + SP16+ `TextBlobForSerialisation`).
@@ -13,8 +13,8 @@
 - [x] `ThreeWaySyncEngine` & `AutoSyncScheduler` (debounce, echo suppression, offline/PLC-online queue, conflict tracking).
 - [x] `DiagnosticMapper` (CODESYS compiler/pool-check messages → exact `.st` file/line/column).
 
-### Milestone 2: `packages/codesys-agent` & Cross-Process E2E
-- [x] IronPython 2.7 / Python 3 `agent_core.py` supporting empty-window boot, **`open_project`**, `export_snapshot`, `apply_changes` (textual patch + POU/DUT/GVL/Action CRUD + read-back check), `.project` `rebuild()`, `.library` `check_all_pool_objects()`, `save_project`, rolling backups, and physical PLC safety firewall.
+### Milestone 2: `packages/codesys-bridge` & Cross-Process E2E
+- [x] IronPython 2.7 / Python 3 `bridge_core.py` supporting empty-window boot, **`open_project`**, `export_snapshot`, `apply_changes` (textual patch + POU/DUT/GVL/Action CRUD + read-back check), `.project` `rebuild()`, `.library` `check_all_pool_objects()`, `save_project`, rolling backups, and physical PLC safety firewall.
 - [x] Persistent WinForms `Timer` daemon (`codesys_anywhere_daemon.py`), `start_codesys_daemon.bat` launcher, and one-shot scripts (`01_export.py`, `02_sync_once.py`, `03_build.py`).
 - [x] High-fidelity `MockCodesysRuntime` (SP15 & SP16+, `projects.open()`, object CRUD, PLC-online lock, compiler diagnostics) + macOS TS↔Python cross-process E2E tests.
 

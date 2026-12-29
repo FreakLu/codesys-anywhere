@@ -9,7 +9,7 @@
    - Clean, abstract geometric UI design inspired by modern developer tools (Linear, Raycast, Vercel) — completely divorced from legacy industrial skeuomorphism.
    - Compiler diagnostics from CODESYS `.project` rebuilds and `.library` pool checks map directly to VS Code's **Problems** panel.
 2. **AI Agent Frontend — MCP Server + JSON CLI + Agent Skill**:
-   - Allows AI coding agents (Antigravity, Codex, Claude Code, Cursor) to **directly open or switch `.project` / `.library` files** via the running CODESYS daemon (`codesys_open_project`), create/edit/delete POUs, GVLs, DUTs, and Actions, trigger **real CODESYS compilation** (`codesys_build`), and iterate autonomously until `0 errors`.
+   - Allows AI coding agents (Antigravity, Codex, Claude Code, Cursor) to **directly open or switch `.project` / `.library` files** via the running CODESYS Bridge (`codesys_open_project`), create/edit/delete POUs, GVLs, DUTs, and Actions, trigger **real CODESYS compilation** (`codesys_build`), and iterate autonomously until `0 errors`.
    - Protected by a **hard physical-safety firewall**: AI tools cannot log in to, download to, or start/stop physical PLC hardware.
 
 ## 2. V0.1 Scope Matrix (Mac-First + Shared-Folder Edition)

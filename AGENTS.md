@@ -12,13 +12,17 @@
    - Sync baselines live exclusively in `refs/codesys-anywhere/base` using a temporary `GIT_INDEX_FILE`. Never move `HEAD`, alter `.git/index`, or create commits on user branches.
    - Always verify IDE textual mutations via read-back before advancing an object's baseline.
 3. **Hard Physical-Safety Firewall**:
-   - `codesys-agent` must **never** implement or expose `login`, `download`, `start`, `stop`, `reset`, `write_variable`, or `online_change` against physical PLCs.
-   - When an engineer manually logs into a live PLC in CODESYS, `codesys-agent` detects the online state and refuses mutating operations (`PLC_ONLINE`), causing the host sync scheduler to queue edits safely on disk.
+   - `codesys-bridge` must **never** implement or expose `login`, `download`, `start`, `stop`, `reset`, `write_variable`, or `online_change` against physical PLCs.
+   - When an engineer manually logs into a live PLC in CODESYS, `codesys-bridge` detects the online state and refuses mutating operations (`PLC_ONLINE`), causing the host sync scheduler to queue edits safely on disk.
 4. **Strict IP & Clean-Room Hygiene**:
    - Never copy proprietary controller business code into this repository or test fixtures. Use only clean-room synthetic IEC 61131-3 / CODESYS XML fixtures.
    - Preserve MIT attribution in `THIRD_PARTY_NOTICES.md` and inside packaged `.vsix` distributions.
 
 ## 2. Verification Discipline
 
-- Run `npm test` to execute both the Python `unittest` suite (`packages/codesys-agent/tests`) and the TypeScript `vitest` unit + cross-process E2E suites (`packages/*/test/**/*.test.ts`).
+- Run `npm test` to execute both the Python `unittest` suite (`packages/codesys-bridge/tests`) and the TypeScript `vitest` unit + cross-process E2E suites (`packages/*/test/**/*.test.ts`).
 - Clearly distinguish **offline/MockCodesysRuntime verification** on macOS/Linux CI from **live Windows CODESYS IDE verification**.
+
+## 3. Git 提交
+
+提交标题和正文均使用中文。保留 API、命令和项目名的原始拼写。
