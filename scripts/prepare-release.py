@@ -1,0 +1,73 @@
+"""Package and smoke-test a freshly built VSIX and standalone tools. No publishing."""
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from zipfile import ZipFile, ZIP_DEFLATED
+import hashlib
+import json
+import shutil
+import subprocess
+
+root = Path(__file__).resolve().parents[1]
+version = json.loads((root / 'package.json').read_text())['version']
+out = root / 'dist' / 'release'
+out.mkdir(parents=True, exist_ok=True)
+vsix = root / ('codesys-anywhere-' + version + '.vsix')
+cli = 'codesys-anywhere.cjs'
+tools = out / ('codesys-anywhere-tools-' + version + '.zip')
+
+
+def check(condition, message):
+    if not condition:
+        raise RuntimeError(message)
+
+
+def smoke(folder):
+    ws = folder / 'Test workspace'
+    args = ['node', str(folder / cli)]
+    target = ['--workspace', str(ws)]
+    result = subprocess.check_output(args + ['init', '--win-path', 'Z:/Test workspace',
+        '--project', 'project/Example.project', '--json'] + target, cwd=folder, timeout=30)
+    check(json.loads(result)['ok'], 'init failed')
+    for name in ('start_codesys_daemon.bat', 'codesys_anywhere_daemon.py', 'codesys_anywhere_bridge/bridge_core.py'):
+        check((ws / '.codesys-anywhere/bridge' / name).is_file(), name)
+    status = subprocess.check_output(args + ['status', '--json'] + target, cwd=folder, timeout=15)
+    check(json.loads(status)['data']['bridgeOnline'] is False, 'unexpected live Bridge')
+    requests = [('initialize', {'protocolVersion':'2024-11-05','capabilities':{},
+        'clientInfo':{'name':'release-check','version':'1'}}), ('notifications/initialized', {}),
+        ('tools/list', {}), ('tools/call', {'name':'codesys_status', 'arguments':{}})]
+    stream = ''.join(json.dumps(dict(jsonrpc='2.0',method=m,params=p,
+        **({} if m.startswith('notifications/') else {'id':i})))+'\n' for i,(m,p) in enumerate(requests))
+    response = subprocess.check_output(args + ['mcp'] + target, input=stream.encode(), cwd=folder, timeout=20)
+    replies = {r['id']:r['result'] for r in map(json.loads,response.splitlines())}
+    check('serverInfo' in replies[0], 'MCP initialize')
+    names = {tool['name'] for tool in replies[2]['tools']}
+    check({'codesys_status','codesys_inspect_project'} <= names, 'MCP discovery')
+    check(json.loads(replies[3]['content'][0]['text'])['bridgeOnline'] is False, 'MCP status')
+    print('Offline CLI, Bridge deployment and MCP passed:', len(names), 'tools')
+
+
+with TemporaryDirectory() as tmp:
+    work = Path(tmp)
+    with ZipFile(vsix) as archive, ZipFile(work / tools.name, 'w', ZIP_DEFLATED) as package:
+        check(json.loads(archive.read('extension/package.json'))['version']==version, 'version mismatch')
+        check(archive.testzip() is None, 'VSIX integrity')
+        for name in archive.namelist():
+            check(not name.lower().endswith(('.project','.library','.pyc','.map','.env','.log')),name)
+            if name.startswith('extension/dist/bridge-bundle/') or name=='extension/dist/'+cli:
+                rel = name[len('extension/dist/'):]
+                check(archive.read(name)==(root/'packages/agent-tools/dist'/rel).read_bytes(), rel)
+                package.writestr(rel,archive.read(name))
+        for rel in ['README.md','README.zh-CN.md','LICENSE','THIRD_PARTY_NOTICES.md',
+                    'assets/brand/app-icon-256.png','skills/codesys-anywhere/SKILL.md',
+                    'docs/media/sync.png','docs/media/history.png','docs/media/project-checks.png','docs/media/workflow.gif']:
+            package.write(root/rel,rel)
+    unpacked=work/'standalone'
+    with ZipFile(work / tools.name) as package:
+        package.extractall(unpacked)
+    smoke(unpacked)
+    shutil.copyfile(work / tools.name, tools)
+    shutil.copyfile(vsix, out / vsix.name)
+for asset in (out / vsix.name,tools):
+    digest=hashlib.sha256(asset.read_bytes()).hexdigest()
+    (out / (asset.name+'.sha256')).write_text(digest+'  '+asset.name+'\n')
+    print(digest,asset.name)

@@ -24,6 +24,7 @@ await esbuild.build({
 // 2. Bundle self-contained AI Agent MCP Server + CLI right inside the extension's dist/
 const cliOut = path.join(distDir, 'codesys-anywhere.cjs');
 await esbuild.build({
+  absWorkingDir: path.resolve(__dirname, '../agent-tools'),
   entryPoints: [path.resolve(__dirname, '../agent-tools/src/bin.ts')],
   bundle: true,
   platform: 'node',
