@@ -5,6 +5,7 @@ import {
   ThreeWaySyncEngine,
   WorkspaceConfig,
   deployCodesysBridgeToWorkspace,
+  excludeWorkspaceRuntime,
   launchWindowsCodesysDaemon,
   normalizeGuid,
   parseStProjection,
@@ -76,8 +77,11 @@ export class CodesysAgentToolService {
     if (args.autoSaveProject !== undefined) patch.autoSaveProject = args.autoSaveProject;
     if (args.autoBuildOnSync !== undefined) patch.autoBuildOnSync = args.autoBuildOnSync;
 
-    const config = engine.updateConfig(patch);
+    const fresh=!fs.existsSync(path.join(ws,'.git'));
+    fs.mkdirSync(ws,{recursive:true});
     engine.gitStore.ensureGitRepo();
+    if (fresh) excludeWorkspaceRuntime(ws,args.projectFile || '');
+    const config = engine.updateConfig(patch);
     const deployed = deployCodesysBridgeToWorkspace(ws);
 
     return {

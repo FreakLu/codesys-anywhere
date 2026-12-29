@@ -36,6 +36,7 @@ describe('AI Agent Toolchain (@codesys-anywhere/agent-tools): MCP Server + Struc
     expect(initCode).toBe(0);
     const initOut = JSON.parse(cliLogs.join('\n'));
     expect(initOut.ok).toBe(true);
+    expect(execFileSync('git',['status','--porcelain'],{cwd:ws,encoding:'utf8'})).toBe('');
 
     const bridgeDir = initOut.data.bridgeDeployment.targetBridgeDir as string;
     const projFile = path.join(ws, 'project', 'AutonomousVCU.project');
