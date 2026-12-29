@@ -64,25 +64,39 @@
           "type": "webview",
           "id": "codesysAnywhere.telemetryView",
           "name": "%codesysAnywhere.telemetryView%",
-          "initialSize": 3
+          "initialSize": 4
         },
         {
           "id": "codesysAnywhere.objectsView",
           "name": "%codesysAnywhere.objectsView%",
-          "initialSize": 7
+          "initialSize": 8,
+          "when": "codesysAnywhere.configured"
+        },
+        {
+          "id": "codesysAnywhere.history",
+          "name": "%codesysAnywhere.history%",
+          "type": "webview",
+          "when": "codesysAnywhere.configured",
+          "visibility": "collapsed"
+        },
+        {
+          "id": "codesysAnywhere.checks",
+          "name": "%codesysAnywhere.checks%",
+          "when": "codesysAnywhere.configured",
+          "visibility": "collapsed"
+        },
+        {
+          "id": "codesysAnywhere.tools",
+          "name": "%codesysAnywhere.tools%",
+          "when": "codesysAnywhere.configured",
+          "visibility": "collapsed"
         }
       ]
     },
     "viewsWelcome": [
       {
         "view": "codesysAnywhere.objectsView",
-        "contents": "%welcome0%",
-        "when": "workbenchState == empty"
-      },
-      {
-        "view": "codesysAnywhere.objectsView",
-        "contents": "%welcome1%",
-        "when": "workbenchState != empty"
+        "contents": "%welcome1%"
       }
     ],
     "commands": [
@@ -201,6 +215,32 @@
         "command": "codesysAnywhere.capabilities",
         "title": "%codesysAnywhere.capabilities%",
         "category": "CODESYS Anywhere"
+      },
+      {
+        "command": "codesysAnywhere.search",
+        "title": "%codesysAnywhere.search%",
+        "category": "CODESYS Anywhere",
+        "icon": "$(search)"
+      },
+      {
+        "command": "codesysAnywhere.review",
+        "title": "%codesysAnywhere.review%",
+        "category": "CODESYS Anywhere"
+      },
+      {
+        "command": "codesysAnywhere.excludeRuntime",
+        "title": "%codesysAnywhere.excludeRuntime%",
+        "category": "CODESYS Anywhere"
+      },
+      {
+        "command": "codesysAnywhere.toggleRuntime",
+        "title": "%codesysAnywhere.toggleRuntime%",
+        "category": "CODESYS Anywhere"
+      },
+      {
+        "command": "codesysAnywhere.problems",
+        "title": "%codesysAnywhere.problems%",
+        "category": "CODESYS Anywhere"
       }
     ],
     "menus": {
@@ -212,13 +252,18 @@
         },
         {
           "command": "codesysAnywhere.syncNow",
-          "when": "view == codesysAnywhere.objectsView",
+          "when": "view == codesysAnywhere.telemetryView && codesysAnywhere.configured",
           "group": "navigation@2"
         },
         {
-          "command": "codesysAnywhere.build",
+          "command": "codesysAnywhere.search",
           "when": "view == codesysAnywhere.objectsView",
           "group": "navigation@3"
+        },
+        {
+          "command": "codesysAnywhere.getStarted",
+          "when": "view == codesysAnywhere.telemetryView",
+          "group": "more"
         }
       ],
       "view/item/context": [
@@ -241,6 +286,11 @@
           "command": "codesysAnywhere.deleteObject",
           "when": "view == codesysAnywhere.objectsView && (viewItem == stObject || viewItem == stObjectConflict)",
           "group": "9_manage@1"
+        },
+        {
+          "command": "codesysAnywhere.review",
+          "when": "view == codesysAnywhere.objectsView && viewItem == stObjectConflict",
+          "group": "1_conflict@0"
         }
       ]
     },

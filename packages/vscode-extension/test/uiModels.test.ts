@@ -186,9 +186,9 @@ describe('VS Code Extension UI Models (Telemetry Webview, Abstract Object Tree, 
 
     expect(html).toContain("script-src 'nonce-testnonce123'");
     expect(html).toContain('ChassisCtrl.project');
-    expect(html).toContain('base@abcdef1');
+    expect(html).toContain('abcdef1234567890');
     expect(html).toContain('3E · 1W');
-    expect(html).toContain('CONFLICT ISOLATION [1]');
-    expect(html).toContain('FIREWALL: OFFLINE-ONLY');
+    expect(html).toContain('Review conflicts');
+    expect(html).not.toContain('content_overlap');
   });
 });

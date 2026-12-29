@@ -1,3 +1,4 @@
+import {actionsView} from './actionsView';
 import {HistoryView} from './historyView';
 import { configureLanguage, tr } from './ui/language';
 import { renderReport } from './ui/report';
@@ -26,6 +27,12 @@ import { renderTelemetryHtml } from './ui/telemetryRenderer';
 
 let connecting = false;
 let settingUp = false;
+let verifying = false;
+let launching = false;
+function mismatch(engine:ThreeWaySyncEngine) {
+  const hb=engine.transport.getHeartbeat();
+  return !!(hb?.projectOpen && engine.getConfig().projectFile && !engine.sameProject(engine.getConfig().projectFile,hb.openProjectPath));
+}
 
 // Include unsaved source edits in all three views without adding drafts to the sync queue.
 function displayState(engine: ThreeWaySyncEngine) {
@@ -151,13 +158,7 @@ class TelemetryWebviewProvider implements vscode.WebviewViewProvider {
     };
     webviewView.webview.onDidReceiveMessage(
       (msg: { command?: string; arg?: string; vscodeCommand?: string }) => {
-        if (msg?.vscodeCommand) {
-          void vscode.commands.executeCommand(msg.vscodeCommand);
-          return;
-        }
-        if (!msg?.command) {
-          return;
-        }
+        if (!msg?.command || !['openProject','getStarted','connect','review','capabilities','verifyAndSave','diagnose','problems'].includes(msg.command)) return;
         const cmdId = `codesysAnywhere.${msg.command}`;
         void vscode.commands.executeCommand(cmdId, msg.arg);
       }
@@ -205,7 +206,9 @@ class TelemetryWebviewProvider implements vscode.WebviewViewProvider {
           isConfigured,
           config: engine.getConfig(),
           state: displayState(engine),
-          heartbeat: engine.transport.getHeartbeat(), building: engine.building, connecting,
+          heartbeat: engine.transport.getHeartbeat(), building: engine.building, connecting:connecting||launching,
+          busy:verifying,mismatch:mismatch(engine),
+          dirty:vscode.workspace.textDocuments.filter(d=>d.isDirty && d.uri.scheme==='file' && /\.st$/i.test(d.uri.fsPath) && d.uri.fsPath.startsWith(engine.getSourceRoot()+path.sep)).length,
           objectCount,
         });
       }
@@ -323,13 +326,49 @@ export function activate(context: vscode.ExtensionContext): void {
   );
 
   context.subscriptions.push(
+    vscode.window.registerTreeDataProvider('codesysAnywhere.tools',actionsView(true)),
+    vscode.window.registerTreeDataProvider('codesysAnywhere.checks',actionsView(false)),
+    vscode.commands.registerCommand('codesysAnywhere.search',async()=>{
+      const active=engine;
+      if (!active) return;
+      const items=Object.values(active.getObjectMap().objectsByGuid).map(o=>({
+        label:o.name,description:o.relPath,rel:o.relPath,
+      }));
+      const choice=await vscode.window.showQuickPick(items,{placeHolder:tr('Find ST object'),matchOnDescription:true});
+      if (choice && active===engine) await vscode.commands.executeCommand('vscode.open',vscode.Uri.file(localChild(active.getSourceRoot(),choice.rel)));
+    }),
+    vscode.commands.registerCommand('codesysAnywhere.settings',()=>
+      vscode.commands.executeCommand('workbench.action.openSettings','@ext:freaklu.codesys-anywhere')),
+    vscode.commands.registerCommand('codesysAnywhere.problems',()=>{
+      if (engine?.getState().buildState==='never_built') return vscode.window.showInformationMessage(tr('No build results yet.'));
+      return vscode.commands.executeCommand('workbench.actions.view.problems');
+    }),
+    vscode.commands.registerCommand('codesysAnywhere.bridgeInfo',()=>{
+      const hb=engine?.transport.getHeartbeat();
+      return vscode.window.showInformationMessage(hb?
+        `Bridge ${hb.agentVersion} · CODESYS ${hb.codesysVersion} · PID ${hb.pid}\n${hb.openProjectPath || tr('No working copy')}\n${hb.isoTime}`:
+        'Bridge · '+tr('OFFLINE')+' · '+tr('Open CODESYS project'),{modal:true});
+    }),
+    vscode.commands.registerCommand('codesysAnywhere.toggleRuntime',async()=>{
+      if (!isWorkspaceConfigured()) return;
+      const files=vscode.workspace.getConfiguration('files');
+      const key='.codesys-anywhere';
+      const current=files.inspect<Record<string,boolean>>('exclude')?.workspaceValue || {};
+      await files.update('exclude',{...current,[key]:!current[key]},vscode.ConfigurationTarget.Workspace);
+    }),
     vscode.window.registerTreeDataProvider('codesysAnywhere.objectsView', treeProvider),
     vscode.window.registerWebviewViewProvider('codesysAnywhere.telemetryView', telemetryProvider),
   );
 
+  let shown:boolean|undefined;
   const refreshAllUi = (isBackgroundPoll = false): void => {
     const ws = getWorkspaceRoot();
-    if (!ws || !engine) {
+    const configured = isWorkspaceConfigured();
+    if (shown!==configured) {
+      shown=configured;
+      void vscode.commands.executeCommand('setContext','codesysAnywhere.configured',configured);
+    }
+    if (!ws || !engine || !configured) {
       syncStatusBar.hide();
       buildStatusBar.hide();
       treeProvider.refresh(isBackgroundPoll);
@@ -337,15 +376,14 @@ export function activate(context: vscode.ExtensionContext): void {
       return;
     }
 
-    const configured = isWorkspaceConfigured();
-    if (configured) void history.refresh();
+    void history.refresh();
     const state = displayState(engine);
     const hb = engine.transport.getHeartbeat();
-    const pills = formatStatusBarPills(configured, state, hb, engine.building, connecting);
+    const pills = formatStatusBarPills(configured, state, hb, engine.building, connecting||launching,mismatch(engine));
 
     syncStatusBar.text = pills.syncText;
     syncStatusBar.tooltip = pills.syncTooltip;
-    syncStatusBar.command = Object.keys(state.conflicts).length ? 'codesysAnywhere.openConflictDiff' : !configured ? 'codesysAnywhere.getStarted' :
+    syncStatusBar.command = Object.keys(state.conflicts).length ? 'codesysAnywhere.review' : !configured ? 'codesysAnywhere.getStarted' :
       (!hb?.projectOpen || !state.baseCommitSha) ? 'codesysAnywhere.connect' : 'codesysAnywhere.syncNow';
     syncStatusBar.backgroundColor =
       pills.syncSeverity === 'error'
@@ -531,22 +569,22 @@ export function activate(context: vscode.ExtensionContext): void {
       void vscode.window.showInformationMessage(tr('Local Git exclusions updated. Tracked files remain tracked.'));
     }),
     vscode.commands.registerCommand('codesysAnywhere.connect', async () => {
-      if (connecting) return;
+      if (connecting || launching) return;
       const current = engine;
       if (!current || !isWorkspaceConfigured() || !current.getConfig().projectFile) {
         await vscode.commands.executeCommand('codesysAnywhere.getStarted');
         return;
       }
       try {
-        if (getDirtyBufferRelPaths().size) throw new Error('Save local ST buffers first.');
+        if (getDirtyBufferRelPaths().size) throw new Error(tr('Save local ST buffers first.'));
         connecting = true;
         refreshAllUi();
         const target = current.getConfig().projectFile;
         if (!current.transport.isAgentOnline()) {
           if (process.platform === 'linux') {
-            throw new Error('Start .codesys-anywhere/bridge/start_codesys_daemon.bat in Windows, then reconnect.');
+            throw new Error(tr('Start .codesys-anywhere/bridge/start_codesys_daemon.bat in Windows, then reconnect.'));
           }
-          await vscode.commands.executeCommand('codesysAnywhere.launchDaemon');
+          await vscode.commands.executeCommand('codesysAnywhere.launchDaemon','interactive');
           if (!current.transport.isAgentOnline()) return;
         }
         if (current !== engine || getDirtyBufferRelPaths().size) throw new Error('Editor changed. Reconnect.');
@@ -687,6 +725,9 @@ export function activate(context: vscode.ExtensionContext): void {
         void vscode.window.showWarningMessage(tr('Connect Workspace before verification.'));
         return;
       }
+      if (verifying || connecting || launching || engine.building) return;
+      if (getDirtyBufferRelPaths().size) return vscode.window.showWarningMessage(tr('Save local ST buffers first.'));
+      verifying=true;
       const active = scheduler;
       try {
         const summary = await vscode.window.withProgress({
@@ -703,8 +744,8 @@ export function activate(context: vscode.ExtensionContext): void {
           void vscode.window.showInformationMessage(tr('Working copy saved. Warnings: ') + summary.buildResult.warnings);
         }
       } catch (err) {
-        void vscode.window.showErrorMessage('Verification stopped. ' + String(err));
-      }
+        void vscode.window.showErrorMessage(tr('Verification stopped. ') + String(err));
+      } finally { verifying=false; refreshAllUi(); }
     }),
 
     vscode.commands.registerCommand('codesysAnywhere.build', async () => {
@@ -952,7 +993,10 @@ export function activate(context: vscode.ExtensionContext): void {
       output.show();
     }),
 
-    vscode.commands.registerCommand('codesysAnywhere.launchDaemon', async () => {
+    vscode.commands.registerCommand('codesysAnywhere.launchDaemon', async (mode?:string) => {
+      if (launching || engine?.transport.isAgentOnline()) return;
+      launching=true;
+      try {
       const ws = getWorkspaceRoot();
       if (!ws || !engine) {
         void vscode.window.showErrorMessage(tr('Open a single workspace folder per window.'));
@@ -962,7 +1006,7 @@ export function activate(context: vscode.ExtensionContext): void {
         await vscode.commands.executeCommand('codesysAnywhere.getStarted');
         return;
       }
-      const modePick = await vscode.window.showQuickPick(
+      const modePick = mode==='interactive' ? {headless:false} : await vscode.window.showQuickPick(
         [
           {
             label: tr('Interactive CODESYS IDE Mode'),
@@ -1015,6 +1059,7 @@ export function activate(context: vscode.ExtensionContext): void {
           `Launch Bridge failed: ${err instanceof Error ? err.message : String(err)}`
         );
       }
+      } finally { launching=false;refreshAllUi(); }
     })
   );
   const once = 'openOnce:' + getWorkspaceRoot();

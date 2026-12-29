@@ -1,0 +1,37 @@
+import * as vscode from 'vscode';
+import {tr} from './ui/language';
+
+type Entry = [string,string,string?,string?];
+
+export function actionsView(tools:boolean):vscode.TreeDataProvider<vscode.TreeItem> {
+  const entries:Entry[] = tools ? [
+    ['Bridge information','plug','bridgeInfo'],
+    ['View log','output','showOutput'],
+    ['Copy MCP configuration','copy','copyMcpConfig'],
+    ['Sync settings','settings-gear','settings'],
+    ['Source Control','source-control','workbench.view.scm'],
+    ['Advanced','tools'],
+  ] : [
+    ['Diagnose project','pulse','diagnose'],
+    ['Inspect configuration','list-tree','inspect'],
+    ['Compare ST on both sides','diff','integrity'],
+    ['Environment and compatibility','verified','capabilities'],
+  ];
+  const advanced:Entry[] = [
+    ['Build only','play','build'],['Save project','save','saveProject'],
+    ['Launch Bridge…','vm-running','launchDaemon'],
+    ['Deploy Bridge…','package','initWorkspace'],
+    ['Exclude runtime files locally','git-commit','excludeRuntime'],
+    ['Show or hide runtime files','eye','toggleRuntime'],
+  ];
+  return {
+    getTreeItem:item=>item,
+    getChildren:parent=>(parent?advanced:entries).map(([title,icon,command])=>{
+      const item = new vscode.TreeItem(tr(title),command?vscode.TreeItemCollapsibleState.None:vscode.TreeItemCollapsibleState.Collapsed);
+      item.iconPath=new vscode.ThemeIcon(icon);
+      item.tooltip=tr(title);
+      if (command) item.command={title:tr(title),command:command.includes('.')?command:'codesysAnywhere.'+command};
+      return item;
+    })
+  };
+}

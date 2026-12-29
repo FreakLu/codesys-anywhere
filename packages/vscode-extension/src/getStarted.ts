@@ -103,6 +103,14 @@ export async function getStarted(context: vscode.ExtensionContext, mode?: StartM
   await vscode.window.withProgress({location:vscode.ProgressLocation.Notification,title:tr('Creating working copy…')}, async () => {
     importProjectCopy(source, destination, windowsRoot, path.join(context.extensionPath, 'dist', 'bridge-bundle'), !!current);
   });
+  // Only seed Explorer preferences where no workspace settings exist.
+  const settingsDir = path.join(destination,'.vscode');
+  if (!fs.existsSync(settingsDir)) {
+    try {
+      fs.mkdirSync(settingsDir);
+      fs.writeFileSync(path.join(settingsDir,'settings.json'),JSON.stringify({'files.exclude':{'.codesys-anywhere':true}},null,2)+'\n',{flag:'wx'});
+    } catch { /* Optional Explorer preference. The copy is usable without it. */ }
+  }
   const connect = accepted === tr('Create and open in CODESYS');
   if (current) return {connect};
   if (connect) await context.globalState.update('openOnce:'+root, Date.now());

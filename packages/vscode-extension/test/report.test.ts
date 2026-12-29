@@ -21,5 +21,5 @@ it('maps every command by ID, including destructive commands',()=>{
     expect(zh).toHaveProperty([command.command]);
   }
   expect(zh['codesysAnywhere.deleteObject']).toBe('删除 ST 对象');
-  expect(zh['codesysAnywhere.acceptRemote']).toBe('采用 CODESYS 版本');
+  expect(zh['codesysAnywhere.acceptRemote']).toBe('保留 CODESYS 版本');
 });
