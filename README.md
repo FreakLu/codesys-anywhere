@@ -6,7 +6,7 @@ Edit IEC 61131-3 Structured Text in VS Code on Windows, macOS or Linux. CODESYS 
 
 **Start with a copy.** The guided workflow keeps your original file untouched. Save changes to the working copy and explicitly decide when to adopt it. This is an independent community project, unaffiliated with CODESYS Group.
 
-## v0.5.4 · Sync on save in both editors
+## v0.5.5 · Project workspace and sync history
 
 Save an ST file in VS Code to update the open CODESYS working copy in memory. Save the project in CODESYS to bring its ST changes back to VS Code. Non-overlapping edits merge automatically. For a conflict, review both versions in the VS Code merge editor, save the result and choose **Apply** in the extension.
 
@@ -14,7 +14,7 @@ Save an ST file in VS Code to update the open CODESYS working copy in memory. Sa
 
 ### What has been verified
 
-- **Tested with a real project copy** on macOS with VS Code, Parallels, Windows 11 and CODESYS V3.5 SP15 (3.5.15.0). The IDE remained interactive with Bridge running. Both save directions, automatic merging, conflict detection and applying a custom resolution to both editors passed.
+- **Earlier SP15 verification (v0.5.4)** on macOS with VS Code, Parallels, Windows 11 and CODESYS V3.5 SP15 (3.5.15.0). The IDE remained interactive with Bridge running. Both save directions, automatic merging, conflict detection and applying a custom resolution to both editors passed.
 - **Write support** is limited to detected 3.5.15.0 and the bundled simulator. Treat other versions as read-only. Native Windows end-to-end acceptance and Linux validation remain open.
 - **Offline engineering only.** A logged-in or unknown PLC state blocks writes. The real IDE test was run while logged out. Hardware-connected login detection and machine behavior have not been verified.
 
@@ -31,7 +31,7 @@ Install the local VSIX using **Extensions → … → Install from VSIX…**. To
 
 ## First project
 
-Open the command palette and choose **CODESYS Anywhere: Get Started**. The wizard can run from an empty VS Code window.
+Select **CODESYS Anywhere** in the Activity Bar for direct import, or open the command palette and choose **CODESYS Anywhere: Get Started**. The wizard can run from an empty VS Code window.
 
 | Your starting point | Choose | What happens |
 | --- | --- | --- |
@@ -40,9 +40,9 @@ Open the command palette and choose **CODESYS Anywhere: Get Started**. The wizar
 | No project yet | **New project without a template** | Use Windows CODESYS once to create a project, choose the device and ST, save and close. Return to the wizard and select the file. There is no required source directory. |
 | Already set up | **Resume an existing workspace** | Open the folder containing `.codesys-anywhere`. Existing edits and the synchronization baseline are retained. |
 
-For an import, select a **parent folder** visible to Windows. On macOS or Linux, confirm the exact path to the new workspace as seen by Windows. A proposed drive letter is only a suggestion. If the original is visible only inside Windows, place a saved copy on the share first.
+An open empty folder is used directly. Choose **Create a separate workspace** for another location. With no folder open, choose a Windows-visible parent and confirm or edit the suggested name. With existing files, choose where to initialize. Reserved paths such as `src`, `project` and `.codesys-anywhere` block in-place import. On macOS or Linux, confirm the exact path to the new workspace as seen by Windows. A proposed drive letter is only a suggestion. If the original is visible only inside Windows, place a saved copy on the share first.
 
-Review the destination and click **Create Workspace**. The extension chooses a free folder name, makes an initial backup and working copy, initializes local Git, deploys Bridge and opens a new window. It copies only the selected file. Restore archives in CODESYS first and separately provision libraries, device packages and external resources.
+Review the destination and click **Create and open in CODESYS** or **Create Workspace** for offline setup. The extension makes an initial backup and working copy, initializes local Git, deploys Bridge and opens the workspace. It copies only the selected file. Restore archives in CODESYS first and separately provision libraries, device packages and external resources.
 
 ```text
 Controller-workspace/
@@ -67,7 +67,7 @@ Open the workspace root and run **CODESYS Anywhere: Connect Workspace**. The ext
 
 | Starting point | Action |
 | --- | --- |
-| Windows or macOS with Parallels | Choose **Connect Workspace**. If Bridge is offline, choose **Interactive** to launch CODESYS and answer any device or library prompts. Connect then opens the bound working copy. |
+| Windows or macOS with Parallels | Choose **Connect Workspace**. The **Open CODESYS project** button launches Interactive mode when offline. Answer any Windows device or library prompts. Headless remains available under **Tools and settings → Advanced → Launch Bridge**. Connect then opens the bound working copy. |
 | Linux or another VM | Run `.codesys-anywhere\bridge\start_codesys_daemon.bat` in Windows, then choose **Connect Workspace** in VS Code. |
 | Working copy already open, Bridge offline | In CODESYS use **Tools → Scripting → Execute Script File** and select `.codesys-anywhere\bridge\codesys_anywhere_daemon.py` under the workspace root. Paste the full Windows path if the folder is hidden. Then connect in VS Code. |
 
@@ -89,6 +89,12 @@ Keep one Bridge per workspace. **Launch Bridge** alone starts the service. **Con
 
 Auto-build and automatic binary saving are off by default. For a checked save, keep automatic binary saving off and use **Sync, Build & Save**. Saving the original separately in CODESYS creates a different line of work.
 
+## Using the sidebar
+
+Open **Project** to switch working copies. **Project objects** provides search and creation. Expand **Sync history** to inspect up to 60 recent private baseline commits touching the source folder. Select a row, then a file for a read-only diff. Left is VS Code, right is CODESYS. A filled source and hollow receiver show known directions. Mixed changes and resolved conflicts are labeled on hover. Unsaved edits and conflicts without a baseline change have no history entry.
+
+New imports append missing rules for `/.codesys-anywhere/`, `/project/`, `.DS_Store` and `Thumbs.db`. For older standard workspaces use **Tools and settings → Advanced → Exclude runtime files locally**. This updates local Git exclusions and leaves tracked files alone. Existing ignore overrides still apply. Use **Show or hide runtime files** for the workspace Explorer preference. Imports seed this preference only if no `.vscode` folder exists.
+
 ## Status and conflict resolution
 
 Use the **CODESYS Anywhere** sidebar for the object tree, sync and last build. Git Source Control keeps its own working tree. PENDING includes unsaved source edits. Save the source to sync it.
@@ -104,9 +110,9 @@ Use the **CODESYS Anywhere** sidebar for the object tree, sync and last build. G
 
 The Bridge heartbeat expires after 8 seconds by default. The UI polls roughly every 2.5 seconds. Conflicts and last build results remain visible offline. SYNCED compares local source with the last sync baseline. If a save does not appear, check the target, Bridge version and unsaved buffers before using **Sync Now**.
 
-1. Non-overlapping changes merge automatically. Click a conflicted object or **MERGE**. The native three-way editor normally shows CODESYS on the left, local code on the right and the result below. Layout follows VS Code settings. If the internal merge command is unavailable, a two-pane diff opens with an editable result.
+1. Non-overlapping changes merge automatically. Click a conflicted object or **Review conflicts**, then **Open Merge Editor**. The native three-way editor normally shows CODESYS on the left, local code on the right and the result below. Layout follows VS Code settings. If the internal merge command is unavailable, a two-pane diff opens with an editable result.
 2. Review each change and save `result.st`. **0 conflicts remaining** means the draft is ready for review. You still need to apply it. Saving or closing the editor does not apply the draft. Keep `.codesys-anywhere/conflicts/` private because it contains source snapshots.
-3. Click **APPLY** on the corresponding row and confirm. If either side changed, sync and review again. **LOCAL** and **REMOTE** select whole versions. Review deletion conflicts with **DIFF**. If the IDE deleted the object, copy any needed local text outside src before accepting deletion and explicitly recreating the object.
+3. Click **Apply merge result** in the notification or conflict picker and confirm. If either side changed, sync and review again. **Keep VS Code version** and **Keep CODESYS version** select whole versions. Review deletion conflicts with **Compare versions**. If the IDE deleted the object, copy any needed local text outside src before accepting deletion and explicitly recreating the object.
 4. Run **Sync, Build & Save** to verify and persist the working copy.
 
 ## Recovery and upgrades
@@ -160,8 +166,7 @@ For AI agents choose **Copy AI Agent MCP Configuration** or run the same bundle 
 ## Planned improvements
 
 - Verify the complete workflow with VS Code and CODESYS on the same Windows computer.
-- Explore starting Bridge when a bound project opens directly in CODESYS. Make **Open bound project** easier to find, clarify button labels and guide users from a saved merge draft to **Apply**.
-- Explore a timeline with separate VS Code and CODESYS tracks, per-object diffs and sync points. Today Git shows the working tree and your commits. The private sync baseline does not provide a full edit history.
+- Explore starting Bridge when a bound project opens directly in CODESYS.
 - Improve MCP access to script output, Bridge logs and guidance for fixes that require the IDE.
 
 ## Development
