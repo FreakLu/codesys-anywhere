@@ -1,6 +1,6 @@
 {
   "name": "@codesys-anywhere/core",
-  "version": "0.5.2",
+  "version": "0.5.3",
   "description": "Cross-platform CODESYS V3.5 XML/ST codec, Git 3-way baseline engine, shared-folder queue transport, and diagnostic mapper",
   "license": "MIT",
   "type": "commonjs",

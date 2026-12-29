@@ -50,22 +50,57 @@ class TestCodesysBridge(unittest.TestCase):
             self.assertEqual(group["errors"], 1)
             self.assertEqual(group["messages"][0]["code"], "C0046")
 
-    def test_script_context_heartbeat_and_disposal(self):
-        from codesys_anywhere_bridge.daemon_runner import _serve_script_context
+    def test_script_api_heartbeat_and_disposal(self):
         from types import SimpleNamespace
         target = os.path.join(self.temp_dir, "Status.project")
         self.runtime.seed_project_file(target, [])
         self.runtime.projects.open(target)
-        state = dict(running=True, generation=1)
         disposed = []
         self.agent.online = SimpleNamespace(create_online_application=lambda app:
             SimpleNamespace(is_logged_in=False, Dispose=lambda: disposed.append(1)))
-        _serve_script_context(self.agent, state, 1, lambda ms: state.update(running=False), 120)
+        self.agent.write_heartbeat()
         self.assertEqual(disposed, [1])
         self.assertEqual(self.agent.plc_probe, "verified")
         self.agent.online = SimpleNamespace(create_online_application=lambda app: 1 / 0)
         self.assertIsNone(self.agent.is_plc_online())
         self.assertIn("create_online_application", self.agent.plc_probe)
+
+    def test_sp15_gui_rechecks_logins_and_never_falls_back_on_errors(self):
+        target = os.path.join(self.temp_dir, "Status.project")
+        self.runtime.seed_project_file(target, [])
+        self.runtime.projects.open(target)
+        self.agent.use_sp15_manager = True
+        counts = iter([0, 1, 2, None, -1, False])
+        self.agent._login_count = lambda: next(counts)
+        self.assertIs(self.agent.write_heartbeat()["plcOnline"], False)
+        for action in ("apply_changes", "save_project"):
+            self.assertEqual(self.agent.dispatch_request(dict(action=action))["code"], "PLC_ONLINE")
+        # Invalid results and an exhausted iterator must all lock out writes.
+        for action in ("apply_changes", "save_project", "build", "open_project"):
+            self.assertEqual(self.agent.dispatch_request(dict(action=action))["code"], "PLC_STATUS_UNKNOWN")
+
+    def test_sp15_gui_returns_and_stops_timer(self):
+        from codesys_anywhere_bridge import daemon_runner as runner
+        from types import SimpleNamespace
+        from unittest.mock import Mock, patch
+        state = {}
+        timer = Mock()
+        timer.Tick = Mock()
+        timer.Tick.__iadd__ = Mock(return_value=timer.Tick)
+        modules = {"clr": Mock(), "System.Windows.Forms": SimpleNamespace(Timer=lambda: timer)}
+        self.runtime.system.version = "3.5.15.0"
+        self.runtime.system.ui_present = True
+        with patch.object(runner, "_get_anchor_dict", return_value=state), patch.dict(
+                sys.modules, modules), patch.object(sys, "platform", "cli"):
+            agent = runner.start_codesys_ui_daemon(self.temp_dir, self.runtime.projects, self.runtime.system)
+            self.assertTrue(agent.use_sp15_manager)
+            timer.Start.assert_called_once()
+            tick = timer.Tick.__iadd__.call_args[0][0]
+            with open(os.path.join(agent.transport_dir, "daemon-control.json"), "w") as f:
+                f.write('{"shutdown":true}')
+            tick(None, None)
+            timer.Dispose.assert_called_once()
+            self.assertFalse(state["running"])
 
     def tearDown(self):
         shutil.rmtree(self.temp_dir, ignore_errors=True)

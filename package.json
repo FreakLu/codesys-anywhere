@@ -1,6 +1,6 @@
 {
   "name": "codesys-anywhere-monorepo",
-  "version": "0.5.2",
+  "version": "0.5.3",
   "private": true,
   "description": "CODESYS Anywhere — Modern cross-platform VS Code extension & AI Agent MCP/CLI toolchain for CODESYS V3.5",
   "license": "MIT",

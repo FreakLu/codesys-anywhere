@@ -297,10 +297,56 @@ def _replace_doc_text(doc, new_text):
     return True
 
 
+def _bind_sp15_login_query():
+    # Resolve only the public SP15 contract. Cache metadata, never a session or result.
+    import clr
+    import System
+    from System.Reflection import BindingFlags
+    domain = System.AppDomain.CurrentDomain
+    prefix = "_3S.CoDeSys.Core."
+    cores = [a for a in domain.GetAssemblies() if a.GetName().Name == "Core"
+             and a.GetType(prefix + "SystemInstances") is not None]
+    if len(cores) != 1:
+        raise ValueError("Expected one loaded CODESYS Core, found " + str(len(cores)))
+    core = cores[0]
+    host = core.GetType(prefix + "SystemInstances")
+    iface = core.GetType(prefix + "Online.IOnlineManager3")
+    app = core.GetType(prefix + "Online.IOnlineApplication")
+    if iface is None or app is None or not iface.IsInterface:
+        raise ValueError("Missing online manager contract")
+    getter = host.GetProperty("OnlineMgrOrNull", BindingFlags.Public | BindingFlags.Static)
+    if (getter is None or getter.GetGetMethod() is None or getter.GetIndexParameters().Length
+            or getter.PropertyType.FullName != prefix + "Online.IOnlineManager"):
+        raise ValueError("Unexpected OnlineMgrOrNull signature")
+    queries = [m for m in iface.GetMethods(BindingFlags.Public | BindingFlags.Instance)
+               if m.Name == "GetLoggedInApplications" and not m.ContainsGenericParameters
+               and m.ReturnType == app.MakeArrayType() and m.GetParameters().Length == 1]
+    if len(queries) != 1:
+        raise ValueError("No unique application list query")
+    query = queries[0]
+    param = query.GetParameters()[0]
+    if param.Name != "bIgnoreHidden" or param.ParameterType != clr.GetClrType(System.Boolean):
+        raise ValueError("Unexpected query parameter")
+
+    def query_count():
+        manager = getter.GetValue(None, None)
+        if manager is None or not iface.IsInstanceOfType(manager):
+            raise ValueError("Existing manager unavailable or incompatible")
+        # bIgnoreHidden=False: include hidden applications. Any login blocks writes.
+        apps = query.Invoke(manager, System.Array[System.Object]([False]))
+        if apps is None:
+            raise ValueError("Null application list")
+        return int(apps.Length)
+
+    return query_count
+
+
 class CodesysBridge(object):
     def __init__(self, workspace_root, projects_api, system_api, online_api=None, pou_type_enum=None):
         self.workspace_root = os.path.abspath(workspace_root)
         self.projects = projects_api
+        self.use_sp15_manager = False
+        self._login_count = None
         self.system = system_api
         self.online = online_api
         self.pou_type_enum = pou_type_enum
@@ -377,6 +423,15 @@ class CodesysBridge(object):
             app = project.active_application
             if app is None:
                 return None
+            if self.use_sp15_manager:
+                self.plc_probe = "OnlineMgrOrNull"
+                if self._login_count is None:
+                    self._login_count = _bind_sp15_login_query()
+                count = self._login_count()
+                if type(count) is not int or count < 0:
+                    raise ValueError("Invalid online application count")
+                self.plc_probe = "OnlineMgrOrNull:verified"
+                return count > 0
             self.plc_probe = "online_api"
             if self.online is None:
                 return None
