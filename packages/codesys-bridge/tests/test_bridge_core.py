@@ -50,6 +50,23 @@ class TestCodesysBridge(unittest.TestCase):
             self.assertEqual(group["errors"], 1)
             self.assertEqual(group["messages"][0]["code"], "C0046")
 
+    def test_script_context_heartbeat_and_disposal(self):
+        from codesys_anywhere_bridge.daemon_runner import _serve_script_context
+        from types import SimpleNamespace
+        target = os.path.join(self.temp_dir, "Status.project")
+        self.runtime.seed_project_file(target, [])
+        self.runtime.projects.open(target)
+        state = dict(running=True, generation=1)
+        disposed = []
+        self.agent.online = SimpleNamespace(create_online_application=lambda app:
+            SimpleNamespace(is_logged_in=False, Dispose=lambda: disposed.append(1)))
+        _serve_script_context(self.agent, state, 1, lambda ms: state.update(running=False), 120)
+        self.assertEqual(disposed, [1])
+        self.assertEqual(self.agent.plc_probe, "verified")
+        self.agent.online = SimpleNamespace(create_online_application=lambda app: 1 / 0)
+        self.assertIsNone(self.agent.is_plc_online())
+        self.assertIn("create_online_application", self.agent.plc_probe)
+
     def tearDown(self):
         shutil.rmtree(self.temp_dir, ignore_errors=True)
 

@@ -48,6 +48,23 @@ def stop_codesys_ui_daemon():
         state["timer"] = None
 
 
+def _serve_script_context(agent, state, generation, delay, poll_ms):
+    # SP15 needs an active ScriptEngine execution stack for its online status API.
+    # system.delay pumps the IDE message loop. Never call system.exit in a GUI session.
+    from .bridge_core import read_json_file
+    ctl_path = os.path.join(agent.transport_dir, "daemon-control.json")
+    try:
+        while state.get("running") and state.get("generation") == generation:
+            if os.path.isfile(ctl_path) and read_json_file(ctl_path).get("shutdown"):
+                os.remove(ctl_path)
+                break
+            agent.process_pending_requests(max_requests=5)
+            delay(max(100, int(poll_ms)))
+    finally:
+        if state.get("generation") == generation:
+            state["running"] = False
+
+
 def start_codesys_ui_daemon(workspace_root, projects_api, system_api, online_api=None, pou_type_enum=None, poll_ms=120):
     """
     Starts (or hot-restarts) the background CODESYS Anywhere queue listener marshaled onto
@@ -73,6 +90,10 @@ def start_codesys_ui_daemon(workspace_root, projects_api, system_api, online_api
 
     if sys.platform == "cli":
         ui_present = bool(getattr(system_api, "ui_present", True))
+        if ui_present and agent._ide_version().startswith("3.5.15."):
+            print("[CODESYS Anywhere] SP15 Bridge active. Stop Script ends the Bridge.")
+            _serve_script_context(agent, state, gen, system_api.delay, poll_ms)
+            return agent
         if not ui_present:
             # Headless (--noUI) CODESYS.exe mode: keep process alive in main script thread!
             ctl_path = os.path.join(agent.transport_dir, "daemon-control.json")

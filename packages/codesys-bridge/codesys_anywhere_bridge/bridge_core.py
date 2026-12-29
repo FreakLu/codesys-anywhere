@@ -386,9 +386,14 @@ class CodesysBridge(object):
             except TypeError:
                 handle = self.online.create_online_application()
             self.plc_probe = "is_logged_in"
-            status = handle.is_logged_in
-            if hasattr(status, "__call__"):
-                status = status()
+            try:
+                status = handle.is_logged_in
+                if hasattr(status, "__call__"):
+                    status = status()
+            finally:
+                dispose = getattr(handle, "Dispose", None)
+                if dispose is not None:
+                    dispose()
             if isinstance(status, bool):
                 self.plc_probe = "verified"
                 return status
