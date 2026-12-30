@@ -16,6 +16,7 @@ export type IdeSyncState =
   | 'uninitialized'
   | 'synced'
   | 'syncing'
+  | 'git_paused'
   | 'queued_offline'
   | 'queued_plc_online'
   | 'conflict'
@@ -124,6 +125,7 @@ export interface EngineRuntimeState {
   builtProjectPath?: string;
   builtBaseCommitSha?: string;
   lastError?: string;
+  gitPause?: import('./git/worktreeGuard').GitPause;
   queuedRelPaths: string[];
   conflicts: Record<string, ConflictRecord>;
   diagnostics: MappedDiagnostic[];

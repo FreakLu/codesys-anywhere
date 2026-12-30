@@ -54,6 +54,16 @@ export class AutoSyncScheduler {
     if (!this.initialStamp && hb.projectSaveStamp) this.initialStamp = hb.projectSaveStamp;
     if (hb.projectDirty) this.dirtyAtSync = state.lastSyncAt;
     if (hb.plcOnline !== false || this.options?.getDirtyBufferRelPaths?.().size) return;
+    // Git can finish without emitting a final ST event (commit, abort or stage).
+    // Recheck the whole worktree, never resume a destructive review or an
+    // interrupted Bridge write in the background.
+    if (state.syncState==='git_paused') {
+      if (this.engine.getConfig().autoSyncOnSave && state.gitPause &&
+          ['busy','changed','conflict','markers'].includes(state.gitPause.reason)) {
+        await this.triggerNow(false,true);
+      }
+      return;
+    }
     const reconnect = state.syncState === 'queued_offline' || state.syncState === 'queued_plc_online';
     const previous = state.projectSaveStamp ?? this.initialStamp;
     const changed = hb.projectSaveStamp && previous && hb.projectSaveStamp !== previous;
@@ -112,13 +122,14 @@ export class AutoSyncScheduler {
     return this.triggerNow(true);
   }
 
-  public async triggerNow(verify = false, automatic = false): Promise<SyncRunSummary> {
+  public async triggerNow(verify = false, automatic = false, reviewToken?:string): Promise<SyncRunSummary> {
     if (this.debounceTimer) {
       clearTimeout(this.debounceTimer);
       this.debounceTimer = null;
     }
 
     if (this.inFlightPromise) {
+      if (reviewToken) throw new Error('Workspace busy. Review object changes again.');
       this.rerunRequested = true;
       return this.inFlightPromise;
     }
@@ -130,9 +141,10 @@ export class AutoSyncScheduler {
         const dirtyBuffers = this.options?.getDirtyBufferRelPaths?.() ?? new Set<string>();
         lastSummary = await this.engine.sync({
           dirtyBufferRelPaths: dirtyBuffers,
-          automatic, currentDirtyBuffers: this.options?.getDirtyBufferRelPaths,
+          automatic, reviewToken, currentDirtyBuffers: this.options?.getDirtyBufferRelPaths,
           ...(verify ? { buildAfterSync: true, saveProject: true } : {}),
         });
+        reviewToken=undefined;
         this.delayedByEditor = !!lastSummary.waitingForSave;
         if (!this.delayedByEditor) {
           if (lastSummary.status === 'synced') this.dirtyAtSync = undefined;

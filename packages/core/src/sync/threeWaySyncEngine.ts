@@ -1,3 +1,4 @@
+import {GitPaused, snapshot, fingerprint, checkMarkers, worktreeIdentity} from '../git/worktreeGuard';
 import {linkInspection} from '../diagnostics/inspectionLinks';
 import { diagnose } from '../diagnostics/projectDiagnosis';
 import fs from 'node:fs';
@@ -110,9 +111,26 @@ export class ThreeWaySyncEngine {
       options?.transport ?? new FileQueueTransport(workspaceRoot);
   }
 
+  // Only a creation made explicitly through this engine, with its original text,
+  // can skip the external structure review. Never trust a path alone.
+  private readonly requestedCreates = new Map<string,string>();
+
+  private capture(files = walkStFiles(this.getSourceRoot())) {
+    return snapshot(this.workspaceRoot,files);
+  }
+
+  private recheck(start:string, afterApply=false) {
+    try {
+      if (this.capture() !== start) throw new GitPaused('changed');
+    } catch (error) {
+      if (afterApply) throw new GitPaused('interrupted');
+      throw error;
+    }
+  }
+
   // The editor, MCP and CLI may share a folder, but must not write concurrently.
   // Never steal a slow writer's lock. A crash leaves a visible recovery marker.
-  private async exclusive<T>(operation: () => Promise<T>): Promise<T> {
+  private async exclusive<T>(operation: () => Promise<T>, checkGit=true): Promise<T> {
     const lock = path.join(this.workspaceRoot, '.codesys-anywhere', 'operation.lock');
     fs.mkdirSync(path.dirname(lock), { recursive: true });
     const deadline = Date.now() + 10000;
@@ -127,7 +145,19 @@ export class ThreeWaySyncEngine {
       }
     }
     try {
+      if (checkGit) this.capture();
       return await operation();
+    } catch (error) {
+      if (error instanceof GitPaused) {
+        const state=this.getState();
+        // Never turn an interrupted IDE transaction into an automatic retry.
+        if (state.gitPause?.reason!=='interrupted' || error.reason==='review') {
+          const gitPause={reason:error.reason,review:error.review};
+          if (state.syncState!=='git_paused' || JSON.stringify(state.gitPause)!==JSON.stringify(gitPause))
+            this.emitState({...state,syncState:'git_paused',gitPause,lastError:error.message});
+        }
+      }
+      throw error;
     } finally {
       fs.unlinkSync(lock);
     }
@@ -139,6 +169,7 @@ export class ThreeWaySyncEngine {
   }
 
   private emitState(state: EngineRuntimeState): EngineRuntimeState {
+    if (state.syncState!=='git_paused') delete state.gitPause;
     saveRuntimeState(this.workspaceRoot, state);
     for (const listener of this.stateListeners) {
       try {
@@ -338,7 +369,7 @@ export class ThreeWaySyncEngine {
       return { matches, scope: 'Saved ST files, baseline and IDE text by GUID only', objects: seen.size,
         ideChanges, localChanges, conflicts, checkedAt: new Date().toISOString(),
         manual: matches ? 'Review configuration separately in CODESYS.' : 'Review differences before syncing. No repairs performed.' };
-    });
+    }, false);
   }
 
   private boundProject(): string {
@@ -534,6 +565,7 @@ export class ThreeWaySyncEngine {
     fs.mkdirSync(sourceRoot, { recursive: true });
 
     // Never discard a local file, deletion or unresolved conflict on export.
+    const exportStart = this.capture();
     const previousSha = this.gitStore.getBaselineCommitSha();
     if (previousSha) this.boundProject();
     if (this.computeLocalPendingRelPaths(config).length || Object.keys(this.getState().conflicts).length) {
@@ -586,6 +618,7 @@ export class ThreeWaySyncEngine {
       activeProjectPath = readRes.data.openProjectPath;
     }
 
+    this.recheck(exportStart);
     if (this.gitStore.getBaselineCommitSha() !== previousSha || this.computeLocalPendingRelPaths(config).length) {
       throw new Error('Workspace changed during export. Stopped before replacing ST files.');
     }
@@ -755,17 +788,22 @@ export class ThreeWaySyncEngine {
   public async sync(options?: {
     dirtyBufferRelPaths?: Set<string>;
     automatic?: boolean;
+    reviewToken?: string;
     currentDirtyBuffers?: () => Set<string>;
     saveProject?: boolean;
     buildAfterSync?: boolean;
     timeoutMs?: number;
   }): Promise<SyncRunSummary> {
-    return this.exclusive(() => this.syncCycle(options));
+    // syncCycle takes its own snapshot before the asynchronous Bridge read.
+    return this.exclusive(() => this.syncCycle(options),false);
   }
 
-  private async syncCycle(options?: Parameters<ThreeWaySyncEngine['sync']>[0]): Promise<SyncRunSummary> {
+  private async syncCycle(options?: Parameters<ThreeWaySyncEngine['sync']>[0], explicitDelete?:string): Promise<SyncRunSummary> {
     this.guardWriteVersion();
     const config = this.getConfig();
+    if (options?.automatic && this.getState().gitPause?.reason==='interrupted') throw new GitPaused('interrupted');
+    const diskRawFiles = walkStFiles(this.getSourceRoot(config));
+    const start = this.capture(diskRawFiles);
     if (!this.gitStore.hasBaseline()) {
       if (this.getState().baseCommitSha || this.getObjectMap().projectFile) {
         this.failClosed('BASELINE_MISMATCH: missing Git reference. Import into a new workspace.');
@@ -909,8 +947,9 @@ export class ThreeWaySyncEngine {
 
     // 2. Gather Base (B), Disk (D), and IDE (I) snapshots
     const objectMap = this.getObjectMap();
+    if (!fs.existsSync(this.getSourceRoot(config)) && Object.keys(objectMap.objectsByGuid).length)
+      throw new GitPaused('unavailable');
     const baseRawFiles = this.gitStore.readBaselineFiles();
-    const diskRawFiles = walkStFiles(this.getSourceRoot(config));
     const diskStartShaByRelPath = new Map<string, string>();
     for (const [relPath, content] of diskRawFiles.entries()) {
       diskStartShaByRelPath.set(relPath, WriteEchoGuard.sha256(content));
@@ -926,6 +965,10 @@ export class ThreeWaySyncEngine {
       mappedRelPathsLower.set(entry.relPath.toLowerCase(), guid);
     }
 
+    for (const rel of diskRawFiles.keys()) {
+      const guid=mappedRelPathsLower.get(rel.toLowerCase());
+      if (guid && objectMap.objectsByGuid[guid].relPath!==rel) throw new GitPaused('ambiguous');
+    }
     const updatesToIde: ApplyUpdateItem[] = [];
     const createsToIde: ApplyCreateItem[] = [];
     const deletesToIde: ApplyDeleteItem[] = [];
@@ -997,7 +1040,10 @@ export class ThreeWaySyncEngine {
           continue;
         }
         if (ideText === baseText) {
-          deletesToIde.push({ guid, name: entry.name });
+          deletesToIde.push({ guid, name: entry.name, expectedBefore:{
+            declaration:entry.hasDeclaration ? ideObj?.declaration : undefined,
+            implementation:entry.hasImplementation ? ideObj?.implementation : undefined,
+          } });
           continue;
         }
         // Disk deleted, IDE modified -> conflict!
@@ -1213,6 +1259,7 @@ export class ThreeWaySyncEngine {
     }
 
     // 3C. Detect brand-new ST objects created inside CODESYS IDE (not in object-map.json)
+    const additions = new Map<string,string>();
     const usedLowerPaths = new Set<string>(
       Object.values(nextObjectsByGuid).map((e) => e.relPath.toLowerCase())
     );
@@ -1236,7 +1283,7 @@ export class ThreeWaySyncEngine {
         })
       );
 
-      this.writeStFileToDisk(config, relPath, stContent);
+      additions.set(relPath,stContent);
       nextObjectsByGuid[guid] = {
         guid,
         parentGuid: normalizeGuid(ideObj.parentGuid),
@@ -1252,6 +1299,30 @@ export class ThreeWaySyncEngine {
       };
       baselineUpdates.set(this.toBaselineGitPath(config, relPath), stContent);
       createdOnDisk.push(relPath);
+    }
+
+    // No changes on either side until the entire plan has passed review.
+    this.recheck(start);
+    if (options?.currentDirtyBuffers?.().size) {
+      if (options.automatic) return defer();
+      throw new GitPaused('changed');
+    }
+    if (options?.reviewToken && (Object.keys(nextConflicts).length || dirtyBuffers.size))
+      throw new GitPaused('changed');
+    const remove=deletesToIde.map(d=>objectMap.objectsByGuid[d.guid].relPath);
+    const create=createsToIde.map(c=>c.relPath);
+    const external=create.some(rel=>this.requestedCreates.get(rel)!==diskRawFiles.get(rel));
+    if (external || remove.some(rel=>rel!==explicitDelete)) {
+      const token=fingerprint([start,prevState.baseCommitSha,expectedProjectPath,create,remove,
+        [...ideByGuid.entries()].sort(([a],[b])=>a.localeCompare(b))]);
+      if (options?.automatic || options?.reviewToken!==token)
+        throw new GitPaused('review',{token,create,remove});
+    } else if (options?.reviewToken) {
+      throw new GitPaused('changed');
+    }
+    for (const update of updatesToIde) {
+      checkMarkers(update.after.declaration||'');
+      checkMarkers(update.after.implementation||'');
     }
 
     // 4. Send mutations to CODESYS Bridge if any updates/creates/deletes exist
@@ -1283,6 +1354,8 @@ export class ThreeWaySyncEngine {
         options?.timeoutMs ?? 45000
       );
 
+      this.recheck(start,true);
+      if (options?.currentDirtyBuffers?.().size) throw new GitPaused('interrupted');
       if (!applyRes.ok || !applyRes.data) {
         const nextState: EngineRuntimeState = {
           ...this.getState(),
@@ -1359,7 +1432,11 @@ export class ThreeWaySyncEngine {
             implementation: created.implementation,
           })
         );
+        if (!create.includes(created.relPath) ||
+            fs.readFileSync(localChild(this.getSourceRoot(config),created.relPath),'utf8')!==diskRawFiles.get(created.relPath))
+          throw new GitPaused('interrupted');
         this.writeStFileToDisk(config, created.relPath, canonical);
+        this.requestedCreates.delete(created.relPath);
         nextObjectsByGuid[guid] = {
           guid,
           parentGuid: normalizeGuid(created.parentGuid),
@@ -1390,6 +1467,11 @@ export class ThreeWaySyncEngine {
           deletedInIde.push(oldEntry.relPath);
         }
       }
+    }
+
+    for (const [rel,content] of additions) {
+      if (fs.existsSync(localChild(this.getSourceRoot(config),rel))) throw new GitPaused('interrupted');
+      this.writeStFileToDisk(config,rel,content);
     }
 
     // 5. Apply pure pulls & disk deletions (verifying disk file wasn't edited mid-flight!)
@@ -1598,6 +1680,7 @@ export class ThreeWaySyncEngine {
     if (Object.keys(this.getState().conflicts).length || this.computeLocalPendingRelPaths(this.getConfig()).length) {
       throw new Error('Resolve conflicts and sync local changes before saving the CODESYS project.');
     }
+    worktreeIdentity(this.workspaceRoot);
     const res = await this.transport.sendRequest<{ saved: boolean; backupDir?: string; projectSaveStamp?: string | null }>(
       'save_project',
       { createBackup, expectedProjectPath },
@@ -1652,7 +1735,9 @@ export class ThreeWaySyncEngine {
     const baseGitPath = this.toBaselineGitPath(config, conflict.relPath);
 
     if (!entry || entry.relPath !== conflict.relPath) throw new Error('Object mapping changed. Sync again.');
-    const checkLocal = () => {
+    const resolutionStart=this.capture();
+    const checkLocal = (applied=false) => {
+      this.recheck(resolutionStart,applied);
       checkEditor?.(conflict);
       const raw = walkStFiles(this.getSourceRoot(config)).get(conflict.relPath);
       if (conflict.reason === 'delete_modify' ? raw !== undefined :
@@ -1689,6 +1774,7 @@ export class ThreeWaySyncEngine {
       chosenContent = canonicalizeStFile(mergedText);
     }
 
+    checkMarkers(chosenContent);
     // Handle delete-modify / modify-delete resolution cleanly
     if (strategy === 'merged-text' && (!chosenContent.trim() || /^(?:<{7}|={7}|>{7}|\|{7})/m.test(chosenContent))) {
       throw new Error('Empty result or unresolved merge markers.');
@@ -1715,7 +1801,7 @@ export class ThreeWaySyncEngine {
           throw new Error(delRes.error || 'Failed deleting object in CODESYS during conflict resolution');
         }
       }
-      checkLocal();
+      checkLocal(!!live);
       this.deleteStFileFromDisk(config, conflict.relPath);
       delete objectMap.objectsByGuid[conflict.guid];
       saveObjectMap(this.workspaceRoot, objectMap);
@@ -1772,7 +1858,7 @@ export class ThreeWaySyncEngine {
       }
     }
 
-    checkLocal();
+    checkLocal(strategy!=='accept-remote');
     this.writeStFileToDisk(config, conflict.relPath, chosenContent);
     const updates = new Map<string, string | null>([[baseGitPath, chosenContent]]);
     const sha = this.gitStore.updatePartialBaseline(updates, {
@@ -1863,7 +1949,9 @@ export class ThreeWaySyncEngine {
     }
 
     fs.mkdirSync(path.dirname(absPath), { recursive: true });
+    checkMarkers(stContent);
     fs.writeFileSync(absPath, stContent, {encoding:'utf8',flag:'wx'});
+    this.requestedCreates.set(relPath,stContent);
 
     let syncSummary: SyncRunSummary | undefined;
     if (params.syncImmediately !== false) {
@@ -1901,7 +1989,7 @@ export class ThreeWaySyncEngine {
 
     let syncSummary: SyncRunSummary | undefined;
     if (syncImmediately) {
-      syncSummary = await this.syncCycle();
+      syncSummary = await this.syncCycle(undefined,relPath);
     }
 
     return { deletedRelPath: relPath, syncSummary };

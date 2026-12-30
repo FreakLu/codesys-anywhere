@@ -13,3 +13,4 @@ export * from './sync/autoSyncScheduler';
 export * from './config/workspaceSetup';
 export * from './diagnostics/projectDiagnosis';
 export * from './diagnostics/sourceIndex';
+export {GitPaused, type GitPause, type StructureReview} from './git/worktreeGuard';
