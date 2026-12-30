@@ -123,6 +123,18 @@ Keep one Bridge per workspace. **Launch Bridge** alone starts the service. **Con
 
 Auto-build and automatic binary saving are off by default. For a checked save, keep automatic binary saving off and use **Build and save**. Saving the original separately in CODESYS creates a different line of work.
 
+### Switch branches, roll back or merge
+
+Use Source Control in VS Code or your usual Git commands. With automatic sync enabled and the working copy connected, changes to existing ST files from a branch switch, checkout or revert sync after the file events settle. **Checking out an old commit can change the open IDE project.** Use a Git diff if you only want to read an earlier version.
+
+- **Git conflicts** belong in Source Control. Resolve, save and stage the files, then finish the merge or continue the rebase. If CODESYS hasn't changed independently, the resolved ST goes straight to the IDE. A second review is only needed for a separate change that cannot be merged automatically.
+- **Object changes** need a closer look. Choose **Review object changes** and check the branch and paths. A rename can delete and recreate an object with a new identifier. A changed plan requires fresh approval.
+- **If the branch changes during an IDE write**, compare both sides under **Project checks** before retrying manually. The IDE may have received the request. When the extension detects the change on read-back it stops before writing that result back to disk or advancing the baseline.
+
+Git only restores the files you track. Rolling back ST does not restore device settings, tasks, library parameters or the project binary. If automatic sync is off or file events were missed, choose **Sync now** after Git finishes.
+
+A paused CLI operation exits with code 2. MCP reports `isError`. Check `gitPause.reason`. Only after a person approves all paths in `gitPause.review`, pass its `token` to `sync --review-token <token>` or the `reviewToken` argument of `codesys_sync`. This cannot bypass Git conflicts or PLC safeguards.
+
 ## Using the sidebar
 
 Start with **Switch project** to choose a working copy. **Project objects** lets you find or create ST objects. Right-click a folder to create an object there and check both paths before confirming.
