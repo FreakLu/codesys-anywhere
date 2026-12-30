@@ -1,4 +1,4 @@
-import {GitPaused, snapshot, fingerprint, checkMarkers, worktreeIdentity} from '../git/worktreeGuard';
+import {GitPaused, snapshot, fingerprint, hasMarkers, checkMarkers, worktreeIdentity} from '../git/worktreeGuard';
 import {linkInspection} from '../diagnostics/inspectionLinks';
 import { diagnose } from '../diagnostics/projectDiagnosis';
 import fs from 'node:fs';
@@ -738,24 +738,40 @@ export class ThreeWaySyncEngine {
         this.sameProject(state.activeProjectPath, hb.openProjectPath)) {
       state.projectSaveState = hb.projectDirty ? 'unsaved_in_memory' : 'saved';
     }
-    if (state.baseCommitSha) {
-      try {
+    // A prior process may have stored "synced" during a Git merge.
+    // Inspect without mutating the persisted pause or triggering Bridge writes.
+    try {
+      worktreeIdentity(this.workspaceRoot,true);
+      const config = this.getConfig();
+      const disk = walkStFiles(this.getSourceRoot(config));
+      for (const text of disk.values()) checkMarkers(text);
+      if (state.baseCommitSha) {
         if (this.displayedBase?.sha !== state.baseCommitSha) {
           const files = this.gitStore.readBaselineFiles();
           if (this.gitStore.getBaselineCommitSha() !== state.baseCommitSha) throw new Error('Baseline changed');
           this.displayedBase = {sha: state.baseCommitSha, files};
         }
-        state.queuedRelPaths = this.computeLocalPendingRelPaths(this.getConfig(), this.displayedBase.files);
-      } catch {
-        state.syncState = 'error';
-        state.lastError = 'Cannot verify local changes';
+        const base = this.displayedBase.files;
+        state.queuedRelPaths = this.computeLocalPendingRelPaths(config, base, disk);
+        if (this.hasMarkedBase(config,base)) throw new GitPaused('baseline');
       }
+    } catch (error) {
+      const pause = error instanceof GitPaused ? error : new GitPaused('unavailable');
+      state.syncState = 'git_paused';
+      state.gitPause = {reason:pause.reason};
+      state.lastError = pause.message;
     }
     return state;
   }
 
-  private computeLocalPendingRelPaths(config: WorkspaceConfig, snapshot?: Map<string,string>): string[] {
-    const diskFiles = walkStFiles(this.getSourceRoot(config));
+  private hasMarkedBase(config:WorkspaceConfig, files:Map<string,string>) {
+    for (const [name,text] of files)
+      if (this.fromBaselineGitPath(config,name) && hasMarkers(text)) return true;
+    return false;
+  }
+
+  private computeLocalPendingRelPaths(config: WorkspaceConfig, snapshot?: Map<string,string>,
+      diskFiles = walkStFiles(this.getSourceRoot(config))): string[] {
     const baseRawFiles = snapshot ?? this.gitStore.readBaselineFiles();
     const baseStFiles = new Map<string, string>();
 
@@ -955,6 +971,8 @@ export class ThreeWaySyncEngine {
     if (!fs.existsSync(this.getSourceRoot(config)) && Object.keys(objectMap.objectsByGuid).length)
       throw new GitPaused('unavailable');
     const baseRawFiles = this.gitStore.readBaselineFiles();
+    const recovering = this.hasMarkedBase(config,baseRawFiles);
+    if (recovering && options?.automatic) throw new GitPaused('baseline');
     const diskStartShaByRelPath = new Map<string, string>();
     for (const [relPath, content] of diskRawFiles.entries()) {
       diskStartShaByRelPath.set(relPath, WriteEchoGuard.sha256(content));
@@ -1033,6 +1051,13 @@ export class ThreeWaySyncEngine {
             })
           )
         : undefined;
+
+      // Only replace legacy markers if the IDE still matches that exact
+      // baseline, or both sides already agree on the clean resolution.
+      if (baseText !== undefined && hasMarkers(baseText)) {
+        if (diskText === undefined || (ideText !== baseText && ideText !== diskText))
+          throw new GitPaused('baseline');
+      } else if (ideText !== undefined) checkMarkers(ideText);
 
       if (protectIde && ideText !== baseText) return defer();
 
@@ -1288,6 +1313,7 @@ export class ThreeWaySyncEngine {
         })
       );
 
+      checkMarkers(stContent);
       additions.set(relPath,stContent);
       nextObjectsByGuid[guid] = {
         guid,

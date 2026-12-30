@@ -12,6 +12,7 @@ export interface StructureReview {
 const messages = {
   busy: 'Git operation in progress. Finish or abort it in Git. Automatic sync waits.',
   conflict: 'Resolve Git conflicts and stage the resolution before syncing.',
+  baseline: 'Conflict markers in the sync baseline. Verify the resolved ST and run a manual sync.',
   markers: 'Remove unresolved conflict markers from ST and save before syncing.',
   changed: 'Git or ST changed during inspection. Retry after the workspace settles.',
   interrupted: 'Git or ST changed during an IDE write. Inspect both sides before manually syncing.',
@@ -44,7 +45,7 @@ function checkLocks(dir:string) {
 }
 
 // Never refresh the real index or take a Git lock. Ignore ordinary staged changes.
-export function worktreeIdentity(root:string):string {
+export function worktreeIdentity(root:string, statusOnly=false):string {
   try {
     const dir=gitDir(root);
     if(!dir)return ''; // New workspaces have no repository before their first export.
@@ -55,6 +56,7 @@ export function worktreeIdentity(root:string):string {
     const opts={cwd:root,encoding:'utf8' as const,timeout:5000,maxBuffer:16*1024*1024};
     const conflicts=execFileSync('git',['--no-optional-locks','ls-files','--unmerged','-z'],{...opts,stdio:'pipe'});
     if(conflicts)throw new GitPaused('conflict');
+    if(statusOnly) { checkLocks(dir); return ''; }
     const ref=fs.readFileSync(path.join(dir,'HEAD'),'utf8').trim();
     const head=spawnSync('git',['rev-parse','--verify','--quiet','HEAD'],opts);
     checkLocks(dir);
@@ -69,8 +71,12 @@ export function worktreeIdentity(root:string):string {
   }
 }
 
+export function hasMarkers(text:string) {
+  return /^[ \t]*(?:<{7,}|>{7,}|\|{7,}|={7,})(?:\s|$)/m.test(text);
+}
+
 export function checkMarkers(text:string) {
-  if(/^[ \t]*(?:<{7,}|>{7,}|\|{7,}|={7,})(?:\s|$)/m.test(text))throw new GitPaused('markers');
+  if(hasMarkers(text))throw new GitPaused('markers');
 }
 
 export function fingerprint(value:unknown) {

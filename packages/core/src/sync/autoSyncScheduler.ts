@@ -1,3 +1,4 @@
+import {GitPaused,worktreeIdentity} from '../git/worktreeGuard';
 import fs from 'node:fs';
 import path from 'node:path';
 import { SyncRunSummary } from '../types';
@@ -16,6 +17,7 @@ export class AutoSyncScheduler {
   private reconnectTimer: NodeJS.Timeout | null = null;
   private inFlightPromise: Promise<SyncRunSummary> | null = null;
   private rerunRequested = false;
+  private observedConflict = false;
   private disposed = false;
 
   constructor(
@@ -45,6 +47,7 @@ export class AutoSyncScheduler {
     if (!hb?.projectOpen || !state.activeProjectPath ||
         !this.engine.sameProject(state.activeProjectPath, hb.openProjectPath)) return;
     if (this.observedProject !== hb.openProjectPath) {
+      this.observedConflict = false;
       this.observedProject = hb.openProjectPath;
       this.initialStamp = hb.projectSaveStamp ?? undefined;
       this.delayedByEditor = false;
@@ -57,11 +60,25 @@ export class AutoSyncScheduler {
     // Git can finish without emitting a final ST event (commit, abort or stage).
     // Recheck the whole worktree, never resume a destructive review or an
     // interrupted Bridge write in the background.
+    try {
+      worktreeIdentity(this.engine.workspaceRoot,true);
+    } catch (error) {
+      if (error instanceof GitPaused && error.reason==='conflict') this.observedConflict=true;
+      return;
+    }
+    const resolved = this.observedConflict;
+    this.observedConflict = false;
     if (state.syncState==='git_paused') {
       if (this.engine.getConfig().autoSyncOnSave && state.gitPause &&
           ['busy','changed','conflict','markers'].includes(state.gitPause.reason)) {
         await this.triggerNow(false,true);
       }
+      return;
+    }
+    if (resolved && state.syncState==='synced' && state.baseCommitSha &&
+        this.engine.getConfig().autoSyncOnSave && !Object.keys(state.conflicts).length) {
+      const view = this.engine.presentationState(hb);
+      if (view.syncState==='synced' && view.queuedRelPaths.length) await this.triggerNow(false,true);
       return;
     }
     const reconnect = state.syncState === 'queued_offline' || state.syncState === 'queued_plc_online';
