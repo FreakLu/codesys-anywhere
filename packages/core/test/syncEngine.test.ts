@@ -1,3 +1,4 @@
+import {execFileSync} from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -20,6 +21,7 @@ import {
 
 class InMemoryMockAgentTransport implements AgentTransport {
   public readonly transportRoot = '/tmp/mock-transport';
+  public duringRequest?: (action:AgentAction)=>void;
   public online = true;
   public plcOnline = false;
   public projectOpen = true;
@@ -72,6 +74,7 @@ class InMemoryMockAgentTransport implements AgentTransport {
       return { id: 'offline', ok: false, code: 'AGENT_TIMEOUT', error: 'Offline', timestamp: Date.now() };
     }
 
+    this.duringRequest?.(action);
     if (action === 'read_objects') {
       const data: ReadObjectsResponseData = {
         projectOpen: this.projectOpen,
@@ -407,4 +410,138 @@ describe('ThreeWaySyncEngine & AutoSyncScheduler', () => {
     expect(syncCount).toBe(1);
     expect(mockAgent.objects.get(mainGuid)!.implementation).toContain('Mode := 105;');
   });
+
+  async function gitFixture() {
+    const ws=fs.mkdtempSync(path.join(os.tmpdir(),'cds-git-'));
+    tempDirs.push(ws);
+    const transport=new InMemoryMockAgentTransport();
+    const guid=transport.addObject({parentGuid:'',name:'Main',kind:'PROGRAM',containerPath:'App',
+      hasDeclaration:true,hasImplementation:true,declaration:'PROGRAM Main\nVAR\nEND_VAR',implementation:'// original'});
+    const engine=new ThreeWaySyncEngine(ws,{transport});
+    await engine.initializeFromIde();
+    const git=(...args:string[])=>execFileSync('git',['-c','user.name=Test','-c','user.email=test@example.invalid',
+      '-c','commit.gpgsign=false','-c','core.autocrlf=false',...args],{cwd:ws,encoding:'utf8',stdio:'pipe'}).trim();
+    const file=path.join(ws,'src/App/Main.st');
+    const original=fs.readFileSync(file,'utf8');
+    const edit=(text:string)=>fs.writeFileSync(file,original.replace('// original',text));
+    git('add','src');
+    git('commit','-m','测试初始版本');
+    git('branch','-M','trunk');
+    const base=engine.gitStore.getBaselineCommitSha();
+    const current=()=>transport.objects.get(guid)?.implementation;
+    return {ws,engine,transport,git,file,edit,base,current};
+  }
+
+  it('syncs settled Git switches, fast-forward and revert without changing staging or HEAD',async()=>{
+    const {ws,engine,git,edit,current}=await gitFixture();
+    git('switch','-c','feature');
+    edit('// feature');
+    git('commit','-am','测试分支变更');
+    fs.writeFileSync(path.join(ws,'notes'),'draft');
+    git('add','notes');
+    const index=git('write-tree'),head=git('rev-parse','HEAD');
+    await engine.sync({automatic:true});
+    expect(current()).toContain('feature');
+    expect(git('write-tree')).toBe(index);
+    expect(git('rev-parse','HEAD')).toBe(head);
+    git('restore','--staged','notes');
+    git('switch','trunk');
+    await engine.sync({automatic:true});
+    expect(current()).toContain('original');
+    git('merge','--ff-only','feature');
+    await engine.sync({automatic:true});
+    expect(current()).toContain('feature');
+    git('revert','--no-edit','HEAD');
+    await engine.sync({automatic:true});
+    expect(current()).toContain('original');
+  },20000);
+
+  it('waits for Git to finish even after ST was resolved, then resumes without a save event',async()=>{
+    const {engine,git,edit,base,current}=await gitFixture();
+    git('switch','-c','other');
+    edit('// other');
+    git('commit','-am','测试另一分支');
+    git('switch','trunk');
+    edit('// trunk');
+    git('commit','-am','测试本分支');
+    expect(()=>git('merge','other')).toThrow();
+    await expect(engine.sync()).rejects.toThrow(/GIT_PAUSED/);
+    edit('// resolved');
+    git('add','src');
+    await expect(engine.sync({automatic:true})).rejects.toThrow(/GIT_PAUSED\/busy/);
+    expect(current()).toContain('original');
+    expect(engine.gitStore.getBaselineCommitSha()).toBe(base);
+    git('commit','-m','测试合并完成');
+    const scheduler=new AutoSyncScheduler(engine);
+    await scheduler.poll();
+    expect(current()).toContain('resolved');
+    expect(engine.getState().gitPause).toBeUndefined();
+    scheduler.dispose();
+  },15000);
+
+  it('detects unmerged index entries without MERGE_HEAD and rejects leftover markers',async()=>{
+    const {engine,git,edit,current}=await gitFixture();
+    edit('// stash');
+    git('stash','push','--','src');
+    edit('// branch');
+    git('commit','-am','测试暂存冲突');
+    expect(()=>git('stash','apply')).toThrow();
+    edit('// manually resolved');
+    await expect(engine.sync()).rejects.toThrow(/GIT_PAUSED\/conflict/);
+    git('add','src');
+    edit('<<<<<<< HEAD\nA := 1;\n=======\nA := 2;\n>>>>>>> topic');
+    await expect(engine.sync()).rejects.toThrow(/GIT_PAUSED\/markers/);
+    await expect(engine.saveProject()).rejects.toThrow(/GIT_PAUSED\/markers/);
+    expect(current()).toContain('original');
+  },15000);
+
+  it('checks the entire rename plan, rejects stale approvals and protects a missing source directory',async()=>{
+    const {ws,engine,transport,git,file,current,base}=await gitFixture();
+    git('mv','src/App/Main.st','src/App/Next.st');
+    const next=path.join(path.dirname(file),'Next.st');
+    fs.writeFileSync(next,fs.readFileSync(next,'utf8').replace('PROGRAM Main','PROGRAM Next'));
+    await expect(engine.sync({automatic:true})).rejects.toThrow(/GIT_PAUSED\/review/);
+    const review=engine.getState().gitPause!.review!;
+    expect(review).toMatchObject({create:['App/Next.st'],remove:['App/Main.st']});
+    fs.appendFileSync(next,'\n// after review');
+    await expect(engine.sync({reviewToken:review.token})).rejects.toThrow(/GIT_PAUSED\/review/);
+    expect(engine.gitStore.getBaselineCommitSha()).toBe(base);
+    expect(current()).toContain('original');
+    await engine.sync({reviewToken:engine.getState().gitPause!.review!.token});
+    expect(current()).toBeUndefined();
+    expect([...transport.objects.values()].map(o=>o.name)).toEqual(['Next']);
+    fs.renameSync(path.join(ws,'src'),path.join(ws,'moved'));
+    await expect(engine.sync()).rejects.toThrow(/GIT_PAUSED\/unavailable/);
+    expect(transport.objects.size).toBe(1);
+  },15000);
+
+  it('waits for lock and rebase markers, and catches a switch during a Bridge read',async()=>{
+    const {ws,engine,transport,git,edit,base,current}=await gitFixture();
+    for(const name of ['index.lock','rebase-merge','sequencer']){
+      const marker=path.join(ws,'.git',name);
+      fs.mkdirSync(marker);
+      await expect(engine.sync()).rejects.toThrow(/GIT_PAUSED\/busy/);
+      fs.rmdirSync(marker);
+    }
+    edit('// local');
+    transport.duringRequest=action=>{if(action==='read_objects')git('switch','-c','new-head')};
+    await expect(engine.sync()).rejects.toThrow(/GIT_PAUSED\/changed/);
+    expect(engine.gitStore.getBaselineCommitSha()).toBe(base);
+    expect(current()).toContain('original');
+  },15000);
+
+  it('keeps newer disk contents and the previous baseline if Git moves during IDE apply',async()=>{
+    const {engine,transport,git,file,edit,base}=await gitFixture();
+    git('switch','-c','other');
+    edit('// other branch');
+    git('commit','-am','测试切换期间的新内容');
+    git('switch','trunk');
+    edit('// before switch');
+    git('commit','-am','测试写入前内容');
+    transport.duringRequest=action=>{if(action==='apply_changes')git('switch','other')};
+    await expect(engine.sync()).rejects.toThrow(/GIT_PAUSED\/interrupted/);
+    expect(fs.readFileSync(file,'utf8')).toContain('other branch');
+    expect(engine.gitStore.getBaselineCommitSha()).toBe(base);
+    await expect(engine.sync({automatic:true})).rejects.toThrow(/GIT_PAUSED\/interrupted/);
+  },15000);
 });
