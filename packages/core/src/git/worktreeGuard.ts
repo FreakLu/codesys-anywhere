@@ -47,7 +47,9 @@ export function worktreeIdentity(root:string):string {
   try {
     const dir=gitDir(root);
     if(!dir)return ''; // New workspaces have no repository before their first export.
-    checkLocks(dir);
+    // During a conflicted merge the index tells the user what to resolve.
+    // Only show "waiting" after the last unmerged entry has been staged.
+    if(fs.existsSync(path.join(dir,'index.lock')))throw new GitPaused('busy');
     // Avoid scanning unrelated tracked files on slow shared folders.
     const opts={cwd:root,encoding:'utf8' as const,timeout:5000,maxBuffer:16*1024*1024};
     const conflicts=execFileSync('git',['--no-optional-locks','ls-files','--unmerged','-z'],{...opts,stdio:'pipe'});
@@ -74,6 +76,7 @@ export function fingerprint(value:unknown) {
   return createHash('sha256').update(JSON.stringify(value)).digest('hex');
 }
 export function snapshot(root:string,files:Map<string,string>) {
+  const head=worktreeIdentity(root);
   const names=new Set<string>();
   for(const [name,text] of files) {
     checkMarkers(text);
@@ -81,5 +84,5 @@ export function snapshot(root:string,files:Map<string,string>) {
     if(names.has(key))throw new GitPaused('ambiguous');
     names.add(key);
   }
-  return fingerprint([worktreeIdentity(root),[...files]]);
+  return fingerprint([head,[...files]]);
 }

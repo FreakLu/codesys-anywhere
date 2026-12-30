@@ -456,8 +456,8 @@ describe('ThreeWaySyncEngine & AutoSyncScheduler', () => {
     expect(current()).toContain('original');
   },20000);
 
-  it('waits for Git to finish even after ST was resolved, then resumes without a save event',async()=>{
-    const {engine,git,edit,base,current}=await gitFixture();
+  it.each([false,true])('resumes after Git resolution, separate IDE edit = %s',async(diverged)=>{
+    const {engine,git,edit,base,current,transport,file}=await gitFixture();
     git('switch','-c','other');
     edit('// other');
     git('commit','-am','测试另一分支');
@@ -465,16 +465,20 @@ describe('ThreeWaySyncEngine & AutoSyncScheduler', () => {
     edit('// trunk');
     git('commit','-am','测试本分支');
     expect(()=>git('merge','other')).toThrow();
-    await expect(engine.sync()).rejects.toThrow(/GIT_PAUSED/);
+    await expect(engine.sync()).rejects.toThrow(/GIT_PAUSED\/conflict/);
     edit('// resolved');
     git('add','src');
     await expect(engine.sync({automatic:true})).rejects.toThrow(/GIT_PAUSED\/busy/);
     expect(current()).toContain('original');
     expect(engine.gitStore.getBaselineCommitSha()).toBe(base);
     git('commit','-m','测试合并完成');
+    if(diverged) [...transport.objects.values()][0].implementation='// separate IDE edit';
     const scheduler=new AutoSyncScheduler(engine);
     await scheduler.poll();
-    expect(current()).toContain('resolved');
+    expect(fs.readFileSync(file,'utf8')).toContain('// resolved');
+    expect(engine.getState().syncState).toBe(diverged?'conflict':'synced');
+    expect(Object.keys(engine.getState().conflicts)).toHaveLength(diverged?1:0);
+    expect(current()).toContain(diverged?'separate IDE edit':'resolved');
     expect(engine.getState().gitPause).toBeUndefined();
     scheduler.dispose();
   },15000);
