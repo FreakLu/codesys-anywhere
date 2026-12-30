@@ -234,7 +234,9 @@ export function renderTelemetryHtml(snap:TelemetryViewSnapshot):string {
   .cyan{color:var(--vscode-terminal-ansiCyan,var(--vscode-charts-blue,#3bbdd1))}
   .amber{color:var(--vscode-editorWarning-foreground)}
   .orange{color:var(--vscode-charts-orange)}
-  .rose{color:var(--vscode-errorForeground)}
+  .rose{color:var(--vscode-errorForeground,#ff8088)}
+  body.vscode-dark main .rose{color:#ff8088}
+  body.vscode-light main .rose{color:#b42332}
   @media(max-width:240px){body{padding:3px 8px}}
   @media(min-width:360px){body{padding-inline:18px}}
   ${snap.sidebar?.css||''}
