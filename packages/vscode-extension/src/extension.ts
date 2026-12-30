@@ -2,6 +2,7 @@ import {analyze} from '@codesys-anywhere/agent-tools/dist/analysis';
 import {safeFile,safeSourceRoot} from '@codesys-anywhere/core';
 import {analysisHtml,requestFor,Page,Query} from './ui/analysis';
 import {gitHelp} from './gitHelp';
+import {createBridgeRefreshTrackerState, evaluateBridgeRefresh} from './bridgeRefresh';
 import {sidebar,sidebarCommands,sidebarCss,sidebarScript} from './sidebar';
 import {newObject} from './newObject';
 import {identity,digest,draftStatus} from './draft';
@@ -19,6 +20,7 @@ import {
   BridgeStatusReport,
   BridgeUpgradeError,
   checkGitEnvironment,
+  checkGitEnvironmentAsync,
   ConflictRecord,
   CONFIG_REL_PATH,
   excludeWorkspaceRuntime, checkDestination, localChild,
@@ -321,8 +323,10 @@ export function activate(context: vscode.ExtensionContext): void {
     return fs.existsSync(dir) ? dir : undefined;
   };
   let lastGitNotice='';
-  let lastBridgeNoticeKey='';
-  let lastBridgeProbeSig='';
+  let bridgeRefreshState = createBridgeRefreshTrackerState();
+  function resetBridgeRefreshState(): void {
+    bridgeRefreshState = createBridgeRefreshTrackerState();
+  }
   function buildGitDetail(report: GitEnvironmentReport): string {
     const lines: string[] = [];
     if (report.detectedUnrefreshedPath) {
@@ -341,7 +345,7 @@ export function activate(context: vscode.ExtensionContext): void {
   }
   async function showGitCheck(ws?: string): Promise<GitEnvironmentReport> {
     lastGitNotice = '';
-    const report = checkGitEnvironment({ workspaceRoot: ws });
+    const report = await checkGitEnvironmentAsync({ workspaceRoot: ws, forceRefresh: true });
     if (report.available) {
       refreshAllUi();
       void vscode.window.showInformationMessage(`Git ${report.version || ''} · ${tr('Git ready')}`);
@@ -372,39 +376,45 @@ export function activate(context: vscode.ExtensionContext): void {
   }
   function gitNotice(error:unknown) {
     const ws = getWorkspaceRoot() || undefined;
-    let help = gitHelp(error,process.platform==='win32');
-    let liveReport: GitEnvironmentReport | undefined;
-    if (!help && error instanceof GitPaused && error.reason === 'unavailable') {
-      liveReport = checkGitEnvironment({ workspaceRoot: ws });
-      if (liveReport.available) return;
-    } else if (help?.status === 'not_installed') {
-      const probed = checkGitEnvironment({ workspaceRoot: ws });
-      if (!probed.available) liveReport = probed;
+    const help = gitHelp(error,process.platform==='win32');
+    const shouldProbeAsync =
+      (!help && error instanceof GitPaused && error.reason === 'unavailable') ||
+      help?.status === 'not_installed';
+    const notifyWith = (liveReport?: GitEnvironmentReport) => {
+      if (!help && !liveReport) return;
+      if (liveReport?.available && !help) return;
+      const effectiveReport = liveReport && !liveReport.available ? liveReport : undefined;
+      const key = effectiveReport
+        ? `${effectiveReport.status}:${effectiveReport.detectedUnrefreshedPath || ''}:${effectiveReport.safeDirectoryCommand || ''}`
+        : String(error);
+      if (lastGitNotice === key) return;
+      lastGitNotice = key;
+
+      const status = effectiveReport?.status ?? help!.status;
+      const message = effectiveReport ? tr(effectiveReport.message) : tr(help!.message);
+      const trustCmd = effectiveReport?.safeDirectoryCommand ?? help?.command;
+      const downloadUrl = effectiveReport?.installGuide?.downloadUrl || getGitInstallGuide(process.platform).downloadUrl;
+      const actions: string[] = [];
+      if (status === 'not_installed') actions.push(tr('Download Git'));
+      if (trustCmd) actions.push(tr('Copy trust command'));
+      actions.push(tr('Recheck Git'));
+
+      void vscode.window.showWarningMessage(message, ...actions).then(choice=>{
+        if (!choice) return;
+        if (choice === tr('Download Git')) void vscode.env.openExternal(vscode.Uri.parse(downloadUrl));
+        else if (choice === tr('Copy trust command') && trustCmd) {
+          void vscode.env.clipboard.writeText(trustCmd);
+          void vscode.window.showInformationMessage(tr('Trust command copied. Run it after verifying ownership, then recheck.'));
+        } else if (choice === tr('Recheck Git')) {
+          void showGitCheck(ws);
+        }
+      });
+    };
+    if (shouldProbeAsync) {
+      void checkGitEnvironmentAsync({ workspaceRoot: ws }).then(notifyWith).catch(() => notifyWith());
+      return;
     }
-    const key = liveReport ? `${liveReport.status}:${liveReport.detectedUnrefreshedPath || ''}:${liveReport.safeDirectoryCommand || ''}` : String(error);
-    if (!help && !liveReport) return;
-    if (lastGitNotice === key) return;
-    lastGitNotice = key;
-
-    const status = liveReport?.status ?? help!.status;
-    const message = liveReport ? tr(liveReport.message) : tr(help!.message);
-    const trustCmd = liveReport?.safeDirectoryCommand ?? help?.command;
-    const downloadUrl = liveReport?.installGuide?.downloadUrl || getGitInstallGuide(process.platform).downloadUrl;
-    const actions: string[] = [];
-    if (status === 'not_installed') actions.push(tr('Download Git'));
-    if (trustCmd) actions.push(tr('Copy trust command'));
-    actions.push(tr('Recheck Git'));
-
-    void vscode.window.showWarningMessage(message, ...actions).then(choice=>{
-      if (!choice) return;
-      if (choice === tr('Download Git')) void vscode.env.openExternal(vscode.Uri.parse(downloadUrl));
-      else if (choice === tr('Copy trust command') && trustCmd) {
-        void vscode.env.clipboard.writeText(trustCmd);
-        void vscode.window.showInformationMessage(tr('Trust command copied. Run it after verifying ownership, then recheck.'));
-      } else if (choice === tr('Recheck Git')) {
-        void showGitCheck(ws);
-      }
-    });
+    notifyWith();
   }
   function recovery(err:unknown) {
     const message = err instanceof Error ? err.message : String(err);
@@ -619,8 +629,7 @@ export function activate(context: vscode.ExtensionContext): void {
       output.appendLine(
         `[BRIDGE UPGRADE] deployed=${res.deployedVersion} prev=${res.previousDeployedVersion || 'none'} running=${res.runningVersionAfter || 'offline'} reloadRequired=${res.reloadRequired} backup=${res.backupPath || 'none'}`
       );
-      lastBridgeNoticeKey = '';
-      lastBridgeProbeSig = '';
+      resetBridgeRefreshState();
       refreshAllUi();
       if (res.reloadRequired) {
         const detail = [
@@ -740,28 +749,20 @@ export function activate(context: vscode.ExtensionContext): void {
   }
 
   function maybeNotifyBridgeStatus(active: ThreeWaySyncEngine, hb: ReturnType<ThreeWaySyncEngine['transport']['getHeartbeat']>): void {
-    if (!hb) return;
-    const probeSig = `${active.workspaceRoot}|${hb.pid}|${hb.agentVersion}|${hb.protocolVersion ?? ''}|${String(hb.writeCompatible)}`;
-    if (probeSig === lastBridgeProbeSig) return;
-
-    let status: BridgeStatusReport;
-    try {
-      status = inspectBridgeStatus(active.workspaceRoot, {
-        clientVersion: extensionVersion,
-        explicitBridgeSourceDir: getBundledBridgeDir(),
-        heartbeat: hb,
-      });
-    } catch (err) {
-      output.appendLine('[BRIDGE CHECK] ' + String(err));
+    const decision = evaluateBridgeRefresh(bridgeRefreshState, {
+      workspaceRoot: active.workspaceRoot,
+      heartbeat: hb,
+      clientVersion: extensionVersion,
+      explicitBridgeSourceDir: getBundledBridgeDir(),
+    });
+    if (decision.transientError) {
+      output.appendLine('[BRIDGE CHECK] ' + decision.transientError);
       return;
     }
-    lastBridgeProbeSig = probeSig;
-    if (status.state !== 'incompatible' && status.state !== 'restart_required' && status.state !== 'update_available') {
+    if (!decision.shouldNotify || !decision.status) {
       return;
     }
-    const noticeKey = `${active.workspaceRoot}|${status.state}|${status.deployedVersion || ''}|${status.runningVersion || ''}`;
-    if (noticeKey === lastBridgeNoticeKey) return;
-    lastBridgeNoticeKey = noticeKey;
+    const status = decision.status;
 
     if (status.state === 'incompatible') {
       const action = status.bridgeNewer
@@ -901,8 +902,7 @@ export function activate(context: vscode.ExtensionContext): void {
       scheduler.dispose();
       scheduler = null;
     }
-    lastBridgeNoticeKey = '';
-    lastBridgeProbeSig = '';
+    resetBridgeRefreshState();
     const ws = getWorkspaceRoot();
     if (!ws) {
       engine = null;
@@ -1115,7 +1115,11 @@ export function activate(context: vscode.ExtensionContext): void {
             : action === 'inspect' ? await vscode.window.withProgress(
               {location:vscode.ProgressLocation.Notification,title:tr('Reading project configuration…')},
               ()=>active.inspectProject(undefined,true))
-            : action === 'integrity' ? await active.checkIntegrity() : active.capabilities(capOptions);
+            : action === 'integrity' ? await active.checkIntegrity()
+            : active.capabilities({
+                ...capOptions,
+                git: await checkGitEnvironmentAsync({ workspaceRoot: active.workspaceRoot, forceRefresh: true }),
+              });
           if (active !== engine) return;
           const panel = vscode.window.createWebviewPanel('codesysAnywhere.report', tr(action),
             vscode.ViewColumn.Active, {enableScripts:action==='inspect' || action==='capabilities', localResourceRoots:[]});
@@ -1131,7 +1135,7 @@ export function activate(context: vscode.ExtensionContext): void {
               } else if (msg.action === 'copyLauncher') {
                 await vscode.commands.executeCommand('codesysAnywhere.copyLauncher');
               } else if (msg.action === 'copyTrustCommand') {
-                const git = checkGitEnvironment({ workspaceRoot: active.workspaceRoot });
+                const git = await checkGitEnvironmentAsync({ workspaceRoot: active.workspaceRoot, forceRefresh: true });
                 if (git.safeDirectoryCommand) {
                   await vscode.env.clipboard.writeText(git.safeDirectoryCommand);
                   void vscode.window.showInformationMessage(tr('Trust command copied. Run it after verifying ownership, then recheck.'));
@@ -1140,7 +1144,10 @@ export function activate(context: vscode.ExtensionContext): void {
                 await vscode.env.openExternal(vscode.Uri.parse(getGitInstallGuide(process.platform).downloadUrl));
               }
               if (msg.action === 'recheck' || msg.action === 'upgradeBridge') {
-                const fresh = active.capabilities(capOptions);
+                const fresh = active.capabilities({
+                  ...capOptions,
+                  git: await checkGitEnvironmentAsync({ workspaceRoot: active.workspaceRoot, forceRefresh: true }),
+                });
                 panel.webview.html = renderReport('capabilities', fresh, getDirtyBufferRelPaths().size);
               }
             });
@@ -1225,66 +1232,71 @@ export function activate(context: vscode.ExtensionContext): void {
         return;
       }
 
-      if (!isWorkspaceConfigured()) checkDestination(ws);
-      const defaultWinPath = ws.startsWith('/Users/')
-        ? `Z:\\${ws.split('/').slice(3).join('\\')}`
-        : ws;
+      try {
+        if (!isWorkspaceConfigured()) checkDestination(ws);
+        const defaultWinPath = ws.startsWith('/Users/')
+          ? `Z:\\${ws.split('/').slice(3).join('\\')}`
+          : ws;
 
-      const winPath = await vscode.window.showInputBox({
-        title: tr('CODESYS Anywhere — Windows Mapped Workspace Path'),
-        prompt: tr('Path to this workspace inside your Windows VM / CODESYS host'),
-        value: engine.getConfig().windowsWorkspacePath !== ws ? engine.getConfig().windowsWorkspacePath : defaultWinPath,
-      });
-      if (winPath === undefined) {
-        return;
-      }
-
-      const sourceDir = await vscode.window.showInputBox({
-        title: tr('CODESYS Anywhere — Structured Text Source Directory'),
-        prompt: tr('Relative folder where projected .st files live'),
-        value: engine.getConfig().sourceDir || 'src',
-      });
-      if (!sourceDir) {
-        return;
-      }
-
-      localChild(ws,sourceDir);
-      if (isWorkspaceConfigured() && sourceDir !== engine.getConfig().sourceDir && engine.gitStore.hasBaseline())
-        throw new Error(tr('Keep the existing source directory for this baseline.'));
-      const deployed = upgradeCodesysBridge(ws, {
-        clientVersion: extensionVersion,
-        explicitBridgeSourceDir: getBundledBridgeDir(),
-      });
-
-      engine.updateConfig({
-        sourceDir,
-        macWorkspacePath: ws,
-        windowsWorkspacePath: winPath,
-      });
-      engine.gitStore.ensureGitRepo();
-      excludeWorkspaceRuntime(ws, engine.getConfig().projectFile);
-
-      scheduler?.startReconnectMonitor();
-      output.appendLine(`[INIT] Deployed CODESYS Bridge v${deployed.deployedVersion} to ${deployed.targetBridgeDir}`);
-      refreshAllUi();
-      if (deployed.reloadRequired) {
-        void vscode.window.showWarningMessage(
-          tr('Bridge files updated on disk. Reload Bridge in CODESYS to update the running version.'),
-          tr('Copy reload script path')
-        ).then((pick) => {
-          if (pick === tr('Copy reload script path')) {
-            void copyReloadScriptPath(
-              inspectBridgeStatus(ws, {
-                clientVersion: extensionVersion,
-                explicitBridgeSourceDir: getBundledBridgeDir(),
-              })
-            );
-          }
+        const winPath = await vscode.window.showInputBox({
+          title: tr('CODESYS Anywhere — Windows Mapped Workspace Path'),
+          prompt: tr('Path to this workspace inside your Windows VM / CODESYS host'),
+          value: engine.getConfig().windowsWorkspacePath !== ws ? engine.getConfig().windowsWorkspacePath : defaultWinPath,
         });
-      } else {
-        void vscode.window.showInformationMessage(
-          tr('Bridge deployed. Run in Windows: ')+path.basename(deployed.windowsLauncherPath)
-        );
+        if (winPath === undefined) {
+          return;
+        }
+
+        const sourceDir = await vscode.window.showInputBox({
+          title: tr('CODESYS Anywhere — Structured Text Source Directory'),
+          prompt: tr('Relative folder where projected .st files live'),
+          value: engine.getConfig().sourceDir || 'src',
+        });
+        if (!sourceDir) {
+          return;
+        }
+
+        localChild(ws,sourceDir);
+        if (isWorkspaceConfigured() && sourceDir !== engine.getConfig().sourceDir && engine.gitStore.hasBaseline())
+          throw new Error(tr('Keep the existing source directory for this baseline.'));
+        const deployed = upgradeCodesysBridge(ws, {
+          clientVersion: extensionVersion,
+          explicitBridgeSourceDir: getBundledBridgeDir(),
+        });
+
+        engine.updateConfig({
+          sourceDir,
+          macWorkspacePath: ws,
+          windowsWorkspacePath: winPath,
+        });
+        engine.gitStore.ensureGitRepo();
+        excludeWorkspaceRuntime(ws, engine.getConfig().projectFile);
+
+        scheduler?.startReconnectMonitor();
+        resetBridgeRefreshState();
+        output.appendLine(`[INIT] Deployed CODESYS Bridge v${deployed.deployedVersion} to ${deployed.targetBridgeDir}`);
+        refreshAllUi();
+        if (deployed.reloadRequired) {
+          void vscode.window.showWarningMessage(
+            tr('Bridge files updated on disk. Reload Bridge in CODESYS to update the running version.'),
+            tr('Copy reload script path')
+          ).then((pick) => {
+            if (pick === tr('Copy reload script path')) {
+              void copyReloadScriptPath(
+                inspectBridgeStatus(ws, {
+                  clientVersion: extensionVersion,
+                  explicitBridgeSourceDir: getBundledBridgeDir(),
+                })
+              );
+            }
+          });
+        } else {
+          void vscode.window.showInformationMessage(
+            tr('Bridge deployed. Run in Windows: ')+path.basename(deployed.windowsLauncherPath)
+          );
+        }
+      } catch (err) {
+        void vscode.window.showErrorMessage(tr('Deploy Bridge failed') + ' · ' + recovery(err));
       }
     }),
 

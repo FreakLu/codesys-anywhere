@@ -169,3 +169,101 @@ it('blocks writes and falls back to Check environment when Bridge protocol is in
   expect(html).toContain('READ ONLY');
   expect(html).toMatch(/data-command="syncNow"[^>]*disabled/);
 });
+
+import { createBridgeRefreshTrackerState, evaluateBridgeRefresh } from '../src/bridgeRefresh';
+it('refreshes Bridge reload notice when another client upgrades disk Bridge, throttles stats, handles transient EIO, and deduplicates popups (P2-7)', () => {
+  const tracker = createBridgeRefreshTrackerState();
+  let statCalls = 0;
+  let diskStat = { mtimeMs: 1000, size: 120 };
+  let inspectState: 'update_available' | 'restart_required' | 'up_to_date' = 'update_available';
+  let deployedVersion = '0.6.0';
+  let runningVersion = '0.6.0';
+  const hb = { ...heartbeat, pid: 777, agentVersion: runningVersion } as AgentHeartbeat;
+
+  const mockInspect = () =>
+    ({
+      state: inspectState,
+      deployedVersion,
+      runningVersion,
+    }) as any;
+
+  // 1. Initial check at t=1000 -> inspects once and notifies update_available
+  const r1 = evaluateBridgeRefresh(tracker, {
+    workspaceRoot: '/ws',
+    heartbeat: hb,
+    clientVersion: '0.8.0',
+    now: 1000,
+    statFile: () => {
+      statCalls += 1;
+      return diskStat;
+    },
+    inspect: mockInspect,
+  });
+  expect(r1.shouldNotify).toBe(true);
+  expect(r1.status?.state).toBe('update_available');
+  expect(statCalls).toBe(1);
+
+  // 2. Poll within 10s throttle window (t=4000) -> does NOT stat disk or re-notify
+  const r2 = evaluateBridgeRefresh(tracker, {
+    workspaceRoot: '/ws',
+    heartbeat: hb,
+    clientVersion: '0.8.0',
+    now: 4000,
+    statFile: () => {
+      statCalls += 1;
+      return diskStat;
+    },
+    inspect: mockInspect,
+  });
+  expect(r2.inspected).toBe(false);
+  expect(r2.shouldNotify).toBe(false);
+  expect(statCalls).toBe(1);
+
+  // 3. Transient shared-folder EIO at t=12000 -> handled cleanly without crashing or poisoning state
+  const r3 = evaluateBridgeRefresh(tracker, {
+    workspaceRoot: '/ws',
+    heartbeat: hb,
+    clientVersion: '0.8.0',
+    now: 12000,
+    statFile: () => {
+      statCalls += 1;
+      throw Object.assign(new Error('EIO: share temporarily disconnected'), { code: 'EIO' });
+    },
+    inspect: mockInspect,
+  });
+  expect(r3.transientError).toContain('EIO');
+  expect(r3.shouldNotify).toBe(false);
+
+  // 4. Another client (CLI/MCP) upgrades disk Bridge to 0.8.0 while heartbeat stays at 0.6.0 -> detected at t=13000!
+  diskStat = { mtimeMs: 12500, size: 145 };
+  deployedVersion = '0.8.0';
+  inspectState = 'restart_required';
+  const r4 = evaluateBridgeRefresh(tracker, {
+    workspaceRoot: '/ws',
+    heartbeat: hb,
+    clientVersion: '0.8.0',
+    now: 13000,
+    statFile: () => {
+      statCalls += 1;
+      return diskStat;
+    },
+    inspect: mockInspect,
+  });
+  expect(r4.inspected).toBe(true);
+  expect(r4.shouldNotify).toBe(true);
+  expect(r4.status?.state).toBe('restart_required');
+
+  // 5. Next throttle tick with unchanged state (t=25000) -> deduplicated, zero repeat popup
+  const r5 = evaluateBridgeRefresh(tracker, {
+    workspaceRoot: '/ws',
+    heartbeat: hb,
+    clientVersion: '0.8.0',
+    now: 25000,
+    statFile: () => {
+      statCalls += 1;
+      return diskStat;
+    },
+    inspect: mockInspect,
+  });
+  expect(r5.shouldNotify).toBe(false);
+});

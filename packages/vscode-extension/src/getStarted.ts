@@ -6,7 +6,7 @@ import * as vscode from 'vscode';
 import {
   CONFIG_REL_PATH,
   checkDestination,
-  checkGitEnvironment,
+  checkGitEnvironmentAsync,
   GitEnvironmentReport,
   importProjectCopy,
 } from '@codesys-anywhere/core';
@@ -21,7 +21,7 @@ async function chooseFolder(label: string): Promise<string | undefined> {
 
 async function ensureGitReady(workspaceRoot?: string): Promise<boolean> {
   for (;;) {
-    const report: GitEnvironmentReport = checkGitEnvironment({ workspaceRoot });
+    const report: GitEnvironmentReport = await checkGitEnvironmentAsync({ workspaceRoot, forceRefresh: true });
     if (report.available) {
       return true;
     }
