@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { ThreeWaySyncEngine, callChain, indexSources, safeFile, safeSourceRoot, traceIndex } from '@codesys-anywhere/core';
+import { compareFrames, frameCandidates, ThreeWaySyncEngine, callChain, indexSources, safeFile, safeSourceRoot, traceIndex } from '@codesys-anywhere/core';
 
 const commands = [
   ['variables','search_variables','Find declarations, types, initializers, RETAIN and addresses in saved ST.','query scope'],
@@ -13,6 +13,9 @@ const commands = [
   ['addresses','analyze_addresses','Review explicit AT declarations and repeated literal addresses.','query'],
   ['compare','compare_projects','Compare saved ST by relative path against a second workspace.','other! query'],
   ['can','analyze_can','Find candidate CAN calls and indexed bit accesses. Filter with query.','query'],
+  ['frames','compare_protocols','Compare named CAN send calls here with receive calls in another workspace. Review hints only.','other! query'],
+  ['execution','analyze_execution','Join IDE task call order to candidate paths and saved ST calls.','query depth'],
+  ['io','trace_io','Join IDE I/O mappings to saved variable candidates and explicit addresses.','query'],
   ['history','query_history','Read offline time,signal,value CSV or candump log under workspace evidence/.','file! query'],
 ] as const;
 const string={type:'string',minLength:1};
@@ -110,6 +113,7 @@ export async function analyze(command:string, workspace:string, args:Record<stri
     limits:'Static candidates only. No execution evidence. Members and indices grouped by root. Aliases, pointers, external libraries and indirect calls may be incomplete.'};
   const result=(rows:unknown[],details:object={})=>page(rows,'saved ST',{...info,...details});
   const scope=String(args.scope??'');
+  if(command==='frames') return result(compareFrames(units,workspaceIndex(path.resolve(String(args.other)))));
   if(command==='compare'){
     const other=workspaceIndex(path.resolve(String(args.other)));
     const left=new Map(units.map(u=>[u.file,u.hash])), right=new Map(other.map(u=>[u.file,u.hash]));
@@ -117,10 +121,30 @@ export async function analyze(command:string, workspace:string, args:Record<stri
       .map(file=>({file,change:!left.has(file)?'only-other':!right.has(file)?'only-current':'content-changed'})));
   }
   if(command==='calls') return result(callChain(units,String(args.entry),depth));
-  if(command==='can') return result(units.flatMap(u=>u.hits.filter(h=>
-    (h.access==='call' && /can/i.test(h.name)) || /\[\d+\]\.\d+$/.test(h.name))));
+  if(command==='can') return result(frameCandidates(units));
   const declarations=units.flatMap(u=>u.declarations);
-  if(command==='variables') return result(declarations.filter(d=>!scope || scope===d.file || scope===d.object));
+  if(command==='io'||command==='execution'){
+    const key=command==='io'?'io':'tasks';
+    const report=await engine.inspectProject(key,true);
+    const section=report.sections[key];
+    const rows=section.items.flatMap<Record<string,unknown>>(r=>{
+      if(key==='io'){
+        const variable=String(r.variable||'').toUpperCase();
+        const address=String(r.manual_iec_address||'').toUpperCase();
+        const candidates=declarations.filter(d=>[d.name,d.object+'.'+d.name].some(n=>n.toUpperCase()===variable)
+          || (address && d.address?.toUpperCase()===address));
+        return [{...r,candidates:candidates.slice(0,10),matches:candidates.length}];
+      }
+      const programs=Array.isArray(r.programCandidates)?r.programCandidates:[];
+      if(!programs.length) return [{...r,entry:null}];
+      return programs.map(({call,paths},i)=>{
+        const entry=paths?.length===1 && units.some(u=>u.file===paths[0])?paths[0]:null;
+        const calls=entry?callChain(units,entry,depth):[];
+        return {task:r.path,order:i+1,call,entry,calls:calls.slice(0,30),limited:calls.length>30};
+      });
+    });
+    return page(rows,'IDE configuration and saved ST',{...info,coverage:section.status,configurationAt:report.capturedAt,issues:section.issues});
+  }
   if(command==='addresses'){
     const addresses=declarations.filter(d=>d.address && !d.address.includes('*'));
     const counts=new Map<string,number>();

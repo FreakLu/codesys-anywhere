@@ -28,7 +28,7 @@ type Token = {v:string; k:string; line:number};
 type Location = {file:string; object:string; line:number};
 type Declaration = Location & {name:string; type:string; initial:string; address:string; section:string};
 type Hit = Location & {name:string; access:'write'|'read'|'call'; inputs:string[]; conditions:string[]; expression:string};
-type Unit = {file:string; object:string; lines:string[]; declarations:Declaration[]; hits:Hit[]; issues:string[]; hash:string};
+type Unit = {file:string; object:string; declarations:Declaration[]; hits:Hit[]; issues:string[]; hash:string};
 const upper = (s:string) => s.toUpperCase();
 const identifier = /^[\p{L}_][\p{L}\p{N}_]*$/u;
 const keywords = new Set('TRUE FALSE AND OR XOR NOT MOD AND_THEN OR_ELSE THEN ELSE END_IF END_CASE DO END_FOR END_WHILE RETURN EXIT TO BY OF IF ELSIF CASE FOR WHILE REPEAT UNTIL END_REPEAT'.split(' '));
@@ -88,8 +88,12 @@ function parse(file:string, text:string, object:string, hash:string):Unit {
     }
     let level=0;
     const reads:string[]=[], writes:Hit[]=[];
+    const expression=join(a).slice(0,400);
+    const conditions=frames.slice(-12).map(f=>f.label.slice(0,250));
+    if(a.length>2048) {issues.push('Oversized statement at '+a[0].line);return;}
     for(let i=0;i<a.length;i++){
       const t=a[i];
+      const first=i;
       if(t.v==='('){level++;continue;}
       if(t.v===')'){level--;continue;}
       if(!identifier.test(t.v) || keywords.has(t.k) || a[i-1]?.v==='.') continue;
@@ -107,13 +111,15 @@ function parse(file:string, text:string, object:string, hash:string):Unit {
       }
       const next=a[i+1]?.v;
       if(level>0 && (next===':=' || next==='=>')) continue;
-      const access=next==='('? 'call' : next===':=' || a[i-1]?.v==='=>' ? 'write' : 'read';
-      const hit:Hit={...loc(t),name,access,conditions:frames.map(f=>f.label),inputs:[],expression:join(a).slice(0,400)};
+      const access=next==='('? 'call' : next===':=' || a[first-1]?.v==='=>' ? 'write' : 'read';
+      const hit:Hit={...loc(t),name,access,conditions,inputs:[],expression};
       hits.push(hit);
-      if(access==='write') writes.push(hit);
+      if(access==='write' || (access==='call' && declarations.some(d=>upper(d.name)===t.k))) writes.push(hit);
       else if(access==='read') reads.push(name);
     }
-    for(const hit of writes) hit.inputs=[...new Set(reads)];
+    const inputs=[...new Set(reads)].slice(0,64);
+    if(reads.length>64) issues.push('Input list limited at '+a[0].line);
+    for(const hit of writes) hit.inputs=inputs;
   }
   for(let i=0;i<tokens.length;i++){
     const t=tokens[i], key=t.k;
@@ -130,14 +136,14 @@ function parse(file:string, text:string, object:string, hash:string):Unit {
       const end=key==='CASE'?'OF':key==='WHILE'||key==='FOR'?'DO':'THEN';
       while(tokens[i+1] && tokens[i+1].k!==end && tokens[i+1].v!==';') statement.push(tokens[++i]);
       if(tokens[i+1]?.k===end) i++; else issues.push('Incomplete condition at '+t.line);
-      const label=key+' '+join(statement);
+      const label=key+' '+join(statement).slice(0,250);
       const prev=key==='ELSIF'?frames.pop():undefined;
       flush();
       const prior=prev?[...prev.prior,prev.label]:[];
       frames.push({kind:key==='ELSIF'?'IF':key,label,prior});
     }else if(key==='ELSE'){
       flush();const f=frames.at(-1);
-      if(f) f.label='ELSE after '+[...f.prior,f.label].join(' / ');
+      if(f) f.label='ELSE after '+[...f.prior,f.label].join(' / ').slice(0,220);
     }else if(key.startsWith('END_')){flush();frames.pop();}
     else if(key===':' && frames.at(-1)?.kind==='CASE'){
       const f=frames.at(-1)!;
@@ -146,11 +152,12 @@ function parse(file:string, text:string, object:string, hash:string):Unit {
   }
   flush();
   if(frames.length || section) issues.push('Incomplete control or declaration block');
-  return {file,object,lines,declarations,hits,issues:[...new Set(issues)],hash};
+  return {file,object,declarations,hits,issues:[...new Set(issues)],hash};
 }
 
 export function indexSources(root:string, names:Map<string,string>) {
   const units:Unit[]=[];
+  let totalHits=0;
   let bytes=0;
   function walk(dir:string){
     for(const ent of fs.readdirSync(dir,{withFileTypes:true}).sort((a,b)=>a.name.localeCompare(b.name))){
@@ -168,9 +175,11 @@ export function indexSources(root:string, names:Map<string,string>) {
       const key=JSON.stringify([root,file,object]);
       const prev=cache.get(key);
       const u=prev?.hash===hash?prev:parse(file,text,object,hash);
+      totalHits+=u.hits.length+u.declarations.length;
+      if(totalHits>300000) throw Error('Static index exceeds 300000 records');
       units.push(u);
       cache.set(key,u);
-      if(cache.size>512) cache.delete(cache.keys().next().value!);
+      if(cache.size>256) cache.delete(cache.keys().next().value!);
     }
   }
   walk(root);
@@ -178,8 +187,10 @@ export function indexSources(root:string, names:Map<string,string>) {
 }
 export function traceIndex(units:Unit[],variable:string,scope:string,direction:string,depth:number) {
   const declarations=units.flatMap(u=>u.declarations);
+  const exact=declarations.some(d=>upper(d.object+'.'+d.name)===upper(variable));
+  const rootName=exact?variable:variable.split(/[.[]/)[0];
   const roots=declarations.filter(d=> (!scope || d.file===scope || upper(d.object)===upper(scope)) &&
-    [d.name,d.object+'.'+d.name].some(n=>upper(n)===upper(variable)));
+    [d.name,d.object+'.'+d.name].some(n=>upper(n)===upper(rootName)));
   const id=(d:Declaration)=>d.file+'::'+upper(d.name);
   const byName=new Map<string,Declaration[]>();
   for(const d of declarations) {
@@ -199,7 +210,7 @@ export function traceIndex(units:Unit[],variable:string,scope:string,direction:s
     return '';
   }
   if(roots.length!==1) return {status:roots.length?'ambiguous':'not-found',items:roots};
-  const hits=units.flatMap(u=>u.hits).filter(h=>h.access!=='call').map(h=>({
+  const hits=units.flatMap(u=>u.hits).filter(h=>h.access!=='call'||h.inputs.length>0).map(h=>({
     ...h,symbol:resolve(h.file,h.name),sources:h.inputs.map(n=>resolve(h.file,n)).filter(Boolean)
   }));
   const items:(typeof hits[number]&{depth:number})[]=[];
@@ -209,7 +220,7 @@ export function traceIndex(units:Unit[],variable:string,scope:string,direction:s
     for(const key of frontier) seen.add(key);
     const next=new Set<string>();
     for(const h of hits){
-      if(direction==='references'?frontier.has(h.symbol):h.access==='write' &&
+      if(direction==='references'?frontier.has(h.symbol):h.access!=='read' &&
          (direction==='upstream'?frontier.has(h.symbol):h.sources.some(k=>frontier.has(k)))){
         items.push({...h,depth:level+1});
         if(direction!=='references') for(const k of direction==='upstream'?h.sources:[h.symbol])
@@ -244,3 +255,42 @@ export function callChain(units:Unit[],entry:string,depth:number) {
   return items;
 }
 
+
+// Compare explicit named CAN arguments only. Driver-specific positional conventions are unknown.
+export function frameCandidates(units:Unit[]) {
+  return units.flatMap(u=>u.hits.filter(h=>h.access==='call' && /can/i.test(h.name)).map(h=>{
+    const field=(keys:string)=>new RegExp('\\b(?:'+keys+')\\s*:=\\s*([\\w#]+)\\s*(?=,|\\))','i').exec(h.expression)?.[1];
+    const literal=field('ID|CAN_ID|COB_ID|MessageId');
+    const id=literal && /^(16#[0-9a-f]+|[0-9]+)$/i.test(literal)
+      ? Number(literal.replace(/^16#/,'0x')) : null;
+    const buffer=field('Data|Buffer|Payload');
+    const bits=buffer?u.hits.filter(b=>upper(b.name).startsWith(upper(buffer)+'[') && /\[\d+\]\.\d+$/.test(b.name))
+      .map(b=>({bit:b.name.slice(buffer.length),access:b.access,line:b.line})):[];
+    return {file:h.file,line:h.line,call:h.name,id,buffer,bits:bits.slice(0,100),limited:bits.length>100,
+      length:field('DLC|Length'),extended:field('Extended|IDE|ExtendedFrame'),
+      direction:/send|transmit|write|tx/i.test(h.name)?'tx':/receive|recv|read|rx/i.test(h.name)?'rx':'unknown'};
+  }));
+}
+
+export function compareFrames(local:Unit[],other:Unit[]) {
+  const tx=frameCandidates(local).filter(f=>f.direction==='tx');
+  return frameCandidates(other).filter(f=>f.direction==='rx').map(receiver=>{
+    const candidates=tx.filter(f=>receiver.id!==null && receiver.id===f.id);
+    const sender=candidates.length===1?candidates[0]:undefined;
+    const review:string[]=[];
+    if(!sender) review.push('No unique sender by literal ID');
+    else {
+      for(const key of ['length','extended'] as const){
+        if(sender[key] && receiver[key] && upper(sender[key])!==upper(receiver[key]))
+          review.push(key+' arguments differ');
+      }
+      if(!sender.limited && !receiver.limited && sender.buffer && receiver.buffer){
+        for(const b of receiver.bits.filter(b=>b.access==='read')){
+          if(!sender.bits.some(a=>a.bit===b.bit && a.access==='write'))
+            review.push('No explicit local bit write found for '+b.bit);
+        }
+      }
+    }
+    return {receiver,sender,review:[...new Set(review)]};
+  });
+}
