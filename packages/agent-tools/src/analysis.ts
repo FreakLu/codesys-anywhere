@@ -9,6 +9,7 @@ const commands = [
   ['calls','get_call_chain','Follow static POU and local function block calls from an entry name or file.','entry! depth'],
   ['source','read_source_range','Read saved ST by source-relative file and one-based start line.','file! start'],
   ['libraries','get_library_tree','Read bounded nested references and version risks from the open IDE project.','query'],
+  ['defaults','get_parameter_declarations','Find parameterlist declarations in exported library ST. Defaults only, not compiled values.','query'],
   ['parameters','get_library_parameters','Inspect library parameter names and readable scalar reference values. Compiled values remain unknown.','query'],
   ['addresses','analyze_addresses','Review explicit AT declarations and repeated literal addresses.','query'],
   ['compare','compare_projects','Compare saved ST by relative path against a second workspace.','other! query'],
@@ -46,7 +47,7 @@ function history(workspace:string, file:string){
   const lines=fs.readFileSync(safeFile(folder,file,/\.(csv|log)$/i),'utf8').replace(/^\uFEFF/,'').split(/\r?\n/);
   const csv=/\.csv$/i.test(file);
   if(csv && lines.shift()?.trim()!=='time,signal,value') throw Error('Expected time,signal,value CSV header');
-  const previous=new Map<string,string|null>();
+  const previous=new Map<string,{value:string|null;time:string}>();
   return lines.flatMap((line,i)=>{
     if(!line.trim()) return [];
     const row=i+(csv?2:1);
@@ -56,8 +57,9 @@ function history(workspace:string, file:string){
     const time=csv?parts[0]:parts[1], signal=csv?parts[1]:parts[2]+':'+parts[3];
     const value=csv?(parts[2].trim()||null):parts[4];
     const last=previous.get(signal);
-    previous.set(signal,value);
-    return [{row,time,signal,value,changed:last==null || value==null?null:last!==value}];
+    previous.set(signal,{value,time});
+    const delta=last && Number.isFinite(Number(time)) && Number.isFinite(Number(last.time))?Number(time)-Number(last.time):null;
+    return [{row,time,signal,value,delta,changed:last?.value==null || value==null?null:last.value!==value}];
   });
 }
 
@@ -75,7 +77,14 @@ export async function analyze(command:string, workspace:string, args:Record<stri
   const capturedAt=new Date().toISOString();
   function page(rows:unknown[],source:string,details:object={}){
     const found=query?rows.filter(row=>JSON.stringify(row).toLowerCase().includes(query)):rows;
-    const items=found.slice(offset,offset+limit);
+    const items:unknown[]=[];
+    let size=0;
+    for(const item of found.slice(offset,offset+limit)){
+      size+=JSON.stringify(item).length;
+      if(size>32000 && items.length) break;
+      if(size>32000) throw Error('Record exceeds 32000 characters. Narrow the source input.');
+      items.push(item);
+    }
     return {source,capturedAt,readOnly:true,...details,total:found.length,offset,items,
       nextOffset:offset+items.length<found.length?offset+items.length:null};
   }
@@ -100,13 +109,24 @@ export async function analyze(command:string, workspace:string, args:Record<stri
       versions.get(key)!.add(String(r.version));
     }
     const versionReview=[...versions].filter(([,set])=>set.size>1).map(([key,set])=>({key,versions:[...set]}));
+    const groups=new Map<string,Set<string>>();
+    for(const row of rows){
+      if(!Array.isArray(row.parameters)) continue;
+      for(const p of row.parameters){
+        if(p?.status!=='read'||p.referenceValue==null) continue;
+        const key=[row.path,row.company,row.title||row.name,p.name].join(' / ');
+        if(!groups.has(key)) groups.set(key,new Set());
+        groups.get(key)!.add(p.referenceValue);
+      }
+    }
+    const valueReview=[...groups].filter(([,set])=>set.size>1).slice(0,30).map(([key,set])=>({key,values:[...set]}));
     const result=rows.flatMap<Record<string,unknown>>(r=>{
       const {parameters,...lib}=r;
       if(command==='libraries') return [lib];
       return Array.isArray(parameters)&&parameters.length?parameters.map(parameter=>({...lib,parameter})):[{...lib,parameter:null}];
     });
     return page(result,report.source,{capturedAt:report.capturedAt,project:report.projectPath,coverage:section.status,
-      issues:section.issues,manual:section.manual,versionReview,compiledValuesVerified:false});
+      issues:section.issues,manual:section.manual,versionReview,valueReview,compiledValuesVerified:false});
   }
   const units=workspaceIndex(workspace);
   const info={files:units.length,issues:units.flatMap(u=>u.issues.map(issue=>({file:u.file,issue}))).slice(0,25),
@@ -145,6 +165,10 @@ export async function analyze(command:string, workspace:string, args:Record<stri
     });
     return page(rows,'IDE configuration and saved ST',{...info,coverage:section.status,configurationAt:report.capturedAt,issues:section.issues});
   }
+  if(command==='defaults') return result(declarations.filter(d=>d.parameterList).map(d=>({
+    ...d,initial:/password|secret|token|credential|key|passwd|pwd/i.test(d.name)?'redacted':d.initial,
+    compiledValue:null
+  })));
   if(command==='variables') return result(declarations.filter(d=>!scope || scope===d.file || scope===d.object));
   if(command==='addresses'){
     const addresses=declarations.filter(d=>d.address && !d.address.includes('*'));

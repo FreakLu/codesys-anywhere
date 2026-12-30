@@ -26,14 +26,15 @@ export function safeSourceRoot(workspace: string, source: string) {
 
 type Token = {v:string; k:string; line:number};
 type Location = {file:string; object:string; line:number};
-type Declaration = Location & {name:string; type:string; initial:string; address:string; section:string};
-type Hit = Location & {name:string; access:'write'|'read'|'call'; inputs:string[]; conditions:string[]; expression:string};
+type Declaration = Location & {name:string; type:string; initial:string; address:string; section:string;parameterList:boolean};
+type Hit = Location & {name:string; access:'write'|'read'|'call'; inputs:string[]; conditions:string[]; precedingBranches:string[]; expression:string};
 type Unit = {file:string; object:string; declarations:Declaration[]; hits:Hit[]; issues:string[]; hash:string};
 const upper = (s:string) => s.toUpperCase();
 const identifier = /^[\p{L}_][\p{L}\p{N}_]*$/u;
 const keywords = new Set('TRUE FALSE AND OR XOR NOT MOD AND_THEN OR_ELSE THEN ELSE END_IF END_CASE DO END_FOR END_WHILE RETURN EXIT TO BY OF IF ELSIF CASE FOR WHILE REPEAT UNTIL END_REPEAT'.split(' '));
 const join = (tokens:Token[]) => tokens.map(t=>t.v).join(' ');
 const cache = new Map<string,Unit>();
+let cachedRecords=0;
 
 // Preserve physical line numbers, even across nested block comments and strings.
 function lex(lines:string[], issues:string[]) {
@@ -52,11 +53,16 @@ function lex(lines:string[], issues:string[]) {
       if(pair==='(*'){nesting++; i+=2;continue;}
       if(nesting){if(pair==='*)'){nesting--; i+=2;}else i++; continue;}
       if(pair==='//') break;
-      if(c==='{'){pragma=true;i++;continue;}
+      if(c==='{'){
+        if(/^\{\s*attribute\s+['"]parameterlist['"]\s*\}/i.test(s.slice(i)))
+          tokens.push({v:'{parameterlist}',k:'{parameterlist}',line:n+1});
+        pragma=true;i++;continue;
+      }
       if(c==="'" || c==='"'){quote=c;i++;continue;}
       if(/\s/.test(c)){i++;continue;}
       word.lastIndex=i;
       const v=word.exec(s)?.[0] ?? c;
+      if(tokens.length>=200000) throw Error('ST file exceeds 200000 tokens');
       tokens.push({v,k:upper(v),line:n+1});
       i+=v.length;
     }
@@ -70,7 +76,7 @@ function parse(file:string, text:string, object:string, hash:string):Unit {
   const issues:string[]=[], declarations:Declaration[]=[], hits:Hit[]=[];
   const tokens=lex(lines,issues);
   const frames:{kind:string; label:string; prior:string[]}[]=[];
-  let section='', statement:Token[]=[];
+  let section='', statement:Token[]=[],parameterList=false;
   function flush(){
     const a=statement;
     statement=[];
@@ -81,7 +87,7 @@ function parse(file:string, text:string, object:string, hash:string):Unit {
       if(colon<1) return;
       const at=a.findIndex(t=>t.k==='AT'), eq=a.findIndex(t=>t.v===':=');
       for(const t of a.slice(0,at<0?colon:at)){
-        if(identifier.test(t.v)) declarations.push({...loc(t),name:t.v,section,
+        if(identifier.test(t.v)) declarations.push({...loc(t),name:t.v,section,parameterList,
           type:join(a.slice(colon+1,eq<0?undefined:eq)),initial:eq<0?'':join(a.slice(eq+1)),address:at<0?'':a[at+1]?.v});
       }
       return;
@@ -90,6 +96,7 @@ function parse(file:string, text:string, object:string, hash:string):Unit {
     const reads:string[]=[], writes:Hit[]=[];
     const expression=join(a).slice(0,400);
     const conditions=frames.slice(-12).map(f=>f.label.slice(0,250));
+    const precedingBranches=frames.flatMap(f=>f.prior).slice(-12);
     if(a.length>2048) {issues.push('Oversized statement at '+a[0].line);return;}
     for(let i=0;i<a.length;i++){
       const t=a[i];
@@ -112,7 +119,7 @@ function parse(file:string, text:string, object:string, hash:string):Unit {
       const next=a[i+1]?.v;
       if(level>0 && (next===':=' || next==='=>')) continue;
       const access=next==='('? 'call' : next===':=' || a[first-1]?.v==='=>' ? 'write' : 'read';
-      const hit:Hit={...loc(t),name,access,conditions,inputs:[],expression};
+      const hit:Hit={...loc(t),name,access,conditions,precedingBranches,inputs:[],expression};
       hits.push(hit);
       if(access==='write' || (access==='call' && declarations.some(d=>upper(d.name)===t.k))) writes.push(hit);
       else if(access==='read') reads.push(name);
@@ -123,10 +130,12 @@ function parse(file:string, text:string, object:string, hash:string):Unit {
   }
   for(let i=0;i<tokens.length;i++){
     const t=tokens[i], key=t.k;
+    if(frames.length>128) throw Error('Excessive ST block nesting');
+    if(key==='{parameterlist}'){parameterList=true;continue;}
     if(/^VAR(_(INPUT|OUTPUT|IN_OUT|GLOBAL|TEMP|STAT|EXTERNAL|INST|ACCESS|CONFIG))?$/.test(key) || key==='STRUCT'){
       statement=[];section=key;
       while(['RETAIN','PERSISTENT','NON_RETAIN','CONSTANT'].includes(tokens[i+1]?.k)) section+=' '+tokens[++i].k;
-    }else if(key==='END_VAR'||key==='END_STRUCT'){flush();section='';}
+    }else if(key==='END_VAR'||key==='END_STRUCT'){flush();section='';parameterList=false;}
     else if(t.v===';'){flush();}
     else if(section) statement.push(t);
     else if(['PROGRAM','FUNCTION','FUNCTION_BLOCK','METHOD','ACTION','PROPERTY','TYPE','END_PROGRAM','END_FUNCTION','END_FUNCTION_BLOCK','END_ACTION','END_METHOD','END_TYPE','END_PROPERTY'].includes(key)){
@@ -139,7 +148,7 @@ function parse(file:string, text:string, object:string, hash:string):Unit {
       const label=key+' '+join(statement).slice(0,250);
       const prev=key==='ELSIF'?frames.pop():undefined;
       flush();
-      const prior=prev?[...prev.prior,prev.label]:[];
+      const prior=prev?[...prev.prior,prev.label].slice(-12):[];
       frames.push({kind:key==='ELSIF'?'IF':key,label,prior});
     }else if(key==='ELSE'){
       flush();const f=frames.at(-1);
@@ -178,8 +187,16 @@ export function indexSources(root:string, names:Map<string,string>) {
       totalHits+=u.hits.length+u.declarations.length;
       if(totalHits>300000) throw Error('Static index exceeds 300000 records');
       units.push(u);
+      if(prev) cachedRecords-=prev.declarations.length+prev.hits.length;
+      cache.delete(key);
       cache.set(key,u);
-      if(cache.size>256) cache.delete(cache.keys().next().value!);
+      cachedRecords+=u.declarations.length+u.hits.length;
+      while(cache.size>512 || cachedRecords>100000){
+        const oldest=cache.keys().next().value!;
+        const evicted=cache.get(oldest)!;
+        cachedRecords-=evicted.declarations.length+evicted.hits.length;
+        cache.delete(oldest);
+      }
     }
   }
   walk(root);
@@ -187,8 +204,9 @@ export function indexSources(root:string, names:Map<string,string>) {
 }
 export function traceIndex(units:Unit[],variable:string,scope:string,direction:string,depth:number) {
   const declarations=units.flatMap(u=>u.declarations);
-  const exact=declarations.some(d=>upper(d.object+'.'+d.name)===upper(variable));
-  const rootName=exact?variable:variable.split(/[.[]/)[0];
+  const qualifiedName=variable.split(/[.[]/).slice(0,2).join('.');
+  const exact=declarations.some(d=>upper(d.object+'.'+d.name)===upper(qualifiedName));
+  const rootName=exact?qualifiedName:variable.split(/[.[]/)[0];
   const roots=declarations.filter(d=> (!scope || d.file===scope || upper(d.object)===upper(scope)) &&
     [d.name,d.object+'.'+d.name].some(n=>upper(n)===upper(rootName)));
   const id=(d:Declaration)=>d.file+'::'+upper(d.name);

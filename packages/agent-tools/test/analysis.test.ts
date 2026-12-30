@@ -132,3 +132,16 @@ it('joins task and I/O snapshots without asserting observed execution',async()=>
   expect((await query('execution')).items[0].entry).toBe('Main.st');
   expect((await query('io')).items[0].candidates[0].address).toBe('%MX4.0');
 });
+
+it('extracts parameter list defaults without accepting commented directives',async()=>{
+  put('Settings.st',"{attribute 'parameterlist'}\nVAR_GLOBAL CONSTANT\nPorts: INT := 8;\nEND_VAR");
+  put('Ignored.st',"// {attribute 'parameterlist'}\nVAR_GLOBAL CONSTANT\nPorts: INT := 1;\nEND_VAR");
+  const result=await query('defaults');
+  expect(result.total).toBe(1);
+  expect(result.items[0]).toMatchObject({name:'Ports',initial:'8',compiledValue:null});
+});
+it('measures intervals between exported CAN records of the same ID',async()=>{
+  fs.mkdirSync(path.join(ws,'evidence'));
+  fs.writeFileSync(path.join(ws,'evidence/f.log'),'(1.0) can0 123#00\n(1.5) can0 123#11\n');
+  expect((await query('history',{file:'f.log'})).items[1]).toMatchObject({delta:0.5,changed:true});
+});
