@@ -57,7 +57,7 @@ const commands = [
   [
     'parameters',
     'get_library_parameters',
-    'Inspect library parameter names and readable scalar reference values. Compiled values remain unknown.',
+    'Report every matching reference value with its chain and version. Check valueReview, coverage and nextOffset. Never choose a compiled value by reference order, depth or previous field experience.',
     'query',
   ],
   [
@@ -248,20 +248,26 @@ export async function analyze(command: string, workspace: string, args: Record<s
     const versionReview = [...versions]
       .filter(([, set]) => set.size > 1)
       .map(([key, set]) => ({ key, versions: [...set] }));
-    const groups = new Map<string, Set<string>>();
+    // Keep occurrences even when direct and nested references have the same version.
+    type Evidence = {chain: unknown; version: unknown; referenceValue: string};
+    const groups = new Map<string, Evidence[]>();
     for (const row of rows) {
       if (!Array.isArray(row.parameters)) continue;
       for (const p of row.parameters) {
         if (p?.status !== 'read' || p.referenceValue == null) continue;
         const key = [row.path, row.company, row.title || row.name, p.name].join(' / ');
-        if (!groups.has(key)) groups.set(key, new Set());
-        groups.get(key)!.add(p.referenceValue);
+        if (!groups.has(key)) groups.set(key, []);
+        groups.get(key)!.push({chain: row.chain, version: row.version ?? null, referenceValue: p.referenceValue});
       }
     }
-    const valueReview = [...groups]
-      .filter(([, set]) => set.size > 1)
-      .slice(0, 30)
-      .map(([key, set]) => ({ key, values: [...set] }));
+    const differences = [...groups].flatMap(([key, refs]) => {
+      const values = [...new Set(refs.map(ref => ref.referenceValue))];
+      if (values.length < 2) return [];
+      return [{key, values, references: refs.slice(0, 8), referencesTruncated: refs.length > 8}];
+    });
+    // Prioritize the requested parameter even if the snapshot contains many differences.
+    const relevant = differences.filter(d => !query || JSON.stringify(d).toLowerCase().includes(query));
+    const valueReview = relevant.slice(0, 30);
     const result = rows.flatMap<Record<string, unknown>>((r) => {
       const { parameters, ...lib } = r;
       if (command === 'libraries') return [lib];
@@ -277,6 +283,8 @@ export async function analyze(command: string, workspace: string, args: Record<s
       manual: section.manual,
       versionReview,
       valueReview,
+      valueReviewTruncated: relevant.length > valueReview.length,
+      interpretation: 'Report each reference value with its dependency path. Compiled value unknown. Do not select a winner. Partial coverage can omit other references.',
       compiledValuesVerified: false,
     });
   }

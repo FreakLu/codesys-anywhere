@@ -118,7 +118,7 @@ it('preserves conflicting references without claiming compile-time values', asyn
     path: 'Manager',
     title: 'Sample',
     chain: [version],
-    parameters: [{ name: 'Count', referenceValue: version, compiledValue: null }],
+    parameters: [{ name: 'Count', status: 'read', referenceValue: version, compiledValue: null }],
   }));
   vi.spyOn(ThreeWaySyncEngine.prototype, 'inspectProject').mockResolvedValue({
     source: 'fixture',
@@ -130,6 +130,17 @@ it('preserves conflicting references without claiming compile-time values', asyn
   expect(data.versionReview[0].versions).toEqual(['3', '6']);
   expect(data.items).toHaveLength(2);
   expect(data.compiledValuesVerified).toBe(false);
+  items[0].version = items[1].version = '1.0';
+  items[0].chain = ['Sample'];
+  items[1].chain = ['Parent', 'Sample'];
+  const first = await query('parameters', { query: 'Count', limit: 1 });
+  expect(first.nextOffset).toBe(1);
+  expect(first.versionReview).toEqual([]);
+  expect(first.valueReview[0].references).toEqual([
+    {chain:['Sample'],version:'1.0',referenceValue:'3'},
+    {chain:['Parent','Sample'],version:'1.0',referenceValue:'6'},
+  ]);
+  expect(first.compiledValuesVerified).toBe(false);
 });
 
 it('identifies a missing explicit bit write and mismatched DLC', async () => {
