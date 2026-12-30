@@ -96,8 +96,8 @@ export class CodesysAgentToolService {
     const ws = this.resolveWorkspace(args?.workspace);
     const engine = new ThreeWaySyncEngine(ws);
     const config = engine.getConfig();
-    const state = engine.getState();
     const heartbeat = engine.transport.getHeartbeat();
+    const state = engine.presentationState(heartbeat);
     const objectMap = engine.getObjectMap();
 
     return {
