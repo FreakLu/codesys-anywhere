@@ -804,6 +804,10 @@ export class ThreeWaySyncEngine {
     if (options?.automatic && this.getState().gitPause?.reason==='interrupted') throw new GitPaused('interrupted');
     const diskRawFiles = walkStFiles(this.getSourceRoot(config));
     const start = this.capture(diskRawFiles);
+    // A reviewer is approving this particular plan, never a future sync
+    // with a different checkout or a different IDE snapshot.
+    if (options?.reviewToken && this.getState().gitPause?.review?.token!==options.reviewToken)
+      throw new GitPaused('changed');
     if (!this.gitStore.hasBaseline()) {
       if (this.getState().baseCommitSha || this.getObjectMap().projectFile) {
         this.failClosed('BASELINE_MISMATCH: missing Git reference. Import into a new workspace.');
@@ -835,6 +839,7 @@ export class ThreeWaySyncEngine {
     }
 
     const expectedProjectPath = this.boundProject();
+    if (options?.reviewToken && !this.transport.isAgentOnline()) throw new GitPaused('changed');
     // 1. Check heartbeat / live status
     if (!this.transport.isAgentOnline()) {
       const queued = this.computeLocalPendingRelPaths(config);
@@ -1303,15 +1308,15 @@ export class ThreeWaySyncEngine {
 
     // No changes on either side until the entire plan has passed review.
     this.recheck(start);
-    if (options?.currentDirtyBuffers?.().size) {
-      if (options.automatic) return defer();
+    if (dirtyBuffers.size || options?.currentDirtyBuffers?.().size) {
+      if (options?.automatic) return defer();
       throw new GitPaused('changed');
     }
-    if (options?.reviewToken && (Object.keys(nextConflicts).length || dirtyBuffers.size))
-      throw new GitPaused('changed');
     const remove=deletesToIde.map(d=>objectMap.objectsByGuid[d.guid].relPath);
     const create=createsToIde.map(c=>c.relPath);
     const external=create.some(rel=>this.requestedCreates.get(rel)!==diskRawFiles.get(rel));
+    // A rename becomes delete + create. Keep the existing GUID until review.
+    // The token includes the full IDE read, even when other rows conflict.
     if (external || remove.some(rel=>rel!==explicitDelete)) {
       const token=fingerprint([start,prevState.baseCommitSha,expectedProjectPath,create,remove,
         [...ideByGuid.entries()].sort(([a],[b])=>a.localeCompare(b))]);

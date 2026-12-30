@@ -451,6 +451,12 @@ describe('ThreeWaySyncEngine & AutoSyncScheduler', () => {
     git('merge','--ff-only','feature');
     await engine.sync({automatic:true});
     expect(current()).toContain('feature');
+    git('switch','--detach','HEAD~1');
+    await engine.sync({automatic:true});
+    expect(current()).toContain('original');
+    git('switch','trunk');
+    await engine.sync({automatic:true});
+    expect(current()).toContain('feature');
     git('revert','--no-edit','HEAD');
     await engine.sync({automatic:true});
     expect(current()).toContain('original');
@@ -481,6 +487,26 @@ describe('ThreeWaySyncEngine & AutoSyncScheduler', () => {
     expect(current()).toContain(diverged?'separate IDE edit':'resolved');
     expect(engine.getState().gitPause).toBeUndefined();
     scheduler.dispose();
+  },15000);
+
+  it('does not import a staged intermediate rebase resolution',async()=>{
+    const {engine,git,edit,current,base}=await gitFixture();
+    git('switch','-c','topic');
+    edit('// topic');
+    git('commit','-am','测试主题分支');
+    git('switch','trunk');
+    edit('// trunk');
+    git('commit','-am','测试变基目标');
+    git('switch','topic');
+    expect(()=>git('rebase','trunk')).toThrow();
+    edit('// rebased');
+    git('add','src');
+    await expect(engine.sync({automatic:true})).rejects.toThrow(/GIT_PAUSED\/busy/);
+    expect(engine.gitStore.getBaselineCommitSha()).toBe(base);
+    expect(current()).toContain('original');
+    git('-c','core.editor=true','rebase','--continue');
+    await engine.sync({automatic:true});
+    expect(current()).toContain('rebased');
   },15000);
 
   it('detects unmerged index entries without MERGE_HEAD and rejects leftover markers',async()=>{

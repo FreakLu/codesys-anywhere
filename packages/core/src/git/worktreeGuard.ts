@@ -36,8 +36,9 @@ function gitDir(root:string) {
   return path.resolve(root,match[1]);
 }
 
+// REBASE_HEAD can survive a completed rebase. The two state directories indicate active work.
 const operations=['index.lock','HEAD.lock','MERGE_HEAD','CHERRY_PICK_HEAD','REVERT_HEAD',
-  'REBASE_HEAD','rebase-merge','rebase-apply','sequencer','BISECT_START'];
+  'rebase-merge','rebase-apply','sequencer','BISECT_START'];
 function checkLocks(dir:string) {
   if(operations.some(name=>fs.existsSync(path.join(dir,name))))throw new GitPaused('busy');
 }
