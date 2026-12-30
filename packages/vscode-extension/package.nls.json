@@ -41,5 +41,7 @@
   "codesysAnywhere.toggleRuntime": "Show or hide runtime files",
   "codesysAnywhere.problems": "View build problems",
   "codesysAnywhere.nativeSections": "Use separate resizable VS Code views instead of the compact sidebar.",
-  "codesysAnywhere.showOnStartup": "Open the CODESYS Anywhere sidebar when a configured workspace opens."
+  "codesysAnywhere.showOnStartup": "Open the CODESYS Anywhere sidebar when a configured workspace opens.",
+  "codesysAnywhere.checkUpdateBridge": "Check & Update CODESYS Bridge",
+  "codesysAnywhere.checkGit": "Check Git Environment"
 }

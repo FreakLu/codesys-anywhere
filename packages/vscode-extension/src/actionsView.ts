@@ -6,6 +6,8 @@ type Entry = [string,string,string?,string?];
 export function actionEntries(tools:boolean) {
   const entries:Entry[] = tools ? [
     ['Bridge information','plug','bridgeInfo'],
+    ['Check and update Bridge','cloud-download','checkUpdateBridge'],
+    ['Check Git environment','git-branch','checkGit'],
     ['View log','output','showOutput'],
     ['Copy MCP configuration','copy','copyMcpConfig'],
     ['Sync settings','settings-gear','settings'],

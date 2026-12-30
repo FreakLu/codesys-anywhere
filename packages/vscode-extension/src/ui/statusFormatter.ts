@@ -1,5 +1,5 @@
 import {tr,translateStatus} from './language';
-import { AgentHeartbeat, EngineRuntimeState } from '@codesys-anywhere/core';
+import { AgentHeartbeat, EngineRuntimeState, evaluateHeartbeatProtocol } from '@codesys-anywhere/core';
 
 export interface StatusBarPresentation {
   syncText: string;
@@ -26,7 +26,7 @@ export function indicators(s: EngineRuntimeState, hb: AgentHeartbeat | null, bui
       pause==='baseline'||pause==='interrupted'||pause==='markers'||pause==='conflict'?'rose':'amber')
     : count || s.syncState === 'conflict' ? lamp('CONFLICT [' + count + ']', 'rose')
     : hb?.projectOpen && hb.plcOnline !== false ? lamp((hb.plcOnline ? 'PLC-LOCKED' : 'PLC UNKNOWN') + suffix, 'orange')
-    : hb?.projectOpen && hb.writeCompatible !== true ? lamp('READ ONLY', 'orange')
+    : hb?.projectOpen && (hb.writeCompatible !== true || !evaluateHeartbeatProtocol(hb).protocolCompatible) ? lamp('READ ONLY', 'orange')
     : mismatch ? lamp('WRONG TARGET', 'rose')
     : s.syncState === 'error' ? lamp('ERROR', 'rose')
     : hb && s.syncState === 'syncing' ? lamp('SYNCING', 'cyan')

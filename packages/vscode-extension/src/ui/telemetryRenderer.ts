@@ -4,6 +4,7 @@ import path from 'node:path';
 import {
   AgentHeartbeat,
   EngineRuntimeState,
+  evaluateHeartbeatProtocol,
   WorkspaceConfig,
 } from '@codesys-anywhere/core';
 
@@ -49,7 +50,7 @@ export function primaryAction(snap:TelemetryViewSnapshot):[string,string] {
   if (snap.busy || (h && s.syncState==='syncing')) return ['','Syncing…'];
   if (s.syncState==='git_paused') {
     if(!h?.projectOpen||snap.mismatch)return ['connect','Open CODESYS project'];
-    if(h.plcOnline!==false||h.writeCompatible!==true)return ['capabilities','Check environment'];
+    if(h.plcOnline!==false||h.writeCompatible!==true||!evaluateHeartbeatProtocol(h).protocolCompatible)return ['capabilities','Check environment'];
     if(snap.dirty)return ['','Save ST to continue'];
     if(s.gitPause?.reason==='review')return ['syncNow','Review object changes'];
     if(s.gitPause?.reason==='conflict')return ['workbench.view.scm','Resolve in Source Control'];
@@ -58,13 +59,13 @@ export function primaryAction(snap:TelemetryViewSnapshot):[string,string] {
   }
   const count=Object.keys(s.conflicts).length;
   if (count===1 && snap.draftHint==='Draft saved · awaiting application' &&
-      h?.projectOpen && h.plcOnline===false && h.writeCompatible===true && !snap.mismatch &&
+      h?.projectOpen && h.plcOnline===false && h.writeCompatible===true && evaluateHeartbeatProtocol(h).protocolCompatible && !snap.mismatch &&
       s.baseCommitSha && snap.config.projectFile && !snap.dirty) return ['applyMerge','Apply merge result'];
   if (count) return ['review','Review conflicts'];
   if (!snap.config.projectFile) return ['openProject','Choose working copy'];
   if (!h) return ['connect','Open CODESYS project'];
   if (h.projectOpen && h.plcOnline===true) return ['','Writes paused · edit offline'];
-  if (h.projectOpen && (h.plcOnline!==false || h.writeCompatible!==true)) return ['capabilities','Check environment'];
+  if (h.projectOpen && (h.plcOnline!==false || h.writeCompatible!==true || !evaluateHeartbeatProtocol(h).protocolCompatible)) return ['capabilities','Check environment'];
   if (!h.projectOpen || !s.baseCommitSha || snap.mismatch) return ['connect','Open CODESYS project'];
   if (snap.dirty) return ['','Save ST to continue'];
   if (s.syncState==='error') return ['diagnose','Diagnose project'];
@@ -131,6 +132,7 @@ function project(snap:TelemetryViewSnapshot) {
   const localTone = h || tone!=='standby' ? tone : s.baseCommitSha ? 'local' : 'standby';
   const switchLabel = tr(config.projectFile?'Switch project':'Choose project');
   const canSync = !!h?.projectOpen && h.plcOnline===false && h.writeCompatible===true &&
+    evaluateHeartbeatProtocol(h).protocolCompatible &&
     !!config.projectFile && !working && !snap.dirty && !!s.baseCommitSha && !snap.mismatch && !conflicts.length;
   const syncHelp = tr(canSync?'Sync saved ST changes between VS Code and CODESYS':'Check the connection, save ST and resolve any write restrictions first.');
   const pause=s.gitPause;

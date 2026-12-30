@@ -251,6 +251,16 @@
         "command": "codesysAnywhere.problems",
         "title": "%codesysAnywhere.problems%",
         "category": "CODESYS Anywhere"
+      },
+      {
+        "command": "codesysAnywhere.checkUpdateBridge",
+        "title": "%codesysAnywhere.checkUpdateBridge%",
+        "category": "CODESYS Anywhere"
+      },
+      {
+        "command": "codesysAnywhere.checkGit",
+        "title": "%codesysAnywhere.checkGit%",
+        "category": "CODESYS Anywhere"
       }
     ],
     "menus": {

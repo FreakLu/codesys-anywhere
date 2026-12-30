@@ -1,10 +1,15 @@
-import {execFileSync} from 'node:child_process';
 import { tr } from './ui/language';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import * as vscode from 'vscode';
-import { CONFIG_REL_PATH, checkDestination, importProjectCopy } from '@codesys-anywhere/core';
+import {
+  CONFIG_REL_PATH,
+  checkDestination,
+  checkGitEnvironment,
+  GitEnvironmentReport,
+  importProjectCopy,
+} from '@codesys-anywhere/core';
 
 async function chooseFolder(label: string): Promise<string | undefined> {
   const picked = await vscode.window.showOpenDialog({
@@ -12,6 +17,58 @@ async function chooseFolder(label: string): Promise<string | undefined> {
     defaultUri: vscode.Uri.file(os.homedir()), openLabel: label,
   });
   return picked?.[0]?.fsPath;
+}
+
+async function ensureGitReady(workspaceRoot?: string): Promise<boolean> {
+  for (;;) {
+    const report: GitEnvironmentReport = checkGitEnvironment({ workspaceRoot });
+    if (report.available) {
+      return true;
+    }
+    const detailLines: string[] = [];
+    if (report.detectedUnrefreshedPath) {
+      detailLines.push(tr('Detected Git executable: ') + report.detectedUnrefreshedPath);
+    }
+    if (report.safeDirectoryCommand) {
+      detailLines.push(tr('Verify ownership before running:'));
+      detailLines.push(report.safeDirectoryCommand);
+    }
+    if (report.installGuide) {
+      detailLines.push(...report.installGuide.steps);
+    } else if (report.nextStep) {
+      detailLines.push(report.nextStep);
+    }
+
+    const actions: string[] = [tr('Recheck Git')];
+    if (report.status === 'not_installed' && report.installGuide?.downloadUrl) {
+      actions.unshift(tr('Download Git'));
+    }
+    if (report.safeDirectoryCommand) {
+      actions.unshift(tr('Copy trust command'));
+    }
+
+    const choice = await vscode.window.showWarningMessage(
+      tr(report.message),
+      { modal: true, detail: detailLines.join('\n') },
+      ...actions
+    );
+    if (!choice) {
+      return false;
+    }
+    if (choice === tr('Download Git') && report.installGuide?.downloadUrl) {
+      await vscode.env.openExternal(vscode.Uri.parse(report.installGuide.downloadUrl));
+      continue;
+    }
+    if (choice === tr('Copy trust command') && report.safeDirectoryCommand) {
+      await vscode.env.clipboard.writeText(report.safeDirectoryCommand);
+      void vscode.window.showInformationMessage(tr('Trust command copied. Run it after verifying ownership, then recheck.'));
+      continue;
+    }
+    if (choice === tr('Recheck Git')) {
+      continue;
+    }
+    return false;
+  }
 }
 
 export type StartMode = 'copy' | 'template' | 'new' | 'resume' | 'separate';
@@ -53,8 +110,8 @@ export async function getStarted(context: vscode.ExtensionContext, mode?: StartM
     await vscode.commands.executeCommand('vscode.openFolder', vscode.Uri.file(root), true);
     return;
   }
-  // Preflight before creating the destination or copying a project.
-  execFileSync('git',['--version'],{stdio:'pipe'});
+  // Preflight Git environment with clear OS-specific guidance and Recheck before creating anything.
+  if (!(await ensureGitReady(current))) return;
   if (choice.id === 'new') {
     const ready = await vscode.window.showInformationMessage(
       tr('In Windows CODESYS use File → New Project, select your controller and ST, then save and close the project. Choose any location visible to this computer.'),

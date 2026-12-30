@@ -158,3 +158,14 @@ it('distinguishes Git waiting, structural review and interrupted writes without 
     expect(primaryAction({...snap,heartbeat:{...heartbeat,plcOnline:true}})[0]).toBe('capabilities');
   }
 });
+
+it('blocks writes and falls back to Check environment when Bridge protocol is incompatible', () => {
+  const incompatSnap: TelemetryViewSnapshot = {
+    ...base,
+    heartbeat: { ...heartbeat, protocolVersion: 2 },
+  };
+  expect(primaryAction(incompatSnap)[0]).toBe('capabilities');
+  const html = renderTelemetryHtml(incompatSnap);
+  expect(html).toContain('READ ONLY');
+  expect(html).toMatch(/data-command="syncNow"[^>]*disabled/);
+});

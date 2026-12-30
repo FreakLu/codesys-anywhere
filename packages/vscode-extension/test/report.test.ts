@@ -83,3 +83,63 @@ it('shows declaration choices, excludes dirty buffers and escapes ST in trace de
   expect(analysisHtml(query,{...page,items:[{expression:'<img>',conditions:['x < y']}]})).toContain('x &lt; y');
   expect(analysisHtml(query,{...page,items:[],resolution:'not-found'})).toContain('Declaration not found');
 });
+
+it('renders Bridge three-version status, reload instructions, and Git guidance cleanly in capabilities report', () => {
+  configureLanguage('zh-CN');
+  try {
+    const html = renderReport('capabilities', {
+      online: true,
+      ide: '3.5.15.0',
+      bridge: '0.6.0',
+      stWriteEligible: true,
+      bridgeStatus: {
+        state: 'restart_required',
+        clientVersion: '0.8.0',
+        bundledVersion: '0.8.0',
+        deployedVersion: '0.8.0',
+        runningVersion: '0.6.0',
+        deployedComplete: true,
+        runningOnline: true,
+        runningPid: 8888,
+        protocolCompatible: true,
+        runningProtocolVersion: 1,
+        bundledProtocolVersion: 1,
+        supportedProtocolRange: [1, 1],
+        compatibilityReasons: [],
+        missingRequiredCapabilities: [],
+        missingOptionalCapabilities: [],
+        writeAllowed: true,
+        upgradeAvailable: false,
+        reloadRequired: true,
+        launchRequired: false,
+        bridgeNewer: false,
+        canAutoDowngrade: false,
+        targetBridgeDir: '/ws/.codesys-anywhere/bridge',
+        daemonScriptPath: '/ws/.codesys-anywhere/bridge/codesys_anywhere_daemon.py',
+        launcherScriptPath: '/ws/.codesys-anywhere/bridge/start_codesys_daemon.bat',
+        windowsDaemonScriptPath: 'Z:\\ws\\.codesys-anywhere\\bridge\\codesys_anywhere_daemon.py',
+        reloadSteps: ['Run <script> in CODESYS'],
+        nextStep: 'Reload Bridge in CODESYS',
+      },
+      git: {
+        status: 'dubious_ownership',
+        available: false,
+        version: '2.47.0',
+        platform: 'win32',
+        repositoryPath: '//Mac/Home/ws',
+        safeDirectoryCommand: "git config --global --add safe.directory '%(prefix)///Mac/Home/ws'",
+        message: 'Git blocked this folder.',
+        nextStep: 'Verify ownership.',
+      },
+    });
+    expect(html).toContain('script-src \'nonce-');
+    expect(html).toContain('需要在 CODESYS 中重新加载 Bridge');
+    expect(html).toContain('复制重载脚本路径');
+    expect(html).toContain('复制信任命令');
+    expect(html).toContain('重新检测 Git');
+    expect(html).toContain('&lt;script&gt;');
+    expect(html).not.toContain('<script> in CODESYS');
+  } finally {
+    configureLanguage('en');
+  }
+});
