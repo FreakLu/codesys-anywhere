@@ -224,3 +224,24 @@ it('separates branch dependencies from data and follows interlocks', async () =>
     'Result',
   );
 });
+
+it('tracks subscript reads on both sides and excludes formal argument labels', async () => {
+  put('Slots.st', `PROGRAM Slots
+VAR
+  Slot: INT;
+  Payload, Positions: ARRAY[0..7] OF INT;
+END_VAR
+Payload[Slot] := Payload[Positions[Slot]] + 1;
+Process(Slot := Slot);
+IF Payload[Slot] > 0 THEN
+  Slot := 0;
+END_IF`);
+  const refs = await query('references', { variable: 'Slot' });
+  expect(refs.items.map((h: any) => [h.line, h.access])).toEqual([
+    [6, 'read'], [6, 'read'], [7, 'read'], [8, 'read'], [9, 'write'],
+  ]);
+  const trace = await query('trace', { variable: 'Payload' });
+  expect(trace.items[0].inputs).toContain('Slot');
+  expect(trace.items[0].inputs).toContain('Positions');
+  expect(trace.items[0].name).toBe('Payload[Slot]');
+});

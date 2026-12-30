@@ -203,9 +203,30 @@ function parse(file: string, text: string, object: string, hash: string): Unit {
           i += 2;
         } else if (a[i + 1].v === '[') {
           let end = i + 2;
-          while (end < a.length && a[end].v !== ']') end++;
+          let nesting = 1;
+          for (; end < a.length; end++) {
+            if (a[end].v === '[') nesting++;
+            if (a[end].v === ']' && --nesting === 0) break;
+          }
+          if (nesting) issues.push('Unclosed index at ' + t.line);
           const index = a.slice(i + 2, end);
           if (index.some((v) => identifier.test(v.v))) issues.push('Dynamic index at ' + t.line);
+          // A subscript is read even on the left side of an assignment.
+          // Track its inputs without pretending to know which element was accessed.
+          for (let j = 0; j < index.length; j++) {
+            const token = index[j];
+            if (!identifier.test(token.v) || keywords.has(token.k) || index[j - 1]?.v === '.') continue;
+            let ref = token.v;
+            while (index[j + 1]?.v === '.' && index[j + 2]) {
+              ref += '.' + index[j + 2].v;
+              j += 2;
+            }
+            const next = index[j + 1]?.v;
+            if (next === ':=' || next === '=>') continue;
+            const access = next === '(' ? 'call' : 'read';
+            hits.push({ ...loc(token), name: ref, access, conditions, guards, precedingBranches, inputs: [], expression });
+            if (access === 'read') reads.push(ref);
+          }
           name += '[' + index.map((v) => v.v).join('') + ']';
           i = end;
         } else break;
