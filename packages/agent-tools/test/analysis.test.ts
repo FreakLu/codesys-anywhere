@@ -1,18 +1,22 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
-import { afterEach,beforeEach,expect,it,vi } from 'vitest';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { ThreeWaySyncEngine } from '@codesys-anywhere/core';
 import { CodesysMcpServer, CodesysAgentToolService, runCli } from '../src';
-import {analyze} from '../src/analysis';
+import { analyze } from '../src/analysis';
 
-let ws:string;
-function put(file:string,s:string){fs.writeFileSync(path.join(ws,'src',file),s);}
-beforeEach(()=>{
-  ws=fs.mkdtempSync(path.join(os.tmpdir(),'offline ST 样例-'));
-  fs.mkdirSync(path.join(ws,'src'));
-  put('Signals.st','VAR_GLOBAL RETAIN\n  Request AT %MX4.0 : BOOL := TRUE;\nEND_VAR');
-  put('Main.st',`PROGRAM Main
+let ws: string;
+function put(file: string, s: string) {
+  fs.writeFileSync(path.join(ws, 'src', file), s);
+}
+beforeEach(() => {
+  ws = fs.mkdtempSync(path.join(os.tmpdir(), 'offline ST 样例-'));
+  fs.mkdirSync(path.join(ws, 'src'));
+  put('Signals.st', 'VAR_GLOBAL RETAIN\n  Request AT %MX4.0 : BOOL := TRUE;\nEND_VAR');
+  put(
+    'Main.st',
+    `PROGRAM Main
 VAR
   Output, Enable : BOOL;
   Delay : TON;
@@ -28,84 +32,120 @@ END_IF
 Delay(IN := Output, PT := T#2s);
 Aux();
 Log('Output := TRUE'); // Output
-`);
-  put('Aux.st','PROGRAM Aux\nVAR\nOutput : BOOL;\nEND_VAR\nOutput := TRUE;');
+`,
+  );
+  put('Aux.st', 'PROGRAM Aux\nVAR\nOutput : BOOL;\nEND_VAR\nOutput := TRUE;');
 });
-afterEach(()=>{vi.restoreAllMocks();fs.rmSync(ws,{recursive:true,force:true});});
-async function query(command:string,args:Record<string,unknown>={}):Promise<any>{return analyze(command,ws,args);}
-it('disambiguates locals and ignores comments, strings and named arguments',async()=>{
-  expect((await query('references',{variable:'Output'})).resolution).toBe('ambiguous');
-  const result=await query('references',{variable:'output',scope:'Main'});
-  expect(result.items.map((h:any)=>h.line)).toEqual([9,12,14]);
+afterEach(() => {
+  vi.restoreAllMocks();
+  fs.rmSync(ws, { recursive: true, force: true });
+});
+async function query(command: string, args: Record<string, unknown> = {}): Promise<any> {
+  return analyze(command, ws, args);
+}
+it('disambiguates locals and ignores comments, strings and named arguments', async () => {
+  expect((await query('references', { variable: 'Output' })).resolution).toBe('ambiguous');
+  const result = await query('references', { variable: 'output', scope: 'Main' });
+  expect(result.items.map((h: any) => h.line)).toEqual([9, 12, 14]);
   expect(result.multipleWriterCandidates).toBe(true);
   expect(result.items[1].conditions).toContain('ELSIF Buffer [ 2 ] . 3');
   expect(result.items[2].access).toBe('read');
 });
-it('tracks qualified globals and updates the index after edits',async()=>{
-  const result=await query('trace',{variable:'Request',direction:'downstream'});
+it('tracks qualified globals and updates the index after edits', async () => {
+  const result = await query('trace', { variable: 'Request', direction: 'downstream' });
   expect(result.items[0].name).toBe('Output');
-  expect(result.declaration).toMatchObject({initial:'TRUE',section:'VAR_GLOBAL RETAIN',address:'%MX4.0'});
-  put('Signals.st','VAR_GLOBAL\nChanged: BOOL;\nEND_VAR');
-  expect((await query('trace',{variable:'Request'})).resolution).toBe('not-found');
+  expect(result.declaration).toMatchObject({
+    initial: 'TRUE',
+    section: 'VAR_GLOBAL RETAIN',
+    address: '%MX4.0',
+  });
+  put('Signals.st', 'VAR_GLOBAL\nChanged: BOOL;\nEND_VAR');
+  expect((await query('trace', { variable: 'Request' })).resolution).toBe('not-found');
 });
-it('follows calls and stops cycles',async()=>{
-  put('Aux.st','PROGRAM Aux\nMain();');
-  const result=await query('calls',{entry:'Main',depth:8});
-  expect(result.items.map((x:any)=>x.target)).toContain('Aux.st');
-  expect(result.items.filter((x:any)=>x.target==='Main.st')).toHaveLength(1);
+it('follows calls and stops cycles', async () => {
+  put('Aux.st', 'PROGRAM Aux\nMain();');
+  const result = await query('calls', { entry: 'Main', depth: 8 });
+  expect(result.items.map((x: any) => x.target)).toContain('Aux.st');
+  expect(result.items.filter((x: any) => x.target === 'Main.st')).toHaveLength(1);
 });
-it('paginates identical MCP and CLI results',async()=>{
-  const mcp=new CodesysMcpServer(ws);
-  const reply:any=await mcp.handleJsonRpcMessage({id:3,jsonrpc:'2.0',method:'tools/call',params:{
-    name:'codesys_search_variables',arguments:{limit:1}}});
-  const data=JSON.parse(reply.result.content[0].text);
-  let stdout='';
-  expect(await runCli(['variables','--workspace',ws,'--limit','1','--json'],{stdout:s=>stdout=s,stderr:()=>{}})).toBe(0);
+it('paginates identical MCP and CLI results', async () => {
+  const mcp = new CodesysMcpServer(ws);
+  const reply: any = await mcp.handleJsonRpcMessage({
+    id: 3,
+    jsonrpc: '2.0',
+    method: 'tools/call',
+    params: {
+      name: 'codesys_search_variables',
+      arguments: { limit: 1 },
+    },
+  });
+  const data = JSON.parse(reply.result.content[0].text);
+  let stdout = '';
+  expect(
+    await runCli(['variables', '--workspace', ws, '--limit', '1', '--json'], {
+      stdout: (s) => (stdout = s),
+      stderr: () => {},
+    }),
+  ).toBe(0);
   expect(data.items).toEqual(JSON.parse(stdout).data.items);
   expect(data.nextOffset).toEqual(1);
-  await expect(query('variables',{limit:101})).rejects.toThrow();
+  await expect(query('variables', { limit: 101 })).rejects.toThrow();
 });
-it('rejects untrusted paths and non-ST files',async()=>{
-  await expect(query('source',{file:'../a.st'})).rejects.toThrow();
-  await expect(query('source',{file:'config.json'})).rejects.toThrow();
-  fs.writeFileSync(path.join(ws,'outside.st'),'private');
-  await expect(new CodesysAgentToolService(ws).readObject({target:'../outside.st'})).rejects.toThrow();
-  if(process.platform!=='win32'){
-    fs.symlinkSync(path.join(ws,'outside.st'),path.join(ws,'src/link.st'));
-    await expect(query('source',{file:'link.st'})).rejects.toThrow();
+it('rejects untrusted paths and non-ST files', async () => {
+  await expect(query('source', { file: '../a.st' })).rejects.toThrow();
+  await expect(query('source', { file: 'config.json' })).rejects.toThrow();
+  fs.writeFileSync(path.join(ws, 'outside.st'), 'private');
+  await expect(new CodesysAgentToolService(ws).readObject({ target: '../outside.st' })).rejects.toThrow();
+  if (process.platform !== 'win32') {
+    fs.symlinkSync(path.join(ws, 'outside.st'), path.join(ws, 'src/link.st'));
+    await expect(query('source', { file: 'link.st' })).rejects.toThrow();
     await expect(query('variables')).rejects.toThrow();
   }
 });
-it('retains zero and missing samples separately',async()=>{
-  fs.mkdirSync(path.join(ws,'evidence'));
-  fs.writeFileSync(path.join(ws,'evidence/sample.csv'),'time,signal,value\n1,X,0\n2,X,1\n3,X,\n');
-  const {items}=await query('history',{file:'sample.csv'});
-  expect(items.map((r:any)=>r.value)).toEqual(['0','1',null]);
-  expect(items.map((r:any)=>r.changed)).toEqual([null,true,null]);
+it('retains zero and missing samples separately', async () => {
+  fs.mkdirSync(path.join(ws, 'evidence'));
+  fs.writeFileSync(path.join(ws, 'evidence/sample.csv'), 'time,signal,value\n1,X,0\n2,X,1\n3,X,\n');
+  const { items } = await query('history', { file: 'sample.csv' });
+  expect(items.map((r: any) => r.value)).toEqual(['0', '1', null]);
+  expect(items.map((r: any) => r.changed)).toEqual([null, true, null]);
 });
-it('preserves conflicting references without claiming compile-time values',async()=>{
-  const items=['3','6'].map(version=>({version,path:'Manager',title:'Sample',chain:[version],
-    parameters:[{name:'Count',referenceValue:version,compiledValue:null}]}));
-  vi.spyOn(ThreeWaySyncEngine.prototype,'inspectProject').mockResolvedValue({source:'fixture',capturedAt:'test',projectPath:'Demo',
-    sections:{libraries:{items,status:'ok',issues:[],manual:'review',writable:false}}});
-  const data=await query('parameters',{query:'Count'});
-  expect(data.versionReview[0].versions).toEqual(['3','6']);
+it('preserves conflicting references without claiming compile-time values', async () => {
+  const items = ['3', '6'].map((version) => ({
+    version,
+    path: 'Manager',
+    title: 'Sample',
+    chain: [version],
+    parameters: [{ name: 'Count', referenceValue: version, compiledValue: null }],
+  }));
+  vi.spyOn(ThreeWaySyncEngine.prototype, 'inspectProject').mockResolvedValue({
+    source: 'fixture',
+    capturedAt: 'test',
+    projectPath: 'Demo',
+    sections: { libraries: { items, status: 'ok', issues: [], manual: 'review', writable: false } },
+  });
+  const data = await query('parameters', { query: 'Count' });
+  expect(data.versionReview[0].versions).toEqual(['3', '6']);
   expect(data.items).toHaveLength(2);
   expect(data.compiledValuesVerified).toBe(false);
 });
 
-it('identifies a missing explicit bit write and mismatched DLC',async()=>{
-  const other=path.join(ws,'other');
-  fs.mkdirSync(path.join(other,'src'),{recursive:true});
-  put('Sender.st','PROGRAM Sender\nPacket[2].1 := Button;\nCAN_Send(ID:=16#245, Data:=Packet, DLC:=8);');
-  fs.writeFileSync(path.join(other,'src/Receiver.st'),'PROGRAM Receiver\nCAN_Read(ID:=581,Data:=Frame,DLC:=4);\nLight:=Frame[2].0;');
-  const pair=(await query('frames',{other})).items[0];
+it('identifies a missing explicit bit write and mismatched DLC', async () => {
+  const other = path.join(ws, 'other');
+  fs.mkdirSync(path.join(other, 'src'), { recursive: true });
+  put('Sender.st', 'PROGRAM Sender\nPacket[2].1 := Button;\nCAN_Send(ID:=16#245, Data:=Packet, DLC:=8);');
+  fs.writeFileSync(
+    path.join(other, 'src/Receiver.st'),
+    'PROGRAM Receiver\nCAN_Read(ID:=581,Data:=Frame,DLC:=4);\nLight:=Frame[2].0;',
+  );
+  const pair = (await query('frames', { other })).items[0];
   expect(pair.sender.id).toEqual(581);
-  expect(pair.review).toEqual(['length arguments differ','No explicit local bit write found for [2].0']);
-  expect((await query('compare',{other})).items.some((r:any)=>r.change==='only-other')).toBe(true);
+  expect(pair.review).toEqual(['length arguments differ', 'No explicit local bit write found for [2].0']);
+  expect((await query('compare', { other })).items.some((r: any) => r.change === 'only-other')).toBe(true);
 });
-it('resolves conditional assignments and retains cycles only once',async()=>{
-  put('State.st',`PROGRAM State
+it('resolves conditional assignments and retains cycles only once', async () => {
+  put(
+    'State.st',
+    `PROGRAM State
 VAR
 Mode : INT;
 A,B,C : BOOL;
@@ -114,34 +154,53 @@ CASE Mode OF
   1: A:=B;
   2: B:=C;
   ELSE C:=A;
-END_CASE`);
-  const rows=(await query('trace',{variable:'A',depth:8})).items;
-  expect(rows.map((r:any)=>r.name)).toEqual(['A','B','C']);
+END_CASE`,
+  );
+  const rows = (await query('trace', { variable: 'A', depth: 8 })).items;
+  expect(rows.map((r: any) => r.name)).toEqual(['A', 'B', 'C']);
   expect(rows[0].conditions).toEqual(['CASE Mode → 1']);
 });
-it('distinguishes invocation inputs and explicit outputs',async()=>{
-  put('Block.st','PROGRAM Block\nVAR\nT : TON;\nX: BOOL;\nY: BOOL;\nEND_VAR\nT(IN:=X, Q=>Y);');
-  const rows=(await query('references',{variable:'Y'})).items;
+it('distinguishes invocation inputs and explicit outputs', async () => {
+  put('Block.st', 'PROGRAM Block\nVAR\nT : TON;\nX: BOOL;\nY: BOOL;\nEND_VAR\nT(IN:=X, Q=>Y);');
+  const rows = (await query('references', { variable: 'Y' })).items;
   expect(rows[0].access).toBe('write');
-  expect((await query('trace',{variable:'T.Q'})).items[0].inputs).toContain('X');
+  expect((await query('trace', { variable: 'T.Q' })).items[0].inputs).toContain('X');
 });
-it('joins task and I/O snapshots without asserting observed execution',async()=>{
-  vi.spyOn(ThreeWaySyncEngine.prototype,'inspectProject').mockResolvedValue({source:'mock',capturedAt:'fixture',projectPath:'test',
-    sections:{tasks:{status:'ok',issues:[],manual:'',writable:false,items:[{path:'Task',programCandidates:[{call:'Main',paths:['Main.st']}]}]},
-      io:{status:'partial',issues:['incomplete'],manual:'',writable:false,items:[{variable:'Signals.Request'}]}}});
+it('joins task and I/O snapshots without asserting observed execution', async () => {
+  vi.spyOn(ThreeWaySyncEngine.prototype, 'inspectProject').mockResolvedValue({
+    source: 'mock',
+    capturedAt: 'fixture',
+    projectPath: 'test',
+    sections: {
+      tasks: {
+        status: 'ok',
+        issues: [],
+        manual: '',
+        writable: false,
+        items: [{ path: 'Task', programCandidates: [{ call: 'Main', paths: ['Main.st'] }] }],
+      },
+      io: {
+        status: 'partial',
+        issues: ['incomplete'],
+        manual: '',
+        writable: false,
+        items: [{ variable: 'Signals.Request' }],
+      },
+    },
+  });
   expect((await query('execution')).items[0].entry).toBe('Main.st');
   expect((await query('io')).items[0].candidates[0].address).toBe('%MX4.0');
 });
 
-it('extracts parameter list defaults without accepting commented directives',async()=>{
-  put('Settings.st',"{attribute 'parameterlist'}\nVAR_GLOBAL CONSTANT\nPorts: INT := 8;\nEND_VAR");
-  put('Ignored.st',"// {attribute 'parameterlist'}\nVAR_GLOBAL CONSTANT\nPorts: INT := 1;\nEND_VAR");
-  const result=await query('defaults');
+it('extracts parameter list defaults without accepting commented directives', async () => {
+  put('Settings.st', "{attribute 'parameterlist'}\nVAR_GLOBAL CONSTANT\nPorts: INT := 8;\nEND_VAR");
+  put('Ignored.st', "// {attribute 'parameterlist'}\nVAR_GLOBAL CONSTANT\nPorts: INT := 1;\nEND_VAR");
+  const result = await query('defaults');
   expect(result.total).toBe(1);
-  expect(result.items[0]).toMatchObject({name:'Ports',initial:'8',compiledValue:null});
+  expect(result.items[0]).toMatchObject({ name: 'Ports', initial: '8', compiledValue: null });
 });
-it('measures intervals between exported CAN records of the same ID',async()=>{
-  fs.mkdirSync(path.join(ws,'evidence'));
-  fs.writeFileSync(path.join(ws,'evidence/f.log'),'(1.0) can0 123#00\n(1.5) can0 123#11\n');
-  expect((await query('history',{file:'f.log'})).items[1]).toMatchObject({delta:0.5,changed:true});
+it('measures intervals between exported CAN records of the same ID', async () => {
+  fs.mkdirSync(path.join(ws, 'evidence'));
+  fs.writeFileSync(path.join(ws, 'evidence/f.log'), '(1.0) can0 123#00\n(1.5) can0 123#11\n');
+  expect((await query('history', { file: 'f.log' })).items[1]).toMatchObject({ delta: 0.5, changed: true });
 });

@@ -1,183 +1,374 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { compareFrames, frameCandidates, ThreeWaySyncEngine, callChain, indexSources, safeFile, safeSourceRoot, traceIndex } from '@codesys-anywhere/core';
+import {
+  compareFrames,
+  frameCandidates,
+  ThreeWaySyncEngine,
+  callChain,
+  indexSources,
+  safeFile,
+  safeSourceRoot,
+  traceIndex,
+} from '@codesys-anywhere/core';
 
 const commands = [
-  ['variables','search_variables','Find declarations, types, initializers, RETAIN and addresses in saved ST.','query scope'],
-  ['references','find_references','Find candidate reads and writes. Use scope for ambiguous names.','variable! scope'],
-  ['trace','trace_signal','Trace direct assignment dependencies, with branch context. Members aggregate under their root variable.','variable! scope direction depth'],
-  ['calls','get_call_chain','Follow static POU and local function block calls from an entry name or file.','entry! depth'],
-  ['source','read_source_range','Read saved ST by source-relative file and one-based start line.','file! start'],
-  ['libraries','get_library_tree','Read bounded nested references and version risks from the open IDE project.','query'],
-  ['defaults','get_parameter_declarations','Find parameterlist declarations in exported library ST. Defaults only, not compiled values.','query'],
-  ['parameters','get_library_parameters','Inspect library parameter names and readable scalar reference values. Compiled values remain unknown.','query'],
-  ['addresses','analyze_addresses','Review explicit AT declarations and repeated literal addresses.','query'],
-  ['compare','compare_projects','Compare saved ST by relative path against a second workspace.','other! query'],
-  ['can','analyze_can','Find candidate CAN calls and indexed bit accesses. Filter with query.','query'],
-  ['frames','compare_protocols','Compare named CAN send calls here with receive calls in another workspace. Review hints only.','other! query'],
-  ['execution','analyze_execution','Join IDE task call order to candidate paths and saved ST calls.','query depth'],
-  ['io','trace_io','Join IDE I/O mappings to saved variable candidates and explicit addresses.','query'],
-  ['history','query_history','Read offline time,signal,value CSV or candump log under workspace evidence/.','file! query'],
+  [
+    'variables',
+    'search_variables',
+    'Find declarations, types, initializers, RETAIN and addresses in saved ST.',
+    'query scope',
+  ],
+  [
+    'references',
+    'find_references',
+    'Find candidate reads and writes. Use scope for ambiguous names.',
+    'variable! scope',
+  ],
+  [
+    'trace',
+    'trace_signal',
+    'Trace direct assignment dependencies, with branch context. Members aggregate under their root variable.',
+    'variable! scope direction depth',
+  ],
+  [
+    'calls',
+    'get_call_chain',
+    'Follow static POU and local function block calls from an entry name or file.',
+    'entry! depth',
+  ],
+  [
+    'source',
+    'read_source_range',
+    'Read saved ST by source-relative file and one-based start line.',
+    'file! start',
+  ],
+  [
+    'libraries',
+    'get_library_tree',
+    'Read bounded nested references and version risks from the open IDE project.',
+    'query',
+  ],
+  [
+    'defaults',
+    'get_parameter_declarations',
+    'Find parameterlist declarations in exported library ST. Defaults only, not compiled values.',
+    'query',
+  ],
+  [
+    'parameters',
+    'get_library_parameters',
+    'Inspect library parameter names and readable scalar reference values. Compiled values remain unknown.',
+    'query',
+  ],
+  [
+    'addresses',
+    'analyze_addresses',
+    'Review explicit AT declarations and repeated literal addresses.',
+    'query',
+  ],
+  [
+    'compare',
+    'compare_projects',
+    'Compare saved ST by relative path against a second workspace.',
+    'other! query',
+  ],
+  ['can', 'analyze_can', 'Find candidate CAN calls and indexed bit accesses. Filter with query.', 'query'],
+  [
+    'frames',
+    'compare_protocols',
+    'Compare named CAN send calls here with receive calls in another workspace. Review hints only.',
+    'other! query',
+  ],
+  [
+    'execution',
+    'analyze_execution',
+    'Join IDE task call order to candidate paths and saved ST calls.',
+    'query depth',
+  ],
+  ['io', 'trace_io', 'Join IDE I/O mappings to saved variable candidates and explicit addresses.', 'query'],
+  [
+    'history',
+    'query_history',
+    'Read offline time,signal,value CSV or candump log under workspace evidence/.',
+    'file! query',
+  ],
 ] as const;
-const string={type:'string',minLength:1};
-const fields:Record<string,object>={
-  direction:{type:'string',enum:['upstream','downstream']},depth:{type:'integer',minimum:1,maximum:8},
-  start:{type:'integer',minimum:1},query:{type:'string'}
+const string = { type: 'string', minLength: 1 };
+const fields: Record<string, object> = {
+  direction: { type: 'string', enum: ['upstream', 'downstream'] },
+  depth: { type: 'integer', minimum: 1, maximum: 8 },
+  start: { type: 'integer', minimum: 1 },
+  query: { type: 'string' },
 };
-export const analysisTools=commands.map(([command,suffix,description,options])=>{
-  const keys=options.split(' ');
-  const properties:Record<string,object>={workspace:string,limit:{type:'integer',minimum:1,maximum:100},offset:{type:'integer',minimum:0}};
-  for(const key of keys){
-    const k=key.replace('!','');
-    properties[k]=fields[k]||string;
+export const analysisTools = commands.map(([command, suffix, description, options]) => {
+  const keys = options.split(' ');
+  const properties: Record<string, object> = {
+    workspace: string,
+    limit: { type: 'integer', minimum: 1, maximum: 100 },
+    offset: { type: 'integer', minimum: 0 },
+  };
+  for (const key of keys) {
+    const k = key.replace('!', '');
+    properties[k] = fields[k] || string;
   }
-  const required=keys.filter(k=>k.endsWith('!')).map(k=>k.slice(0,-1));
-  return {command,name:'codesys_'+suffix,description,inputSchema:{type:'object',properties,required,additionalProperties:false}};
+  const required = keys.filter((k) => k.endsWith('!')).map((k) => k.slice(0, -1));
+  return {
+    command,
+    name: 'codesys_' + suffix,
+    description,
+    inputSchema: { type: 'object', properties, required, additionalProperties: false },
+  };
 });
 
-function workspaceIndex(workspace:string){
-  const engine=new ThreeWaySyncEngine(workspace);
-  const map=engine.getObjectMap();
-  const root=safeSourceRoot(workspace,engine.getSourceRoot());
-  return indexSources(root,new Map(Object.values(map.objectsByGuid).map(o=>[o.relPath.replace(/\\/g,'/'),o.name])));
+function workspaceIndex(workspace: string) {
+  const engine = new ThreeWaySyncEngine(workspace);
+  const map = engine.getObjectMap();
+  const root = safeSourceRoot(workspace, engine.getSourceRoot());
+  return indexSources(
+    root,
+    new Map(Object.values(map.objectsByGuid).map((o) => [o.relPath.replace(/\\/g, '/'), o.name])),
+  );
 }
 
-function history(workspace:string, file:string){
-  const folder=safeSourceRoot(workspace,path.join(workspace,'evidence'));
-  const lines=fs.readFileSync(safeFile(folder,file,/\.(csv|log)$/i),'utf8').replace(/^\uFEFF/,'').split(/\r?\n/);
-  const csv=/\.csv$/i.test(file);
-  if(csv && lines.shift()?.trim()!=='time,signal,value') throw Error('Expected time,signal,value CSV header');
-  const previous=new Map<string,{value:string|null;time:string}>();
-  return lines.flatMap((line,i)=>{
-    if(!line.trim()) return [];
-    const row=i+(csv?2:1);
-    const parts=csv?line.split(','):line.match(/^\((\d+(?:\.\d+)?)\)\s+(\S+)\s+([a-f0-9]{3}|[a-f0-9]{8})#((?:[a-f0-9]{2}){0,8})$/i);
-    if(!parts || (csv && (parts.length!==3 || !parts[0].trim() || !parts[1].trim() || line.includes('"'))))
-      throw Error('Unsupported evidence format at line '+row);
-    const time=csv?parts[0]:parts[1], signal=csv?parts[1]:parts[2]+':'+parts[3];
-    const value=csv?(parts[2].trim()||null):parts[4];
-    const last=previous.get(signal);
-    previous.set(signal,{value,time});
-    const delta=last && Number.isFinite(Number(time)) && Number.isFinite(Number(last.time))?Number(time)-Number(last.time):null;
-    return [{row,time,signal,value,delta,changed:last?.value==null || value==null?null:last.value!==value}];
+function history(workspace: string, file: string) {
+  const folder = safeSourceRoot(workspace, path.join(workspace, 'evidence'));
+  const lines = fs
+    .readFileSync(safeFile(folder, file, /\.(csv|log)$/i), 'utf8')
+    .replace(/^\uFEFF/, '')
+    .split(/\r?\n/);
+  const csv = /\.csv$/i.test(file);
+  if (csv && lines.shift()?.trim() !== 'time,signal,value')
+    throw Error('Expected time,signal,value CSV header');
+  const previous = new Map<string, { value: string | null; time: string }>();
+  return lines.flatMap((line, i) => {
+    if (!line.trim()) return [];
+    const row = i + (csv ? 2 : 1);
+    const parts = csv
+      ? line.split(',')
+      : line.match(/^\((\d+(?:\.\d+)?)\)\s+(\S+)\s+([a-f0-9]{3}|[a-f0-9]{8})#((?:[a-f0-9]{2}){0,8})$/i);
+    if (!parts || (csv && (parts.length !== 3 || !parts[0].trim() || !parts[1].trim() || line.includes('"'))))
+      throw Error('Unsupported evidence format at line ' + row);
+    const time = csv ? parts[0] : parts[1],
+      signal = csv ? parts[1] : parts[2] + ':' + parts[3];
+    const value = csv ? parts[2].trim() || null : parts[4];
+    const last = previous.get(signal);
+    previous.set(signal, { value, time });
+    const delta =
+      last && Number.isFinite(Number(time)) && Number.isFinite(Number(last.time))
+        ? Number(time) - Number(last.time)
+        : null;
+    return [
+      {
+        row,
+        time,
+        signal,
+        value,
+        delta,
+        changed: last?.value == null || value == null ? null : last.value !== value,
+      },
+    ];
   });
 }
 
-export async function analyze(command:string, workspace:string, args:Record<string,unknown>){
-  const tool=analysisTools.find(t=>t.command===command)!;
-  for(const k of tool.inputSchema.required) if(!(k in args)) throw Error('Missing '+k);
-  for(const [k,v] of Object.entries(args)){
-    if(!Object.hasOwn(tool.inputSchema.properties,k)) throw Error('Unknown argument '+k);
-    const spec=tool.inputSchema.properties[k] as {type:string;minimum?:number;maximum?:number;enum?:string[]};
-    if(spec.type==='integer'?(!Number.isSafeInteger(v)||Number(v)<spec.minimum!||Number(v)>(spec.maximum??Number.MAX_SAFE_INTEGER)):
-      (typeof v!=='string'||(!v.trim()&&k!=='query')||!!spec.enum&&!spec.enum.includes(v))) throw Error('Invalid '+k);
+export async function analyze(command: string, workspace: string, args: Record<string, unknown>) {
+  const tool = analysisTools.find((t) => t.command === command)!;
+  for (const k of tool.inputSchema.required) if (!(k in args)) throw Error('Missing ' + k);
+  for (const [k, v] of Object.entries(args)) {
+    if (!Object.hasOwn(tool.inputSchema.properties, k)) throw Error('Unknown argument ' + k);
+    const spec = tool.inputSchema.properties[k] as {
+      type: string;
+      minimum?: number;
+      maximum?: number;
+      enum?: string[];
+    };
+    if (
+      spec.type === 'integer'
+        ? !Number.isSafeInteger(v) ||
+          Number(v) < spec.minimum! ||
+          Number(v) > (spec.maximum ?? Number.MAX_SAFE_INTEGER)
+        : typeof v !== 'string' || (!v.trim() && k !== 'query') || (!!spec.enum && !spec.enum.includes(v))
+    )
+      throw Error('Invalid ' + k);
   }
-  const offset=Number(args.offset??0),limit=Number(args.limit??25),depth=Number(args.depth??3);
-  const query=String(args.query??'').toLowerCase(), file=String(args.file??'');
-  const capturedAt=new Date().toISOString();
-  function page(rows:unknown[],source:string,details:object={}){
-    const found=query?rows.filter(row=>JSON.stringify(row).toLowerCase().includes(query)):rows;
-    const items:unknown[]=[];
-    let size=0;
-    for(const item of found.slice(offset,offset+limit)){
-      size+=JSON.stringify(item).length;
-      if(size>32000 && items.length) break;
-      if(size>32000) throw Error('Record exceeds 32000 characters. Narrow the source input.');
+  const offset = Number(args.offset ?? 0),
+    limit = Number(args.limit ?? 25),
+    depth = Number(args.depth ?? 3);
+  const query = String(args.query ?? '').toLowerCase(),
+    file = String(args.file ?? '');
+  const capturedAt = new Date().toISOString();
+  function page(rows: unknown[], source: string, details: object = {}) {
+    const found = query ? rows.filter((row) => JSON.stringify(row).toLowerCase().includes(query)) : rows;
+    const items: unknown[] = [];
+    let size = 0;
+    for (const item of found.slice(offset, offset + limit)) {
+      size += JSON.stringify(item).length;
+      if (size > 32000 && items.length) break;
+      if (size > 32000) throw Error('Record exceeds 32000 characters. Narrow the source input.');
       items.push(item);
     }
-    return {source,capturedAt,readOnly:true,...details,total:found.length,offset,items,
-      nextOffset:offset+items.length<found.length?offset+items.length:null};
+    return {
+      source,
+      capturedAt,
+      readOnly: true,
+      ...details,
+      total: found.length,
+      offset,
+      items,
+      nextOffset: offset + items.length < found.length ? offset + items.length : null,
+    };
   }
-  if(command==='history') return page(history(workspace,file),'user export',{file,order:'file order, time as supplied'});
-  const engine=new ThreeWaySyncEngine(workspace);
-  if(command==='source'){
-    const root=safeSourceRoot(workspace,engine.getSourceRoot());
-    const lines=fs.readFileSync(safeFile(root,file),'utf8').split(/\r\n?|\n/);
-    const start=Number(args.start??1);
-    return page(lines.slice(start-1).map((text,i)=>({line:start+i,text:text.slice(0,1500),truncated:text.length>1500})),'saved ST',{file});
+  if (command === 'history')
+    return page(history(workspace, file), 'user export', { file, order: 'file order, time as supplied' });
+  const engine = new ThreeWaySyncEngine(workspace);
+  if (command === 'source') {
+    const root = safeSourceRoot(workspace, engine.getSourceRoot());
+    const lines = fs.readFileSync(safeFile(root, file), 'utf8').split(/\r\n?|\n/);
+    const start = Number(args.start ?? 1);
+    return page(
+      lines
+        .slice(start - 1)
+        .map((text, i) => ({ line: start + i, text: text.slice(0, 1500), truncated: text.length > 1500 })),
+      'saved ST',
+      { file },
+    );
   }
-  if(command==='libraries'||command==='parameters'){
-    const report=await engine.inspectProject('libraries',false,true);
-    const section=report.sections.libraries;
-    const rows=section.items;
-    if(rows.some(r=>!Array.isArray(r.chain))) throw Error('Update and restart the workspace Bridge for nested library inspection.');
-    const versions=new Map<string,Set<string>>();
-    for(const r of rows){
-      if(!r.title || !r.version) continue;
-      const key=[r.path,r.company,r.title].join(' / ');
-      if(!versions.has(key)) versions.set(key,new Set());
+  if (command === 'libraries' || command === 'parameters') {
+    const report = await engine.inspectProject('libraries', false, true);
+    const section = report.sections.libraries;
+    const rows = section.items;
+    if (rows.some((r) => !Array.isArray(r.chain)))
+      throw Error('Update and restart the workspace Bridge for nested library inspection.');
+    const versions = new Map<string, Set<string>>();
+    for (const r of rows) {
+      if (!r.title || !r.version) continue;
+      const key = [r.path, r.company, r.title].join(' / ');
+      if (!versions.has(key)) versions.set(key, new Set());
       versions.get(key)!.add(String(r.version));
     }
-    const versionReview=[...versions].filter(([,set])=>set.size>1).map(([key,set])=>({key,versions:[...set]}));
-    const groups=new Map<string,Set<string>>();
-    for(const row of rows){
-      if(!Array.isArray(row.parameters)) continue;
-      for(const p of row.parameters){
-        if(p?.status!=='read'||p.referenceValue==null) continue;
-        const key=[row.path,row.company,row.title||row.name,p.name].join(' / ');
-        if(!groups.has(key)) groups.set(key,new Set());
+    const versionReview = [...versions]
+      .filter(([, set]) => set.size > 1)
+      .map(([key, set]) => ({ key, versions: [...set] }));
+    const groups = new Map<string, Set<string>>();
+    for (const row of rows) {
+      if (!Array.isArray(row.parameters)) continue;
+      for (const p of row.parameters) {
+        if (p?.status !== 'read' || p.referenceValue == null) continue;
+        const key = [row.path, row.company, row.title || row.name, p.name].join(' / ');
+        if (!groups.has(key)) groups.set(key, new Set());
         groups.get(key)!.add(p.referenceValue);
       }
     }
-    const valueReview=[...groups].filter(([,set])=>set.size>1).slice(0,30).map(([key,set])=>({key,values:[...set]}));
-    const result=rows.flatMap<Record<string,unknown>>(r=>{
-      const {parameters,...lib}=r;
-      if(command==='libraries') return [lib];
-      return Array.isArray(parameters)&&parameters.length?parameters.map(parameter=>({...lib,parameter})):[{...lib,parameter:null}];
+    const valueReview = [...groups]
+      .filter(([, set]) => set.size > 1)
+      .slice(0, 30)
+      .map(([key, set]) => ({ key, values: [...set] }));
+    const result = rows.flatMap<Record<string, unknown>>((r) => {
+      const { parameters, ...lib } = r;
+      if (command === 'libraries') return [lib];
+      return Array.isArray(parameters) && parameters.length
+        ? parameters.map((parameter) => ({ ...lib, parameter }))
+        : [{ ...lib, parameter: null }];
     });
-    return page(result,report.source,{capturedAt:report.capturedAt,project:report.projectPath,coverage:section.status,
-      issues:section.issues,manual:section.manual,versionReview,valueReview,compiledValuesVerified:false});
+    return page(result, report.source, {
+      capturedAt: report.capturedAt,
+      project: report.projectPath,
+      coverage: section.status,
+      issues: section.issues,
+      manual: section.manual,
+      versionReview,
+      valueReview,
+      compiledValuesVerified: false,
+    });
   }
-  const units=workspaceIndex(workspace);
-  const info={files:units.length,issues:units.flatMap(u=>u.issues.map(issue=>({file:u.file,issue}))).slice(0,25),
-    limits:'Static candidates only. No execution evidence. Members and indices grouped by root. Aliases, pointers, external libraries and indirect calls may be incomplete.'};
-  const result=(rows:unknown[],details:object={})=>page(rows,'saved ST',{...info,...details});
-  const scope=String(args.scope??'');
-  if(command==='frames') return result(compareFrames(units,workspaceIndex(path.resolve(String(args.other)))));
-  if(command==='compare'){
-    const other=workspaceIndex(path.resolve(String(args.other)));
-    const left=new Map(units.map(u=>[u.file,u.hash])), right=new Map(other.map(u=>[u.file,u.hash]));
-    return result([...new Set([...left.keys(),...right.keys()])].filter(k=>left.get(k)!==right.get(k))
-      .map(file=>({file,change:!left.has(file)?'only-other':!right.has(file)?'only-current':'content-changed'})));
+  const units = workspaceIndex(workspace);
+  const info = {
+    files: units.length,
+    issues: units.flatMap((u) => u.issues.map((issue) => ({ file: u.file, issue }))).slice(0, 25),
+    limits:
+      'Static candidates only. No execution evidence. Members and indices grouped by root. Aliases, pointers, external libraries and indirect calls may be incomplete.',
+  };
+  const result = (rows: unknown[], details: object = {}) => page(rows, 'saved ST', { ...info, ...details });
+  const scope = String(args.scope ?? '');
+  if (command === 'frames')
+    return result(compareFrames(units, workspaceIndex(path.resolve(String(args.other)))));
+  if (command === 'compare') {
+    const other = workspaceIndex(path.resolve(String(args.other)));
+    const left = new Map(units.map((u) => [u.file, u.hash])),
+      right = new Map(other.map((u) => [u.file, u.hash]));
+    return result(
+      [...new Set([...left.keys(), ...right.keys()])]
+        .filter((k) => left.get(k) !== right.get(k))
+        .map((file) => ({
+          file,
+          change: !left.has(file) ? 'only-other' : !right.has(file) ? 'only-current' : 'content-changed',
+        })),
+    );
   }
-  if(command==='calls') return result(callChain(units,String(args.entry),depth));
-  if(command==='can') return result(frameCandidates(units));
-  const declarations=units.flatMap(u=>u.declarations);
-  if(command==='io'||command==='execution'){
-    const key=command==='io'?'io':'tasks';
-    const report=await engine.inspectProject(key,true);
-    const section=report.sections[key];
-    const rows=section.items.flatMap<Record<string,unknown>>(r=>{
-      if(key==='io'){
-        const variable=String(r.variable||'').toUpperCase();
-        const address=String(r.manual_iec_address||'').toUpperCase();
-        const candidates=declarations.filter(d=>[d.name,d.object+'.'+d.name].some(n=>n.toUpperCase()===variable)
-          || (address && d.address?.toUpperCase()===address));
-        return [{...r,candidates:candidates.slice(0,10),matches:candidates.length}];
+  if (command === 'calls') return result(callChain(units, String(args.entry), depth));
+  if (command === 'can') return result(frameCandidates(units));
+  const declarations = units.flatMap((u) => u.declarations);
+  if (command === 'io' || command === 'execution') {
+    const key = command === 'io' ? 'io' : 'tasks';
+    const report = await engine.inspectProject(key, true);
+    const section = report.sections[key];
+    const rows = section.items.flatMap<Record<string, unknown>>((r) => {
+      if (key === 'io') {
+        const variable = String(r.variable || '').toUpperCase();
+        const address = String(r.manual_iec_address || '').toUpperCase();
+        const candidates = declarations.filter(
+          (d) =>
+            [d.name, d.object + '.' + d.name].some((n) => n.toUpperCase() === variable) ||
+            (address && d.address?.toUpperCase() === address),
+        );
+        return [{ ...r, candidates: candidates.slice(0, 10), matches: candidates.length }];
       }
-      const programs=Array.isArray(r.programCandidates)?r.programCandidates:[];
-      if(!programs.length) return [{...r,entry:null}];
-      return programs.map(({call,paths},i)=>{
-        const entry=paths?.length===1 && units.some(u=>u.file===paths[0])?paths[0]:null;
-        const calls=entry?callChain(units,entry,depth):[];
-        return {task:r.path,order:i+1,call,entry,calls:calls.slice(0,30),limited:calls.length>30};
+      const programs = Array.isArray(r.programCandidates) ? r.programCandidates : [];
+      if (!programs.length) return [{ ...r, entry: null }];
+      return programs.map(({ call, paths }, i) => {
+        const entry = paths?.length === 1 && units.some((u) => u.file === paths[0]) ? paths[0] : null;
+        const calls = entry ? callChain(units, entry, depth) : [];
+        return {
+          task: r.path,
+          order: i + 1,
+          call,
+          entry,
+          calls: calls.slice(0, 30),
+          limited: calls.length > 30,
+        };
       });
     });
-    return page(rows,'IDE configuration and saved ST',{...info,coverage:section.status,configurationAt:report.capturedAt,issues:section.issues});
+    return page(rows, 'IDE configuration and saved ST', {
+      ...info,
+      coverage: section.status,
+      configurationAt: report.capturedAt,
+      issues: section.issues,
+    });
   }
-  if(command==='defaults') return result(declarations.filter(d=>d.parameterList).map(d=>({
-    ...d,initial:/password|secret|token|credential|key|passwd|pwd/i.test(d.name)?'redacted':d.initial,
-    compiledValue:null
-  })));
-  if(command==='variables') return result(declarations.filter(d=>!scope || scope===d.file || scope===d.object));
-  if(command==='addresses'){
-    const addresses=declarations.filter(d=>d.address && !d.address.includes('*'));
-    const counts=new Map<string,number>();
-    for(const d of addresses) counts.set(d.address.toUpperCase(),(counts.get(d.address.toUpperCase())||0)+1);
-    return result(addresses.map(d=>({...d,repeated:counts.get(d.address.toUpperCase())!>1})));
+  if (command === 'defaults')
+    return result(
+      declarations
+        .filter((d) => d.parameterList)
+        .map((d) => ({
+          ...d,
+          initial: /password|secret|token|credential|key|passwd|pwd/i.test(d.name) ? 'redacted' : d.initial,
+          compiledValue: null,
+        })),
+    );
+  if (command === 'variables')
+    return result(declarations.filter((d) => !scope || scope === d.file || scope === d.object));
+  if (command === 'addresses') {
+    const addresses = declarations.filter((d) => d.address && !d.address.includes('*'));
+    const counts = new Map<string, number>();
+    for (const d of addresses)
+      counts.set(d.address.toUpperCase(), (counts.get(d.address.toUpperCase()) || 0) + 1);
+    return result(addresses.map((d) => ({ ...d, repeated: counts.get(d.address.toUpperCase())! > 1 })));
   }
-  const {items,status,...details}=traceIndex(units,String(args.variable),scope,
-    command==='references'?'references':String(args.direction??'upstream'),depth);
-  return result(items,{resolution:status,...details});
+  const { items, status, ...details } = traceIndex(
+    units,
+    String(args.variable),
+    scope,
+    command === 'references' ? 'references' : String(args.direction ?? 'upstream'),
+    depth,
+  );
+  return result(items, { resolution: status, ...details });
 }
-
