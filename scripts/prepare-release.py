@@ -81,12 +81,18 @@ with TemporaryDirectory() as tmp:
             for link in links:
                 if not link.startswith(('https://','#')):
                     check('extension/' + link.split('#')[0] in archive.namelist(), 'Missing VSIX link: '+link)
+        home_user = Path.home().name
+        allowed_sample_users = {'you', 'dev', 'user', 'example', 'runner', 'placeholder', 'username'}
+        user_path_re = re.compile(r'(?:/Users/|C:\\{1,2}Users\\{1,2})([A-Za-z0-9._-]+)')
         for name in archive.namelist():
             check(not name.lower().endswith(('.project','.library','.pyc','.map','.env','.log','.pem','.key','.sqlite')),name)
-            check('/users/' not in name.lower() and 'gpc8c' not in name.lower(), 'private path in archive: ' + name)
+            check('/users/' not in name.lower(), 'private path in archive: ' + name)
             if name.endswith(('.js', '.cjs', '.py', '.json', '.bat')):
                 body = archive.read(name).decode('utf-8', errors='ignore')
-                check('/Users/luyantong' not in body and 'C:\\Users\\luyantong' not in body, 'personal path leak in ' + name)
+                if home_user and home_user.lower() not in allowed_sample_users:
+                    check(f'/Users/{home_user}' not in body and f'C:\\Users\\{home_user}' not in body, 'personal path leak in ' + name)
+                for match in user_path_re.finditer(body):
+                    check(match.group(1).lower() in allowed_sample_users, f'personal path leak ({match.group(0)}) in {name}')
             if name.startswith('extension/dist/bridge-bundle/') or name=='extension/dist/'+cli:
                 rel = name[len('extension/dist/'):]
                 check(archive.read(name)==(root/'packages/agent-tools/dist'/rel).read_bytes(), rel)
