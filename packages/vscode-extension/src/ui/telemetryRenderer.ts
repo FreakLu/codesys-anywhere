@@ -47,6 +47,15 @@ export function primaryAction(snap:TelemetryViewSnapshot):[string,string] {
   if (snap.connecting) return ['','Connecting…'];
   if (snap.building) return ['','Building…'];
   if (snap.busy || (h && s.syncState==='syncing')) return ['','Syncing…'];
+  if (s.syncState==='git_paused') {
+    if(!h?.projectOpen||snap.mismatch)return ['connect','Open CODESYS project'];
+    if(h.plcOnline!==false||h.writeCompatible!==true)return ['capabilities','Check environment'];
+    if(snap.dirty)return ['','Save ST to continue'];
+    if(s.gitPause?.reason==='review')return ['syncNow','Review object changes'];
+    if(s.gitPause?.reason==='conflict')return ['workbench.view.scm','Resolve in Source Control'];
+    if(s.gitPause?.reason==='busy'&&snap.config.autoSyncOnSave)return ['','Waiting for Git…'];
+    return ['syncNow','Check and retry'];
+  }
   const count=Object.keys(s.conflicts).length;
   if (count===1 && snap.draftHint==='Draft saved · awaiting application' &&
       h?.projectOpen && h.plcOnline===false && h.writeCompatible===true && !snap.mismatch &&
@@ -124,7 +133,19 @@ function project(snap:TelemetryViewSnapshot) {
   const canSync = !!h?.projectOpen && h.plcOnline===false && h.writeCompatible===true &&
     !!config.projectFile && !working && !snap.dirty && !!s.baseCommitSha && !snap.mismatch && !conflicts.length;
   const syncHelp = tr(canSync?'Sync saved ST changes between VS Code and CODESYS':'Check the connection, save ST and resolve any write restrictions first.');
-  const hint = conflicts.length ? (snap.draftHint && tr(snap.draftHint)) || tr('Choose an object to review.')
+  const pause=s.gitPause;
+  const hints={
+    busy:'Finish or abort the operation in Git.',
+    conflict:'Resolve Git conflicts and stage the files.',
+    markers:'Remove ST conflict markers and save.',
+    changed:'Files changed during sync. Wait for edits to finish.',
+    interrupted:'IDE changes may have landed. Compare both sides before retrying.',
+    unavailable:'Check Git access and the source folder.',
+    ambiguous:'Check filename casing and object paths.',
+    review:'Review object changes',
+  };
+  const hint = pause ? (pause.review?tr('Create')+' '+pause.review.create.length+' · '+tr('Delete')+' '+pause.review.remove.length:tr(hints[pause.reason]))
+    : conflicts.length ? (snap.draftHint && tr(snap.draftHint)) || tr('Choose an object to review.')
     : snap.mismatch ? tr('Check the open project in Windows.') :
       s.syncState==='error' ? tr('Sync stopped. Check the log before retrying.') :
       h?.projectOpen && h.plcOnline!==false ? tr('Writes paused. Check PLC status in CODESYS.') : '';

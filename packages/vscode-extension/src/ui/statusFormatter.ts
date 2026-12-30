@@ -21,7 +21,10 @@ export function indicators(s: EngineRuntimeState, hb: AgentHeartbeat | null, bui
   const suffix = pending ? ' [' + pending + ']' : '';
   const mismatch = wrongProject ?? (hb?.projectOpen && s.activeProjectPath && hb.openProjectPath !== s.activeProjectPath);
   const changed = hb?.projectSaveStamp && s.projectSaveStamp && hb.projectSaveStamp !== s.projectSaveStamp;
-  const sync = count || s.syncState === 'conflict' ? lamp('CONFLICT [' + count + ']', 'rose')
+  const pause=s.syncState==='git_paused' ? s.gitPause?.reason : undefined;
+  const sync = pause ? lamp(pause==='review'?'REVIEW CHANGES':pause==='busy'||pause==='changed'?'WAITING FOR GIT':'SYNC PAUSED',
+      pause==='interrupted'||pause==='markers'||pause==='conflict'?'rose':'amber')
+    : count || s.syncState === 'conflict' ? lamp('CONFLICT [' + count + ']', 'rose')
     : hb?.projectOpen && hb.plcOnline !== false ? lamp((hb.plcOnline ? 'PLC-LOCKED' : 'PLC UNKNOWN') + suffix, 'orange')
     : hb?.projectOpen && hb.writeCompatible !== true ? lamp('READ ONLY', 'orange')
     : mismatch ? lamp('WRONG TARGET', 'rose')

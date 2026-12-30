@@ -15,7 +15,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import * as vscode from 'vscode';
 import {
-  AutoSyncScheduler,
+  AutoSyncScheduler, GitPaused,
   ConflictRecord,
   CONFIG_REL_PATH,
   excludeWorkspaceRuntime, checkDestination, localChild,
@@ -325,6 +325,7 @@ export function activate(context: vscode.ExtensionContext): void {
     output.appendLine('[CODESYS] '+message);
     const help=gitHelp(err,process.platform==='win32');
     if (help) { gitNotice(err); return tr(help.message); }
+    if (err instanceof GitPaused) return tr('Sync paused. Check the CODESYS Anywhere sidebar.');
     if (/PLC|queued_plc_online/i.test(message)) return tr('Check PLC status in CODESYS. Local editing remains available.');
     if (/baseline|project_mismatch|wrong project|unexpected project/i.test(message))
       return tr('Check the bound project and sync again. Keep local files until the baseline is verified.');
@@ -702,6 +703,7 @@ export function activate(context: vscode.ExtensionContext): void {
 
   attachWorkspaceEngine();
   let inspecting=false;
+  let reviewingStructure=false;
   // Register Commands
   context.subscriptions.push(
     ...['traceVariable','libraryParameters'].map(id=>vscode.commands.registerCommand('codesysAnywhere.'+id,()=>{
@@ -952,7 +954,22 @@ export function activate(context: vscode.ExtensionContext): void {
         return;
       }
       try {
-        const summary = await scheduler.triggerNow();
+        if(reviewingStructure)return;
+        const active=engine;
+        const review=active.getState().gitPause?.review;
+        if(review){
+          reviewingStructure=true;
+          try {
+            const apply=tr('Apply and sync');
+            const lines=[...review.remove.map(file=>'− '+JSON.stringify(file)),...review.create.map(file=>'+ '+JSON.stringify(file))];
+            const answer=await vscode.window.showWarningMessage(tr('Apply these object changes in CODESYS?'),
+              {modal:true,detail:[tr('Recreating objects can change their identifiers. Check the current Git branch first.'),
+                tr('Delete')+' '+review.remove.length+' · '+tr('Create')+' '+review.create.length,...lines].join('\n')},apply);
+            if(answer!==apply||active!==engine||!scheduler)return;
+            if(getDirtyBufferRelPaths().size) return vscode.window.showWarningMessage(tr('Save local ST buffers first.'));
+          } finally {reviewingStructure=false}
+        }
+        const summary = await scheduler.triggerNow(false,false,review?.token);
         refreshAllUi();
         if (summary.status === 'conflict') {
           void vscode.window.showWarningMessage(

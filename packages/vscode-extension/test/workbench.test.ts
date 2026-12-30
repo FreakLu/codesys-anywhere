@@ -146,3 +146,12 @@ it('offers a reviewed Git exception only for the exact reported repository',()=>
   expect(gitHelp((issue+cmd).replaceAll('work','*'),true)?.command).toBeUndefined();
   expect(gitHelp(new Error('spawnSync git ENOENT'),false)?.download).toBe(true);
 });
+
+it('distinguishes Git waiting, structural review and interrupted writes without advertising a build',()=>{
+  for(const [reason,action] of [['busy',''],['conflict','workbench.view.scm'],['review','syncNow'],['interrupted','syncNow']] as const){
+    const snap:TelemetryViewSnapshot={...base,state:{...state,syncState:'git_paused',gitPause:{reason}}};
+    expect(primaryAction(snap)[0]).toBe(action);
+    expect(renderTelemetryHtml(snap)).not.toContain('Build and save');
+    expect(primaryAction({...snap,heartbeat:{...heartbeat,plcOnline:true}})[0]).toBe('capabilities');
+  }
+});
