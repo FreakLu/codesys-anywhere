@@ -93,3 +93,42 @@ it('preserves conflicting references without claiming compile-time values',async
   expect(data.items).toHaveLength(2);
   expect(data.compiledValuesVerified).toBe(false);
 });
+
+it('identifies a missing explicit bit write and mismatched DLC',async()=>{
+  const other=path.join(ws,'other');
+  fs.mkdirSync(path.join(other,'src'),{recursive:true});
+  put('Sender.st','PROGRAM Sender\nPacket[2].1 := Button;\nCAN_Send(ID:=16#245, Data:=Packet, DLC:=8);');
+  fs.writeFileSync(path.join(other,'src/Receiver.st'),'PROGRAM Receiver\nCAN_Read(ID:=581,Data:=Frame,DLC:=4);\nLight:=Frame[2].0;');
+  const pair=(await query('frames',{other})).items[0];
+  expect(pair.sender.id).toEqual(581);
+  expect(pair.review).toEqual(['length arguments differ','No explicit local bit write found for [2].0']);
+  expect((await query('compare',{other})).items.some((r:any)=>r.change==='only-other')).toBe(true);
+});
+it('resolves conditional assignments and retains cycles only once',async()=>{
+  put('State.st',`PROGRAM State
+VAR
+Mode : INT;
+A,B,C : BOOL;
+END_VAR
+CASE Mode OF
+  1: A:=B;
+  2: B:=C;
+  ELSE C:=A;
+END_CASE`);
+  const rows=(await query('trace',{variable:'A',depth:8})).items;
+  expect(rows.map((r:any)=>r.name)).toEqual(['A','B','C']);
+  expect(rows[0].conditions).toEqual(['CASE Mode → 1']);
+});
+it('distinguishes invocation inputs and explicit outputs',async()=>{
+  put('Block.st','PROGRAM Block\nVAR\nT : TON;\nX: BOOL;\nY: BOOL;\nEND_VAR\nT(IN:=X, Q=>Y);');
+  const rows=(await query('references',{variable:'Y'})).items;
+  expect(rows[0].access).toBe('write');
+  expect((await query('trace',{variable:'T.Q'})).items[0].inputs).toContain('X');
+});
+it('joins task and I/O snapshots without asserting observed execution',async()=>{
+  vi.spyOn(ThreeWaySyncEngine.prototype,'inspectProject').mockResolvedValue({source:'mock',capturedAt:'fixture',projectPath:'test',
+    sections:{tasks:{status:'ok',issues:[],manual:'',writable:false,items:[{path:'Task',programCandidates:[{call:'Main',paths:['Main.st']}]}]},
+      io:{status:'partial',issues:['incomplete'],manual:'',writable:false,items:[{variable:'Signals.Request'}]}}});
+  expect((await query('execution')).items[0].entry).toBe('Main.st');
+  expect((await query('io')).items[0].candidates[0].address).toBe('%MX4.0');
+});

@@ -145,6 +145,7 @@ export async function analyze(command:string, workspace:string, args:Record<stri
     });
     return page(rows,'IDE configuration and saved ST',{...info,coverage:section.status,configurationAt:report.capturedAt,issues:section.issues});
   }
+  if(command==='variables') return result(declarations.filter(d=>!scope || scope===d.file || scope===d.object));
   if(command==='addresses'){
     const addresses=declarations.filter(d=>d.address && !d.address.includes('*'));
     const counts=new Map<string,number>();
