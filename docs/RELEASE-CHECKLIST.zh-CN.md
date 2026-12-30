@@ -25,10 +25,14 @@ shasum -a 256 -c *.sha256
 - [ ] 首次导入验收建议在 Windows 本地独立空目录进行。选择测试副本，核对工作区结构、Bridge 路径和设备包。当前 Windows 实测使用了共享目录。
 - [ ] 如果出现误写目标、丢失未保存修改、保护失效、发行包泄露私有数据或安装失败，停止发布。不要为通过验收清除项目已有诊断。
 
+- [ ] 在已授权的离线工程副本中更新并重启 Bridge。对照库管理器逐层核对版本、参数名和引用值。检查无权限、仅支持名称、循环依赖和读取不全的提示。禁止用默认值代替最终编译值。
+- [ ] 选取同名变量、联锁和重复赋值样例，核对作用域、行号、调用入口及映射。记录冷启动和共享目录查询耗时。不要上传现场记录或带私有配置的报告。
+- [ ] 本地发行目录可能同时保留上一候选版。只选择 0.6.0 的四个文件。
+
 ## 决定发布后由维护者执行
 
 1. 确认目标仓库、主分支和准备发布的提交。自行推送审核过的主分支，先不建标签。
 2. 在 GitHub 的 **Actions → Offline release checks → Run workflow** 选择主分支。分别检查三台临时机器的日志。这项流程仅运行离线测试，不连接工程，不上传包，不发布。首次运行前核对 Actions 的权限和计费设置。[手动运行说明](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/manually-run-a-workflow)
-3. 通过后到 **Releases → Draft a new release**，选择新标签 `v0.5.5`，指向审核过的提交。已有同名标签时先核对，不要移动已发布标签。
-4. 使用 [英文发布文案](RELEASE-0.5.5.md)，上传四个附件。先保存草稿，复查链接、版本、文件名和校验值。首轮想小范围试用时可选择预发布。
+3. 通过后到 **Releases → Draft a new release**，选择新标签 `v0.6.0`，指向审核过的提交。已有同名标签时先核对，不要移动已发布标签。
+4. 使用 [英文发布文案](RELEASE-0.6.0.md)，上传四个附件。先保存草稿，复查链接、版本、文件名和校验值。首轮想小范围试用时可选择预发布。
 5. 决定公开时再点击发布。用未登录窗口确认两个安装包可下载。核对下载件 SHA-256。GitHub Release 与 VS Code Marketplace 分开管理。[GitHub 发布说明](https://docs.github.com/en/repositories/releasing-projects-on-github/managing-releases-in-a-repository)
