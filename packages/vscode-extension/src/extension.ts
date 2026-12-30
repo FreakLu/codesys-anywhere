@@ -743,13 +743,19 @@ export function activate(context: vscode.ExtensionContext): void {
     if (!hb) return;
     const probeSig = `${active.workspaceRoot}|${hb.pid}|${hb.agentVersion}|${hb.protocolVersion ?? ''}|${String(hb.writeCompatible)}`;
     if (probeSig === lastBridgeProbeSig) return;
-    lastBridgeProbeSig = probeSig;
 
-    const status = inspectBridgeStatus(active.workspaceRoot, {
-      clientVersion: extensionVersion,
-      explicitBridgeSourceDir: getBundledBridgeDir(),
-      heartbeat: hb,
-    });
+    let status: BridgeStatusReport;
+    try {
+      status = inspectBridgeStatus(active.workspaceRoot, {
+        clientVersion: extensionVersion,
+        explicitBridgeSourceDir: getBundledBridgeDir(),
+        heartbeat: hb,
+      });
+    } catch (err) {
+      output.appendLine('[BRIDGE CHECK] ' + String(err));
+      return;
+    }
+    lastBridgeProbeSig = probeSig;
     if (status.state !== 'incompatible' && status.state !== 'restart_required' && status.state !== 'update_available') {
       return;
     }
