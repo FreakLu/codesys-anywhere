@@ -106,6 +106,20 @@ describe('AI Agent Toolchain (@codesys-anywhere/agent-tools): MCP Server + Struc
     expect(openPayload.openResult.projectOpen).toBe(true);
     expect(openPayload.openResult.objectCount).toBe(1);
 
+    const lock=path.join(ws,'.git','index.lock');
+    fs.writeFileSync(lock,'',{flag:'wx'});
+    try {
+      const paused=await mcp.handleJsonRpcMessage({jsonrpc:'2.0',id:33,method:'tools/call',
+        params:{name:'codesys_sync',arguments:{}}});
+      expect(paused?.result).toMatchObject({isError:true});
+      expect(JSON.parse((paused?.result as {content:{text:string}[]}).content[0].text).gitPause.reason).toBe('busy');
+      const lines:string[]=[];
+      expect(await runCli(['sync','--workspace',ws,'--json'],{stdout:s=>lines.push(s),stderr:()=>{}})).toBe(2);
+      expect(JSON.parse(lines[0]).gitPause.reason).toBe('busy');
+      expect((await new CodesysAgentToolService(ws).getStatus()).syncState).toBe('git_paused');
+    } finally {fs.unlinkSync(lock)}
+    await new CodesysAgentToolService(ws).sync();
+
     for (const name of ['codesys_get_capabilities','codesys_inspect_project','codesys_check_integrity']) {
       expect(tools.map(t => t.name)).toContain(name);
       const reply = await mcp.handleJsonRpcMessage({ jsonrpc:'2.0', id:31, method:'tools/call', params:{name,arguments:{}} });

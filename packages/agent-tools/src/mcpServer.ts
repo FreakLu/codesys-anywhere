@@ -1,6 +1,6 @@
 import { analyze, analysisTools } from './analysis';
 import { Readable, Writable } from 'node:stream';
-import { StObjectKind } from '@codesys-anywhere/core';
+import { GitPaused, StObjectKind } from '@codesys-anywhere/core';
 import { CodesysAgentToolService, operationFailed } from './toolService';
 
 interface JsonRpcRequest {
@@ -118,11 +118,12 @@ export const MCP_TOOL_DEFINITIONS = [
   {
     name: 'codesys_sync',
     description:
-      'Run 3-way synchronization between workspace .st files, Git baseline (refs/codesys-anywhere/base), and live CODESYS IDE memory. Auto-merges non-overlapping edits and verifies read-back.',
+      'Run 3-way synchronization between workspace .st files, Git baseline (refs/codesys-anywhere/base), and live CODESYS IDE memory. Auto-merges non-overlapping edits and verifies read-back. When Git pauses sync, report the reason. Never submit a reviewToken without explicit user approval of the listed paths.',
     inputSchema: {
       type: 'object',
       properties: {
         workspace: { type: 'string' },
+        reviewToken: {type:'string',description:'Only after explicit approval of this exact object plan, from gitPause.review.token.'},
         saveProject: {
           type: 'boolean',
           description: 'Save the CODESYS .project/.library binary on disk after syncing.',
@@ -318,7 +319,8 @@ export class CodesysMcpServer {
               content: [
                 {
                   type: 'text',
-                  text: JSON.stringify({ error: errMsg }, null, 2),
+                  text: JSON.stringify({ error: errMsg, gitPause:toolErr instanceof GitPaused
+                    ? {reason:toolErr.reason,review:toolErr.review}:undefined }, null, 2),
                 },
               ],
               isError: true,
@@ -404,6 +406,7 @@ export class CodesysMcpServer {
         });
       case 'codesys_sync':
         return this.service.sync({
+          reviewToken:typeof args.reviewToken==='string'?args.reviewToken:undefined,
           workspace: ws,
           saveProject: typeof args.saveProject === 'boolean' ? args.saveProject : undefined,
           buildAfterSync:

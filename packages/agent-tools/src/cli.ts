@@ -1,5 +1,5 @@
 import { analyze, analysisTools } from './analysis';
-import { StObjectKind } from '@codesys-anywhere/core';
+import { GitPaused, StObjectKind } from '@codesys-anywhere/core';
 import { CodesysAgentToolService, operationFailed } from './toolService';
 import { CodesysMcpServer } from './mcpServer';
 
@@ -88,7 +88,7 @@ export async function runCli(
         '  codesys-anywhere open <projectPath> [--workspace <dir>] [--json]',
         '  codesys-anywhere list [--kind <KIND>] [--query <q>] [--workspace <dir>] [--json]',
         '  codesys-anywhere read <relPath|name|guid> [--workspace <dir>] [--json]',
-        '  codesys-anywhere sync [--save] [--build] [--workspace <dir>] [--json]',
+        '  codesys-anywhere sync [--save] [--build] [--review-token <approved-token>] [--workspace <dir>] [--json]',
         '  codesys-anywhere create --name <Name> --kind <KIND> [--container <dir>] [--parent <POU>] [--return-type <T>] [--json]',
         '  codesys-anywhere delete <relPath|guid> [--workspace <dir>] [--json]',
         '  codesys-anywhere build [--workspace <dir>] [--json]',
@@ -151,7 +151,10 @@ export async function runCli(
         break;
       }
       case 'sync':
+        if (flags['review-token']!==undefined && !/^[a-f0-9]{64}$/.test(flagString(flags,'review-token')||''))
+          throw Error('Expected the approved token from gitPause.review.token.');
         payload = await service.sync({
+          reviewToken:flagString(flags,'review-token'),
           workspace,
           saveProject: flags.save === true ? true : undefined,
           buildAfterSync: flags.build === true ? true : undefined,
@@ -228,6 +231,12 @@ export async function runCli(
     return ok ? 0 : 2;
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
+    if (err instanceof GitPaused) {
+      const gitPause={reason:err.reason,review:err.review};
+      if (asJson) io.stdout(JSON.stringify({ok:false,error:message,gitPause}));
+      else io.stderr(message+(err.review?'\n'+JSON.stringify(err.review,null,2):''));
+      return 2;
+    }
     if (asJson) {
       io.stdout(JSON.stringify({ ok: false, error: message }, null, 2));
     } else {

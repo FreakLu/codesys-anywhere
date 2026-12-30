@@ -106,6 +106,8 @@ export class CodesysAgentToolService {
       agentOnline: heartbeat !== null, // legacy CLI key
       heartbeat,
       syncState: state.syncState,
+      gitPause: state.gitPause,
+      lastError: state.lastError,
       projectSaveState: state.projectSaveState,
       buildState: state.buildState,
       activeProjectPath: heartbeat?.openProjectPath || state.activeProjectPath || config.projectFile,
@@ -216,12 +218,14 @@ export class CodesysAgentToolService {
   }
 
   public async sync(args?: {
+    reviewToken?: string;
     workspace?: string;
     saveProject?: boolean;
     buildAfterSync?: boolean;
   }) {
     const engine = this.getEngine(args?.workspace);
     return engine.sync({
+      reviewToken:args?.reviewToken,
       saveProject: args?.saveProject,
       buildAfterSync: args?.buildAfterSync,
     });
