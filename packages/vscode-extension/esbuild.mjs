@@ -77,7 +77,7 @@ for (const fileName of ['LICENSE', 'THIRD_PARTY_NOTICES.md', 'README.md', 'READM
 // Keep repository-relative paths intact so vsce resolves the same artwork on GitHub.
 // Bundle only approved public assets, never an entire local media directory.
 for (const asset of ['skills/codesys-anywhere/SKILL.md','assets/brand/app-icon-256.png','docs/media/sync-and-review.gif',
-  'docs/media/sync-workbench.png','docs/media/dual-rail-history.png','docs/media/project-checks.png']) {
+  'docs/media/sync-workbench.png','docs/media/dual-rail-history.png','docs/media/project-checks.png','docs/media/variable-trace.png','docs/media/library-parameters.png']) {
   const dest = path.join(__dirname,asset);
   fs.mkdirSync(path.dirname(dest),{recursive:true});
   fs.copyFileSync(path.join(repoRoot,asset),dest);

@@ -158,9 +158,13 @@ try {
   const html=join(temp,'frames.html');
   writeFileSync(html,'<body style="display:none"><script>('+draw+')('+JSON.stringify({seconds,facets,centerFace,editorPath,rails})+')</script>');
   const browser=process.env.CHROME_BIN || (process.platform==='darwin'?'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome':'chromium');
+  if(process.argv.includes('--analysis-only')){
+    renderAnalysis(browser,html);
+  }else{
   const dom=execFileSync(browser,['--headless','--disable-gpu','--disable-background-networking','--no-first-run','--user-data-dir='+join(temp,'profile'),'--dump-dom',pathToFileURL(html).href],{encoding:'utf8',maxBuffer:180000000});
   const gifOnly=process.argv.includes('--gif-only');
   if(!gifOnly){
+  renderAnalysis(browser,html);
   // Render the actual inspection template using only public, synthetic data.
   const bundle=buildSync({entryPoints:['packages/vscode-extension/src/ui/inspection.ts'],platform:'node',bundle:true,write:false}).outputFiles[0].text;
   const report={};
@@ -190,4 +194,35 @@ try {
     writeFileSync(join(output,name+'.png'),Buffer.from(frames[index],'base64'));
   execFileSync('ffmpeg',['-v','error','-y','-framerate','10','-i',join(temp,'%d.png'),'-filter_complex',
     '[0:v]split[a][b];[a]palettegen[p];[b][p]paletteuse=dither=none:diff_mode=rectangle','-loop','0',join(output,'sync-and-review.gif')]);
+  }
 } finally {rmSync(temp,{recursive:true,force:true});}
+
+function renderAnalysis(browser,html) {
+  const bundle=buildSync({entryPoints:['packages/vscode-extension/src/ui/analysis.ts'],platform:'node',bundle:true,write:false}).outputFiles[0].text;
+  const mod={};
+  new Function('module','require',bundle)(mod,createRequire(import.meta.url));
+  const common={capturedAt:'10:24 UTC',nextOffset:null};
+  const examples=[
+    ['variable-trace',{mode:'upstream',term:'Ready',scope:'Main.st',offset:0},{
+      ...common,total:3,declaration:{name:'Ready',file:'Main.st',line:4},items:[
+        {expression:'Ready := Enabled AND Valid',access:'write',file:'Main.st',line:26,depth:1,inputs:['Enabled','Valid'],conditions:['IF Mode = Auto THEN']},
+        {expression:'Enabled := StartRequest',access:'write',file:'Main.st',line:15,depth:2},
+        {expression:'Valid := SampleCount >= 12',access:'write',file:'Main.st',line:19,depth:2}
+      ]}],
+    ['library-parameters',{mode:'parameters',term:'Channels',scope:'',offset:0},{
+      ...common,total:2,coverage:'ok',valueReview:[{key:'Application / BusLib / Channels',values:['8','2']}],
+      items:['8','2'].map((value,i)=>({path:'Application',chain:i?['DeviceLib','BusLib']:['BusLib'],version:'1.0',
+        parameter:{name:'Channels',status:'read',referenceValue:value}}))}]
+  ];
+  for(const [name,q,page] of examples){
+    const content=mod.exports.analysisHtml(q,page).replace('</style>',`
+    body{background:#1d1e21;color:#d6dbe6;font:15px/1.5 Arial;--vscode-descriptionForeground:#a7b0c2;
+      --vscode-list-inactiveSelectionBackground:#28354a;--vscode-focusBorder:#83afff;--vscode-input-background:#131519;
+      --vscode-textLink-foreground:#83afff;--vscode-button-background:#247799;--vscode-button-foreground:white}
+    </style>`).replace('acquireVsCodeApi()','({})');
+    writeFileSync(html,content);
+    execFileSync(browser,['--headless','--disable-gpu','--disable-background-networking','--no-first-run',
+      '--user-data-dir='+join(temp,name),'--window-size=960,'+(name==='variable-trace'?560:365),'--hide-scrollbars',
+      '--screenshot='+join(process.cwd(),output,name+'.png'),pathToFileURL(html).href]);
+  }
+}

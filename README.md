@@ -13,7 +13,7 @@ Taking over a legacy PLC project? Start with the task that calls the main progra
 - [Trace a signal](#follow-a-signal-through-saved-st) to find writers, follow interlocks, check nested library settings or compare CAN senders and receivers.
 - [Set up a workspace and Bridge](#first-project) on Windows or across a shared folder.
 
-![A variable changes in VS Code, a second change comes back from CODESYS, and the latest history entry opens a diff](docs/media/sync-and-review.gif)
+![Sync states from pending edits and conflicts to offline work and a recovered history diff](docs/media/sync-and-review.gif)
 
 *An illustrated example with made-up data. Prefer still images? See [sync](docs/media/sync-workbench.png) and [history](docs/media/dual-rail-history.png).*
 
@@ -188,6 +188,22 @@ Open **Project checks → Project configuration** to see what the connected IDE 
 ![An example task with a 20 ms interval, a watchdog and a candidate ST file](docs/media/project-checks.png)
 
 A candidate file has the same program name in the workspace map. If two applications both have a `Main`, check the full path in CODESYS. The match alone cannot tell you which code runs.
+
+### Trace a variable
+
+Who sets `Ready`? Place the cursor on its name in an ST file, open **Project checks → Trace variable**, choose **Upstream** and click **Trace**. If the name occurs in more than one scope, pick a declaration. Expand an assignment to see its inputs and branch conditions. **Open source** takes you to the line.
+
+![An assignment to Ready with its inputs and branch condition](docs/media/variable-trace.png)
+
+Choose **Downstream** to see what a change might affect, or **Reads and writes** to find individual references. Tracing works with Bridge offline. Save your edits first so the analysis sees them.
+
+### Compare library parameters
+
+Open the bound working copy in CODESYS with Bridge running. Under **Project checks → Library parameters**, enter a parameter or library name and click **Read parameters**. Here, two paths lead to the same version of `BusLib`, but one reports 8 channels and the other reports 2. Check both paths in Library Manager before relying on either value.
+
+![Two references to the same library version report different values for Channels](docs/media/library-parameters.png)
+
+### Other project checks
 
 | Question | Where to look |
 | --- | --- |

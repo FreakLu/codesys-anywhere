@@ -81,7 +81,7 @@ with TemporaryDirectory() as tmp:
                 package.writestr(rel,archive.read(name))
         for rel in ['README.md','README.zh-CN.md','LICENSE','THIRD_PARTY_NOTICES.md',
                     'assets/brand/app-icon-256.png','skills/codesys-anywhere/SKILL.md',
-                    'docs/media/sync-workbench.png','docs/media/dual-rail-history.png','docs/media/project-checks.png','docs/media/sync-and-review.gif']:
+                    'docs/media/sync-workbench.png','docs/media/dual-rail-history.png','docs/media/project-checks.png','docs/media/variable-trace.png','docs/media/library-parameters.png','docs/media/sync-and-review.gif']:
             package.write(root/rel,rel)
     unpacked=work/'standalone'
     with ZipFile(work / tools.name) as package:
