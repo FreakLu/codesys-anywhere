@@ -1,7 +1,8 @@
 import { analyze, analysisTools } from './analysis';
 import { Readable, Writable } from 'node:stream';
-import { GitPaused, StObjectKind } from '@codesys-anywhere/core';
+import { BridgeUpgradeError, GitPaused, StObjectKind } from '@codesys-anywhere/core';
 import { CodesysAgentToolService, operationFailed } from './toolService';
+import { AGENT_TOOLS_VERSION } from './version';
 
 interface JsonRpcRequest {
   jsonrpc: '2.0';
@@ -35,6 +36,28 @@ export const MCP_TOOL_DEFINITIONS = [
     }} },
   { name: 'codesys_get_capabilities', description: 'Check Bridge and write prerequisites. Never authorize deployment.',
     inputSchema: {type:'object',properties:{workspace:{type:'string'}}} },
+  {
+    name: 'codesys_bridge_status',
+    description:
+      'Read-only check of client/bundled version, workspace deployed Bridge version, running CODESYS Bridge version, protocol compatibility, Git environment status, and actionable next steps. Never modifies the workspace.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        workspace: { type: 'string' },
+      },
+    },
+  },
+  {
+    name: 'codesys_upgrade_bridge',
+    description:
+      'Explicitly deploy or upgrade workspace CODESYS Bridge files from the bundled package with staging SHA-256 verification, backup, and rollback. Refuses automatic downgrade, preserves user config/project/baseline/history/queue, never closes CODESYS, and separately confirms disk deployment vs running version reload requirement.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        workspace: { type: 'string' },
+      },
+    },
+  },
   { name: 'codesys_check_integrity', description: 'Compare IDE ST and saved files with the private baseline without repair.',
     inputSchema: {type:'object',properties:{workspace:{type:'string'}}} },
   {
@@ -268,7 +291,7 @@ export class CodesysMcpServer {
             },
             serverInfo: {
               name: 'codesys-anywhere',
-              version: '0.7.1',
+              version: AGENT_TOOLS_VERSION,
             },
           },
         };
@@ -319,8 +342,14 @@ export class CodesysMcpServer {
               content: [
                 {
                   type: 'text',
-                  text: JSON.stringify({ error: errMsg, gitPause:toolErr instanceof GitPaused
-                    ? {reason:toolErr.reason,review:toolErr.review}:undefined }, null, 2),
+                  text: JSON.stringify({
+                    error: errMsg,
+                    code: toolErr instanceof BridgeUpgradeError ? toolErr.code : undefined,
+                    restored: toolErr instanceof BridgeUpgradeError ? toolErr.restored : undefined,
+                    gitPause: toolErr instanceof GitPaused
+                      ? { reason: toolErr.reason, review: toolErr.review }
+                      : undefined,
+                  }, null, 2),
                 },
               ],
               isError: true,
@@ -369,6 +398,8 @@ export class CodesysMcpServer {
         return this.service.inspect(ws,args.section,{related:args.related,query:args.query,offset:args.offset,limit:args.limit});
       }
       case 'codesys_get_capabilities': return this.service.capabilities(ws);
+      case 'codesys_bridge_status': return this.service.getBridgeStatus({ workspace: ws });
+      case 'codesys_upgrade_bridge': return this.service.upgradeBridge({ workspace: ws });
       case 'codesys_check_integrity': return this.service.integrity(ws);
       case 'codesys_status':
         return this.service.getStatus({ workspace: ws });

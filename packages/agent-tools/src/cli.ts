@@ -1,5 +1,5 @@
 import { analyze, analysisTools } from './analysis';
-import { GitPaused, StObjectKind } from '@codesys-anywhere/core';
+import { BridgeUpgradeError, GitPaused, StObjectKind } from '@codesys-anywhere/core';
 import { CodesysAgentToolService, operationFailed } from './toolService';
 import { CodesysMcpServer } from './mcpServer';
 
@@ -72,6 +72,17 @@ export async function runCli(
     return 0;
   }
 
+  if (command === 'version' || flags.version || argv.includes('-v')) {
+    const service = new CodesysAgentToolService(workspace);
+    const info = service.getVersionInfo(workspace);
+    if (asJson) {
+      io.stdout(JSON.stringify({ ok: true, data: info }, null, 2));
+    } else {
+      io.stdout(`codesys-anywhere ${info.clientVersion} (bundled Bridge ${info.bundledBridgeVersion || 'unknown'}, protocol v${info.supportedProtocolRange[0]}..${info.supportedProtocolRange[1]})`);
+    }
+    return 0;
+  }
+
   if (command === 'help' || flags.help) {
     io.stdout(
       [
@@ -80,8 +91,12 @@ export async function runCli(
         'Usage:',
         ...analysisTools.map(t=>'  codesys-anywhere '+t.command+' '+Object.keys(t.inputSchema.properties)
           .map(k=>t.inputSchema.required.includes(k)?'--'+k+' <value>':'[--'+k+' <value>]').join(' ')+' [--json]'),
+        '  codesys-anywhere version [--json]',
         '  codesys-anywhere mcp [--workspace <dir>]',
         '  codesys-anywhere init [--workspace <dir>] [--mac-path <p>] [--win-path <p>] [--source-dir <d>] [--project <f>] [--json]',
+        '  codesys-anywhere bridge-status [--workspace <dir>] [--json]',
+        '  codesys-anywhere upgrade-bridge [--workspace <dir>] [--json]',
+        '  codesys-anywhere check-git [--workspace <dir>] [--json]',
         '  codesys-anywhere messages [--code C0046] [--offset 0] [--workspace <dir>] [--json]',
         '  codesys-anywhere diagnose | inspect [section] | capabilities | integrity [--workspace <dir>] [--json]',
         '  codesys-anywhere status [--workspace <dir>] [--json]',
@@ -114,6 +129,15 @@ export async function runCli(
           macWorkspacePath: flagString(flags, 'mac-path'),
           windowsWorkspacePath: flagString(flags, 'win-path'),
         });
+        break;
+      case 'bridge-status':
+        payload = service.getBridgeStatus({ workspace });
+        break;
+      case 'upgrade-bridge':
+        payload = service.upgradeBridge({ workspace });
+        break;
+      case 'check-git':
+        payload = service.checkGit({ workspace });
         break;
       case 'messages': payload = await service.messages(workspace,flagString(flags,'code'),Number(flagString(flags,'offset') || 0)); break;
       case 'diagnose': payload = await service.diagnose(workspace); break;
@@ -236,6 +260,14 @@ export async function runCli(
       if (asJson) io.stdout(JSON.stringify({ok:false,error:message,gitPause}));
       else io.stderr(message+(err.review?'\n'+JSON.stringify(err.review,null,2):''));
       return 2;
+    }
+    if (err instanceof BridgeUpgradeError) {
+      if (asJson) {
+        io.stdout(JSON.stringify({ ok: false, code: err.code, restored: err.restored, error: message }, null, 2));
+      } else {
+        io.stderr(`ERROR [${err.code}]: ${message}`);
+      }
+      return 1;
     }
     if (asJson) {
       io.stdout(JSON.stringify({ ok: false, error: message }, null, 2));

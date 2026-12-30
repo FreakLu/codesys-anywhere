@@ -1,15 +1,20 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import {
+  BRIDGE_SUPPORTED_PROTOCOL_MAX,
+  BRIDGE_SUPPORTED_PROTOCOL_MIN,
   StObjectKind,
   ThreeWaySyncEngine,
   WorkspaceConfig,
-  deployCodesysBridgeToWorkspace,
+  checkGitEnvironment,
   excludeWorkspaceRuntime,
+  inspectBridgeStatus,
   launchWindowsCodesysDaemon,
   safeFile, safeSourceRoot, normalizeGuid,
   parseStProjection,
+  upgradeCodesysBridge,
 } from '@codesys-anywhere/core';
+import { AGENT_TOOLS_VERSION } from './version';
 
 export class CodesysAgentToolService {
   constructor(private readonly defaultWorkspaceRoot = process.cwd()) {}
@@ -53,8 +58,57 @@ export class CodesysAgentToolService {
     return {...report,page};
   }
 
-  public capabilities(workspace?: string) { return this.getEngine(workspace).capabilities(); }
+  public capabilities(workspace?: string) {
+    return this.getEngine(workspace).capabilities({ clientVersion: AGENT_TOOLS_VERSION });
+  }
   public async integrity(workspace?: string) { return this.getEngine(workspace).checkIntegrity(); }
+
+  public getVersionInfo(workspace?: string) {
+    const ws = this.resolveWorkspace(workspace);
+    const bridge = inspectBridgeStatus(ws, { clientVersion: AGENT_TOOLS_VERSION });
+    return {
+      clientVersion: AGENT_TOOLS_VERSION,
+      bundledBridgeVersion: bridge.bundledVersion,
+      supportedProtocolRange: [BRIDGE_SUPPORTED_PROTOCOL_MIN, BRIDGE_SUPPORTED_PROTOCOL_MAX] as [number, number],
+    };
+  }
+
+  public getBridgeStatus(args?: { workspace?: string }) {
+    const ws = this.resolveWorkspace(args?.workspace);
+    const bridge = inspectBridgeStatus(ws, { clientVersion: AGENT_TOOLS_VERSION });
+    const git = checkGitEnvironment({ workspaceRoot: ws });
+    const nextSteps: string[] = [];
+    if (!git.available) {
+      nextSteps.push(git.nextStep);
+    }
+    if (bridge.state !== 'up_to_date') {
+      nextSteps.push(bridge.nextStep);
+    }
+    return {
+      clientVersion: AGENT_TOOLS_VERSION,
+      workspaceRoot: ws,
+      readOnly: true,
+      bridge,
+      git,
+      nextSteps,
+    };
+  }
+
+  public upgradeBridge(args?: { workspace?: string }) {
+    const ws = this.resolveWorkspace(args?.workspace);
+    return upgradeCodesysBridge(ws, { clientVersion: AGENT_TOOLS_VERSION });
+  }
+
+  public checkGit(args?: { workspace?: string }) {
+    const ws = this.resolveWorkspace(args?.workspace);
+    const git = checkGitEnvironment({ workspaceRoot: ws });
+    return {
+      clientVersion: AGENT_TOOLS_VERSION,
+      workspaceRoot: ws,
+      readOnly: true,
+      git,
+    };
+  }
 
   public async initWorkspace(args: {
     workspace?: string;
@@ -82,7 +136,7 @@ export class CodesysAgentToolService {
     engine.gitStore.ensureGitRepo();
     if (fresh) excludeWorkspaceRuntime(ws,args.projectFile || '');
     const config = engine.updateConfig(patch);
-    const deployed = deployCodesysBridgeToWorkspace(ws);
+    const deployed = upgradeCodesysBridge(ws, { clientVersion: AGENT_TOOLS_VERSION });
 
     return {
       workspaceRoot: ws,
@@ -99,12 +153,17 @@ export class CodesysAgentToolService {
     const heartbeat = engine.transport.getHeartbeat();
     const state = engine.presentationState(heartbeat);
     const objectMap = engine.getObjectMap();
+    const bridgeStatus = inspectBridgeStatus(ws, { clientVersion: AGENT_TOOLS_VERSION, heartbeat });
+    const git = checkGitEnvironment({ workspaceRoot: ws });
 
     return {
+      clientVersion: AGENT_TOOLS_VERSION,
       workspaceRoot: ws,
       bridgeOnline: heartbeat !== null,
       agentOnline: heartbeat !== null, // legacy CLI key
       heartbeat,
+      bridgeStatus,
+      git,
       syncState: state.syncState,
       gitPause: state.gitPause,
       lastError: state.lastError,

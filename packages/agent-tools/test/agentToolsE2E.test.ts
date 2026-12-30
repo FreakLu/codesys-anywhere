@@ -240,3 +240,98 @@ it('rejects malformed MCP overrides instead of using the default project',async(
     expect(reply?.result).toMatchObject({isError:true});
   }
 });
+
+it('keeps MCP/CLI backward compatibility, keeps status queries read-only, and supports explicit Bridge upgrade', async () => {
+  const ws = fs.mkdtempSync(path.join(os.tmpdir(), 'cds-standalone-upgrade-'));
+  try {
+    // 1. Read-only CLI version, check-git, bridge-status, status must NOT create .codesys-anywhere or .git
+    const verOut: string[] = [];
+    expect(await runCli(['version', '--json'], { stdout: (s) => verOut.push(s), stderr: () => {} })).toBe(0);
+    expect(JSON.parse(verOut.join('\n')).data.supportedProtocolRange).toEqual([1, 1]);
+
+    const statusOut: string[] = [];
+    expect(
+      await runCli(['bridge-status', '--workspace', ws, '--json'], {
+        stdout: (s) => statusOut.push(s),
+        stderr: () => {},
+      })
+    ).toBe(0);
+    const bridgeStatus = JSON.parse(statusOut.join('\n'));
+    expect(bridgeStatus.ok).toBe(true);
+    expect(bridgeStatus.data.readOnly).toBe(true);
+    expect(bridgeStatus.data.bridge.state).toBe('not_deployed');
+    expect(fs.existsSync(path.join(ws, '.codesys-anywhere'))).toBe(false);
+    expect(fs.existsSync(path.join(ws, '.git'))).toBe(false);
+
+    const gitOut: string[] = [];
+    expect(
+      await runCli(['check-git', '--workspace', ws, '--json'], {
+        stdout: (s) => gitOut.push(s),
+        stderr: () => {},
+      })
+    ).toBe(0);
+    expect(JSON.parse(gitOut.join('\n')).data.git.available).toBe(true);
+
+    // 2. MCP tools/list preserves all existing core/analysis tool names and exposes read-only + explicit upgrade tools
+    const server = new CodesysMcpServer(ws);
+    const list = await server.handleJsonRpcMessage({ jsonrpc: '2.0', id: 10, method: 'tools/list' });
+    const names = new Set((list?.result as { tools: Array<{ name: string }> }).tools.map((t) => t.name));
+    for (const legacy of [
+      'codesys_status',
+      'codesys_init_workspace',
+      'codesys_open_project',
+      'codesys_sync',
+      'codesys_build',
+      'codesys_save_project',
+      'codesys_get_capabilities',
+      'codesys_inspect_project',
+      'codesys_diagnose_project',
+      'codesys_trace_signal',
+      'codesys_get_library_parameters',
+      'codesys_bridge_status',
+      'codesys_upgrade_bridge',
+    ]) {
+      expect(names.has(legacy)).toBe(true);
+    }
+
+    // Read-only MCP bridge_status must not modify workspace
+    const mcpStatus = await server.handleJsonRpcMessage({
+      jsonrpc: '2.0',
+      id: 11,
+      method: 'tools/call',
+      params: { name: 'codesys_bridge_status', arguments: {} },
+    });
+    expect((mcpStatus?.result as { isError?: boolean }).isError).toBe(false);
+    expect(fs.existsSync(path.join(ws, '.codesys-anywhere'))).toBe(false);
+
+    // 3. Explicit MCP upgrade deploys Bridge safely and confirms disk vs offline state
+    const mcpUpgrade = await server.handleJsonRpcMessage({
+      jsonrpc: '2.0',
+      id: 12,
+      method: 'tools/call',
+      params: { name: 'codesys_upgrade_bridge', arguments: {} },
+    });
+    expect((mcpUpgrade?.result as { isError?: boolean }).isError).toBe(false);
+    const upData = JSON.parse((mcpUpgrade?.result as { content: Array<{ text: string }> }).content[0].text);
+    expect(upData.diskDeployed).toBe(true);
+    expect(upData.launchRequired).toBe(true);
+    expect(upData.runningUpdated).toBe(false);
+    expect(fs.existsSync(path.join(ws, '.codesys-anywhere', 'bridge', 'codesys_anywhere_daemon.py'))).toBe(true);
+
+    // 4. Simulate a newer Bridge on disk (9.9.0) -> CLI upgrade-bridge refuses auto-downgrade cleanly
+    fs.writeFileSync(
+      path.join(ws, '.codesys-anywhere', 'bridge', 'codesys_anywhere_bridge', '__init__.py'),
+      '__version__ = "9.9.0"\n__protocol_version__ = 1\n',
+      'utf8'
+    );
+    const downgradeOut: string[] = [];
+    const downgradeCode = await runCli(['upgrade-bridge', '--workspace', ws, '--json'], {
+      stdout: (s) => downgradeOut.push(s),
+      stderr: () => {},
+    });
+    expect(downgradeCode).toBe(1);
+    expect(JSON.parse(downgradeOut.join('\n')).code).toBe('BRIDGE_NEWER_THAN_BUNDLED');
+  } finally {
+    fs.rmSync(ws, { recursive: true, force: true });
+  }
+});
