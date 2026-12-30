@@ -346,6 +346,7 @@ export class CodesysMcpServer {
                     error: errMsg,
                     code: toolErr instanceof BridgeUpgradeError ? toolErr.code : undefined,
                     restored: toolErr instanceof BridgeUpgradeError ? toolErr.restored : undefined,
+                    backupPath: toolErr instanceof BridgeUpgradeError ? toolErr.backupPath : undefined,
                     gitPause: toolErr instanceof GitPaused
                       ? { reason: toolErr.reason, review: toolErr.review }
                       : undefined,

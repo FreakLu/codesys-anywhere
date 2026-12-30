@@ -331,6 +331,34 @@ it('keeps MCP/CLI backward compatibility, keeps status queries read-only, and su
     });
     expect(downgradeCode).toBe(1);
     expect(JSON.parse(downgradeOut.join('\n')).code).toBe('BRIDGE_NEWER_THAN_BUNDLED');
+
+    // 5. P1-4: Existing workspace config must remain UNCHANGED when CLI/MCP init fails or refuses downgrade
+    const configPath = path.join(ws, '.codesys-anywhere', 'config.json');
+    const originalConfig = JSON.stringify(
+      {
+        version: 1,
+        sourceDir: 'src',
+        projectFile: 'project/Original.project',
+        macWorkspacePath: ws,
+        windowsWorkspacePath: 'Z:\\Original',
+        autoSyncOnSave: true,
+        debounceMs: 777,
+        autoSaveProject: true,
+        autoBuildOnSync: false,
+        xmlFormatPreference: 'sp15_lines',
+      },
+      null,
+      2
+    ) + '\n';
+    fs.writeFileSync(configPath, originalConfig, 'utf8');
+    const failedInitOut: string[] = [];
+    const failedInitCode = await runCli(
+      ['init', '--workspace', ws, '--project', 'project/Changed.project', '--win-path', 'Z:\\Changed', '--json'],
+      { stdout: (s) => failedInitOut.push(s), stderr: () => {} }
+    );
+    expect(failedInitCode).toBe(1);
+    expect(JSON.parse(failedInitOut.join('\n')).code).toBe('BRIDGE_NEWER_THAN_BUNDLED');
+    expect(fs.readFileSync(configPath, 'utf8')).toBe(originalConfig);
   } finally {
     fs.rmSync(ws, { recursive: true, force: true });
   }

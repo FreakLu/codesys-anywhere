@@ -10,6 +10,7 @@ import {
   excludeWorkspaceRuntime,
   inspectBridgeStatus,
   launchWindowsCodesysDaemon,
+  localChild,
   safeFile, safeSourceRoot, normalizeGuid,
   parseStProjection,
   upgradeCodesysBridge,
@@ -131,18 +132,45 @@ export class CodesysAgentToolService {
     if (args.autoSaveProject !== undefined) patch.autoSaveProject = args.autoSaveProject;
     if (args.autoBuildOnSync !== undefined) patch.autoBuildOnSync = args.autoBuildOnSync;
 
-    const fresh=!fs.existsSync(path.join(ws,'.git'));
-    fs.mkdirSync(ws,{recursive:true});
-    engine.gitStore.ensureGitRepo();
-    if (fresh) excludeWorkspaceRuntime(ws,args.projectFile || '');
-    const config = engine.updateConfig(patch);
+    // Validate requested sourceDir BEFORE mutating workspace files or config.
+    const existingConfig = engine.getConfig();
+    const targetSourceDir = patch.sourceDir ?? existingConfig.sourceDir;
+    localChild(ws, targetSourceDir);
+    if (
+      patch.sourceDir !== undefined &&
+      patch.sourceDir !== existingConfig.sourceDir &&
+      fs.existsSync(path.join(ws, '.git')) &&
+      engine.gitStore.hasBaseline()
+    ) {
+      throw new Error('Changing source directory requires a separate workspace.');
+    }
+
+    const fresh = !fs.existsSync(path.join(ws, '.git'));
+    if (!fs.existsSync(ws)) {
+      fs.mkdirSync(ws, { recursive: true });
+    }
+
+    // Deploy/upgrade Bridge FIRST so any rejection (newer Bridge, operation.lock, Git conflict, PLC online,
+    // permission error) leaves existing config.json and Git state completely untouched!
     const deployed = upgradeCodesysBridge(ws, { clientVersion: AGENT_TOOLS_VERSION });
+
+    engine.gitStore.ensureGitRepo();
+    if (fresh) excludeWorkspaceRuntime(ws, args.projectFile || '');
+    const config = engine.updateConfig(patch);
+    const refreshedStatus = inspectBridgeStatus(ws, { clientVersion: AGENT_TOOLS_VERSION });
+    const bridgeDeployment = {
+      ...deployed,
+      windowsDaemonScriptPath: refreshedStatus.windowsDaemonScriptPath,
+      windowsLauncherDisplayPath: refreshedStatus.windowsLauncherPath,
+      reloadSteps: refreshedStatus.reloadSteps,
+      statusAfter: refreshedStatus,
+    };
 
     return {
       workspaceRoot: ws,
       config,
-      bridgeDeployment: deployed,
-      agentDeployment: { ...deployed, targetAgentDir: deployed.targetBridgeDir }, // legacy CLI key
+      bridgeDeployment,
+      agentDeployment: { ...bridgeDeployment, targetAgentDir: bridgeDeployment.targetBridgeDir }, // legacy CLI key
     };
   }
 

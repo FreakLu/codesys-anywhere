@@ -263,7 +263,13 @@ export async function runCli(
     }
     if (err instanceof BridgeUpgradeError) {
       if (asJson) {
-        io.stdout(JSON.stringify({ ok: false, code: err.code, restored: err.restored, error: message }, null, 2));
+        io.stdout(JSON.stringify({
+          ok: false,
+          code: err.code,
+          restored: err.restored,
+          backupPath: err.backupPath,
+          error: message,
+        }, null, 2));
       } else {
         io.stderr(`ERROR [${err.code}]: ${message}`);
       }
