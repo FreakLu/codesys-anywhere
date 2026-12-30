@@ -12,6 +12,7 @@ import {
   BRIDGE_SUPPORTED_PROTOCOL_MAX,
   BRIDGE_SUPPORTED_PROTOCOL_MIN,
   compareSemver,
+  parseSemver,
   evaluateHeartbeatProtocol,
 } from './bridgeProtocol';
 export * from './bridgeProtocol';
@@ -51,6 +52,7 @@ export interface BridgeStatusReport {
   clientVersion: string;
   bundledVersion?: string;
   deployedVersion?: string;
+  deployedProtocolVersion?: number;
   runningVersion?: string;
   deployedComplete: boolean;
   runningOnline: boolean;
@@ -131,6 +133,7 @@ export type BridgeUpgradeErrorCode =
   | 'GIT_PAUSED'
   | 'PLC_ONLINE'
   | 'BRIDGE_NEWER_THAN_BUNDLED'
+  | 'UNSUPPORTED_PROTOCOL'
   | 'INCOMPLETE_BRIDGE'
   | 'INVALID_BUNDLE'
   | 'UPGRADE_FAILED_RESTORED'
@@ -149,19 +152,28 @@ export class BridgeUpgradeError extends Error {
 }
 
 function readPythonVersionMetadata(initPyPath: string): { version?: string; protocolVersion?: number } {
-  if (!fs.existsSync(initPyPath)) {
-    return {};
-  }
+  let content: string;
   try {
-    const content = fs.readFileSync(initPyPath, 'utf8');
-    const versionMatch = /^__version__\s*=\s*["']([^"']+)["']/m.exec(content);
-    const protoMatch = /^__protocol_version__\s*=\s*(\d+)/m.exec(content);
-    return {
-      version: versionMatch?.[1]?.trim(),
-      protocolVersion: protoMatch ? Number(protoMatch[1]) : undefined,
-    };
-  } catch {
-    return {};
+    content = fs.readFileSync(initPyPath, 'utf8');
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return {};
+    // A transient share failure must reach the refresh tracker so it retries.
+    throw err;
+  }
+  const version = /^__version__[ \t]*=[ \t]*["']([^"'\r\n]+)["']/m.exec(content)?.[1]?.trim();
+  const protocol = /^__protocol_version__[ \t]*=([^\r\n]*)/m.exec(content);
+  const raw = protocol?.[1].split('#')[0].trim();
+  if (protocol && (!raw || !/^\d+$/.test(raw))) {
+    throw new BridgeUpgradeError('INCOMPLETE_BRIDGE', 'Invalid Bridge protocol metadata. Restore __init__.py before retrying.');
+  }
+  return { version, protocolVersion: raw ? Number(raw) : undefined };
+}
+
+export function checkDeployedProtocol(protocol?: number): void {
+  // Older Bridges do not declare a protocol. Their heartbeat is checked at runtime.
+  if (protocol !== undefined && (protocol < BRIDGE_SUPPORTED_PROTOCOL_MIN || protocol > BRIDGE_SUPPORTED_PROTOCOL_MAX)) {
+    throw new BridgeUpgradeError('UNSUPPORTED_PROTOCOL',
+      'Unsupported workspace Bridge protocol ' + protocol + '. Use a compatible extension or CLI before launching or replacing it.');
   }
 }
 
@@ -402,6 +414,7 @@ export function inspectBridgeStatus(
     clientVersion,
     bundledVersion,
     deployedVersion: deployed.version,
+    deployedProtocolVersion: deployed.protocolVersion,
     runningVersion,
     deployedComplete: deployed.complete,
     runningOnline: hb !== null,
@@ -705,7 +718,7 @@ export function upgradeCodesysBridge(
     }
 
     const bundledMeta = readPythonVersionMetadata(path.join(srcRoot, 'codesys_anywhere_bridge', '__init__.py'));
-    if (!bundledMeta.version) {
+    if (!bundledMeta.version || !parseSemver(bundledMeta.version)) {
       throw new BridgeUpgradeError('INVALID_BUNDLE', 'Bundled Bridge source is missing a valid __version__.');
     }
     const bundledVersion = bundledMeta.version;
@@ -716,6 +729,13 @@ export function upgradeCodesysBridge(
       heartbeat: hb,
     });
 
+    if (targetStat) {
+      if (!parseSemver(statusBefore.deployedVersion)) {
+        throw new BridgeUpgradeError('INCOMPLETE_BRIDGE',
+          'Cannot verify the existing Bridge version. Check the shared folder or restore __init__.py before retrying.');
+      }
+      checkDeployedProtocol(statusBefore.deployedProtocolVersion);
+    }
     if (!options?.allowDowngrade) {
       const deployedNewer =
         statusBefore.deployedVersion !== undefined &&

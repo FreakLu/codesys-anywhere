@@ -267,3 +267,19 @@ it('refreshes Bridge reload notice when another client upgrades disk Bridge, thr
   });
   expect(r5.shouldNotify).toBe(false);
 });
+
+it('retries a Bridge metadata read after EIO even with an unchanged file timestamp', () => {
+  const tracker = createBridgeRefreshTrackerState();
+  const opts = {
+    workspaceRoot: '/ws', heartbeat, clientVersion: '0.8.0',
+    statFile: () => ({mtimeMs: 1000, size: 120}),
+  };
+  const failed = evaluateBridgeRefresh(tracker, {
+    ...opts, inspect: () => { throw new Error('EIO reading metadata'); },
+  });
+  expect(failed.transientError).toContain('EIO');
+  const retry = evaluateBridgeRefresh(tracker, {
+    ...opts, inspect: () => ({state: 'restart_required'} as any),
+  });
+  expect(retry.shouldNotify).toBe(true);
+});

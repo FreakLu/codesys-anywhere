@@ -2,7 +2,7 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   AgentHeartbeat,
   BridgeUpgradeError,
@@ -649,6 +649,42 @@ describe('Bridge version detection, atomic upgrade, rollback, and legacy workspa
     expect((upgradeErrorDuringSync as BridgeUpgradeError).code).toBe('OPERATION_IN_PROGRESS');
     expect(lockPresentAfterRejectedUpgrade).toBe(true);
     expect(fs.existsSync(lockPath)).toBe(false);
+  });
+
+  it('accepts legacy scripts but refuses incompatible protocol on launch and replacement', () => {
+    const ws = makeTempWorkspace();
+    const first = upgradeCodesysBridge(ws);
+    setDeployedBridgeVersion(ws, '0.7.1');
+    expect(resolveLauncherForOfflineStart(ws)).toBe(first.windowsLauncherPath);
+    setDeployedBridgeVersion(ws, '0.7.1', 2);
+    expect(() => resolveLauncherForOfflineStart(ws)).toThrow(/Unsupported workspace Bridge protocol/);
+    expect(() => upgradeCodesysBridge(ws)).toThrow(/Unsupported workspace Bridge protocol/);
+    expect(inspectBridgeStatus(ws).deployedVersion).toBe('0.7.1');
+  });
+
+  it('never replaces unreadable or unversioned Bridge metadata and releases the lock', () => {
+    const ws = makeTempWorkspace();
+    const { targetBridgeDir } = upgradeCodesysBridge(ws);
+    const init = path.join(targetBridgeDir, 'codesys_anywhere_bridge', '__init__.py');
+    setDeployedBridgeVersion(ws, '9.1.0', 1);
+    const read = fs.readFileSync;
+    const spy = vi.spyOn(fs, 'readFileSync').mockImplementation(((file: string, ...args: any[]) => {
+      if (file === init) throw Object.assign(new Error('EIO on share'), { code: 'EIO' });
+      return Reflect.apply(read, fs, [file, ...args]);
+    }) as typeof fs.readFileSync);
+    try {
+      expect(() => upgradeCodesysBridge(ws)).toThrow(/EIO on share/);
+    } finally {
+      spy.mockRestore();
+    }
+    expect(inspectBridgeStatus(ws).deployedVersion).toBe('9.1.0');
+    expect(() => upgradeCodesysBridge(ws)).toThrow(/newer than bundled/);
+    fs.writeFileSync(init, '# invalid');
+    expect(() => upgradeCodesysBridge(ws)).toThrow(/Cannot verify/);
+    expect(fs.readFileSync(init, 'utf8')).toBe('# invalid');
+    fs.unlinkSync(init);
+    expect(() => upgradeCodesysBridge(ws)).toThrow(/Cannot verify/);
+    expect(fs.existsSync(init)).toBe(false);
   });
 
   it('routes offline launcher resolution through safe checks: reuses complete Bridge, deploys fresh, rejects damaged/newer/symlinked Bridge (P0-2)', () => {

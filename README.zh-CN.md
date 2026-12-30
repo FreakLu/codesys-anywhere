@@ -4,36 +4,102 @@
 
 [English](README.md) · 简体中文
 
-**CODESYS Anywhere 让你在 VS Code 里直接编写 CODESYS 工程的结构化文本（ST），也让 AI 智能体能通过 MCP 和命令行读懂现有 PLC 工程。**
+**打破 CODESYS 只能留在 Windows 传统界面里写代码的限制——让你在 macOS、Linux 或 Windows 的 VS Code 里用现代 Git 流程编写结构化文本程序（ST），并让 AI 智能体通过 MCP 真正读懂存量 PLC 工程。**
 
-接手一套老设备的程序，先弄清楚哪个任务调用了主程序、依赖哪些库、上次编译出了什么错。你可以在侧栏自己查，也可以让智能体沿着任务调用找到对应的 ST 文件。改完代码按保存，修改会同步到 Windows 上的 CODESYS 工作副本。编译仍由工程原来的 CODESYS 环境完成。
-
-- [安装 VS Code 插件](#安装插件) · 编辑 ST、双向同步、处理冲突、查看编译诊断。
-- [只用 MCP 或命令行](#cli-和-ai-agent) · 不装 VS Code，直接接入智能体或已有脚本。
-- [从一个变量查起](#从一个变量查起) · 找赋值位置、追联锁条件、核对嵌套库参数，还能比对两个工程的 CAN 收发。
-- [配置工作区和 Bridge](#第一次打开工程) · Windows 本机或跨系统共享目录。
+- [痛点与核心优势](#痛点与核心优势) · 跨平台协同、现代 Git 管理、AI 解析工程、离线安全边界
+- [部署 MCP 与 Skill](#部署-mcp-与-skill) · 只需 AI Agent 能力？几行配置直接接入你手头的智能体
+- [安装 VS Code 插件](#安装-vs-code-插件) · 可选，提供可视化同步、双轨历史、冲突合并与工程检查
+- [核心能力与界面详解](#核心能力与界面详解) · 内核能力与 VS Code 界面说明
+- [兼容性与安全边界](#兼容性与安全边界) · 三平台支持矩阵、跨系统共享目录与排错升级
 
 ![待同步、同步中、冲突、写入受限、离线和恢复同步后的历史差异](docs/media/sync-and-review.gif)
 
-*演示使用虚构工程和变量。也可以单独看[同步静态图](docs/media/sync-workbench.png)和[历史静态图](docs/media/dual-rail-history.png)。*
+*图中工程与变量为演示效果。*
 
-**建议先用副本。** 导入向导保留原文件，日常修改都在工作副本上完成。检查过结果，再决定是否采用这个副本。本项目由社区独立维护，与 CODESYS Group 没有隶属关系。
+> **兼容性与安全速览**：支持 **Windows 本机**，以及 **macOS / Linux 通过虚拟机及共享文件夹**对接 Windows 上的 CODESYS；纯离线 ST 静态分析在三系统均可直接本地运行。工具**仅用于离线工程开发**，不会当 PLC 在线时操作，为了安全起见，不支持 PLC 设备在线调试。建议先使用工程副本试用。本项目由社区独立维护，与 CODESYS Group 无隶属关系。→ [查看完整兼容矩阵、版本限制与安全边界](#兼容性与安全边界)
 
-## 兼容性
+---
 
-已在 CODESYS V3.5 SP15（3.5.15.0）的工程副本上验证两种用法：macOS 上的 VS Code 连接 Parallels 中的 Windows，以及 VS Code 和 CODESYS 同在 Windows 11 ARM64 中运行。两种用法都通过了双向保存和冲突处理。Windows 测试复用了共享工作区。
+## 痛点与核心优势
 
-Linux ARM64 已通过构建、模拟同步和打包测试，尚未与真实 IDE 联调。其他 IDE 版本请按只读方式评估。写入仅开放给识别为 3.5.15.0 的 IDE 和模拟器。
+传统 CODESYS 工程长期绑定在 Windows 桌面 IDE 和单一二进制文件中，新成员接手或日常迭代往往卡在四个地方：
 
-**仅用于离线开发。** PLC 已登录或状态未知时禁止写入。未在真实 PLC 登录状态下验收。先用工程副本检查本机环境。
+| 传统开发痛点 | CODESYS Anywhere |
+| --- | --- |
+| **只能在 Windows 跑重型 IDE**<br>macOS 和 Linux 工程师无法原生编辑，改几行 ST 也得切进虚拟机 | **三平台无缝编辑，编译仍使用原生环境**<br>CODESYS 依然运行在 Windows（本机或虚拟机）里负责编译与保存；通过私有共享文件夹 + Bridge（CODESYS Anywhere 的核心模块之一）桥接，macOS / Linux / Windows 都能愉快写 ST，保存即自动双向同步 |
+| **二进制工程缺少现代 Git 版本管理**<br>原始 `.project`/`.library` 看不出行级改动，无法做清晰 Diff 与安全合并 | **基于 Git 的现代版本流，且不会污染业务分支**<br>将工程投射为干净的 `src/**/*.st`，用私有 Git 引用管理三方同步基线、双轨同步历史与行级只读 Diff，支持常规分支切换、回退、合并保护，完全不改动你的业务分支和提交历史 |
+| **老工程像黑盒，AI Agent 也无从下手**<br>接手存量设备时，要手工翻找任务调度、联锁信号和嵌套库参数，极耗时 | **一套内核，同时驱动 AI（32 个 MCP 工具）与 VS Code 面板**<br>支持变量追踪、联锁分析、调用链、跨工程 CAN 对比，还能连上 IDE 核对任务、I/O 与多路径库参数差异 |
+| **担心自动化或 AI 误触现场设备**<br>工业控制场景对在线登录、下载、改写变量有严格的红线要求 | **硬性物理安全防火墙**<br>Bridge 彻底不含登录、下载、启停、在线修改或变量写入接口；检测到 PLC 已登录或状态未知时自动锁写并安全排队 |
 
-## 安装插件
+### 如何在你的系统下部署
 
-编辑端需要桌面版 VS Code 1.90 或更高版本，以及 Git。打开 VS Code 终端，运行 `git --version` 确认可用。要双向同步和编译，还需要在 Windows 上准备好支持脚本的 CODESYS V3.5 SP15（3.5.15.0）、设备描述和工程依赖库。使用虚拟机或另一台电脑时，请准备两端都能读写的私有共享目录。
+CODESYS 默认只能在 Windows 运行，我们按不同操作系统提供对应的协作方式：
 
-**手里已有 VSIX？** 打开 VS Code 的 **扩展 → … → 从 VSIX 安装…**，选中 `codesys-anywhere-*.vsix`。安装包已经包含 Bridge 脚本。直接安装插件不需要 Node.js、Python 或 MCP 客户端。
+| 你的编辑端系统 | 日常编辑与 AI 离线分析 | 对接 Windows CODESYS（同步 / 编译 / 实时配置） |
+| --- | --- | --- |
+| **Windows** | 本机直接运行 | 本机直接启动 Bridge，使用本地文件夹，无需虚拟机 |
+| **macOS** | 本机直接运行 | 配合 Parallels 等 Windows 虚拟机 + 双向共享文件夹，支持一键自动拉起 Bridge |
+| **Linux** | 本机直接运行 | 配合 Windows 虚拟机或受限 SMB 共享目录，在 Windows 侧运行工作区启动脚本连接 |
 
-**从 GitHub 开始？** 先看 [Releases](https://github.com/FreakLu/codesys-anywhere/releases) 的附件里有没有 `.vsix`。如果没有，需要用 Git、Node.js 22 或更高版本和 npm 从源码构建。源码 ZIP 不能直接安装。已经下载并解压了 ZIP 的话，在包含根目录 `package.json` 的文件夹里打开终端，从 `npm ci` 开始执行。
+---
+
+## 快速安装
+
+你可以按需**只装 MCP**（交给 AI 智能体使用），也可以**加上 VS Code 插件**获得完整的现代编辑与可视化检查体验。
+
+### 部署 MCP 与 Skill
+
+如果你只需要让 AI 智能体（如 Codex、Claude Code、Cursor、Antigravity 等）读写或排查 CODESYS 工程，完成下面一步即可直接开始：
+
+1. 在运行 AI 客户端的电脑上准备好 **Git** 和 **Node.js 22+**，从 [Releases](https://github.com/FreakLu/codesys-anywhere/releases) 下载并解压 `codesys-anywhere-tools-*.zip`（保持 `codesys-anywhere.cjs` 与 `bridge-bundle/` 在同一目录，无需 VS Code，无需 Docker）。
+2. 在支持 stdio 的 AI 客户端中加入如下 MCP 配置（替换为本机绝对路径，Windows 可用正斜杠），并将仓库内的 [Agent 使用说明](skills/codesys-anywhere/SKILL.md) 载入为 Agent Skill：
+
+```json
+{
+  "mcpServers": {
+    "codesys": {
+      "command": "node",
+      "args": ["/path/to/tools/codesys-anywhere.cjs", "mcp", "--workspace", "/path/to/workspace"]
+    }
+  }
+}
+```
+
+重启客户端看到 `codesys_status` 等工具后即可直接向 AI 提问。工作区里已有导出的 `src/**/*.st` 时，**三系统均可直接离线分析**；需要导出 `.project`/`.library`、同步或真实编译时，在工作区执行一次 `init` 并启动 Windows 侧 Bridge 即可（命令见文末 [CLI 脚本与离线记录进阶](#cli-脚本与离线记录进阶)）。
+
+> **只用 AI 能力到这里就可以开始了。** 如果你也打算安装下面的 VS Code 插件，推荐直接先装插件，再在侧栏点击 **工具与设置 → 复制 MCP 配置**，可免去单独下载工具包和设置路径的步骤。
+
+### 安装 VS Code 插件
+
+*（可选，如果你需要现代 ST 编辑器、版本管理、冲突合并和可视化检查面板）*
+
+**前置准备**：编辑机安装桌面版 **VS Code ≥ 1.90** 与 **Git**（在 VS Code 终端运行 `git --version` 确认；Windows 可在 PowerShell 执行 `winget install --id Git.Git -e --source winget` 后重启终端与 VS Code）。如需 ST 语法高亮，可在扩展商店搜索 `@id:serhioromano.vscode-st` 安装 [Structured Text language Support](https://marketplace.visualstudio.com/items?itemName=serhioromano.vscode-st)（可选）。Windows 侧准备好带脚本引擎的 CODESYS V3.5 SP15（3.5.15.0）及工程依赖库/设备包。
+
+**第 1 步 安装 VSIX**：从 [Releases](https://github.com/FreakLu/codesys-anywhere/releases) 下载 `codesys-anywhere-*.vsix`，在 VS Code 打开 **扩展 → … → 从 VSIX 安装…** 并选中该文件（安装包已内置 Bridge 脚本，无需 Node.js 或 Python）。安装后活动栏会出现 **CODESYS Anywhere** 图标（若未显示，在命令面板运行 **CODESYS Anywhere: 开始使用**）。
+
+**第 2 步 导入工程副本**：打开空窗口或本地文件夹，点击活动栏图标，按欢迎页引导创建或打开工作区（原文件保持不动，插件自动生成独立工作副本、初始化本地 Git 并部署 Bridge）：
+
+| 欢迎页入口 | 适用情况 |
+| --- | --- |
+| **导入 CODESYS 工程** | 先在 CODESYS 保存并关闭原件，再选择 VS Code 可访问的 `.project` 或 `.library` |
+| **从模板开始** | 以已保存的工程或库为模板，创建独立副本 |
+| **尚未创建工程** | 先在 Windows CODESYS 新建工程、选定控制器和 ST，保存关闭后回 VS Code 选择 |
+| **打开已有工作区** | 选择包含 `.codesys-anywhere` 的工作区根目录，保留本地修改与同步基线 |
+
+*跨系统提示*：在 macOS 或 Linux 上导入时，按向导提示确认新工作区在 Windows 中看到的盘符或共享路径（例如将宿主 `Projects/MyController` 映射为 `Z:\MyController`；详细映射规则见[跨系统共享目录配置](#跨系统共享目录配置)）。
+
+**第 3 步 连接并开始使用**：
+- **Windows 本机 / macOS + Parallels**：点击侧栏主按钮 **打开 CODESYS 工程**（或在导入确认时直接点 **创建并在 CODESYS 中打开**）。Bridge 离线时默认以交互模式自动拉起 CODESYS，处理完 Windows 侧设备/缺库弹窗后即自动导出 ST。
+- **Linux 或其他虚拟机**：在 Windows 运行工作区下的 `.codesys-anywhere\bridge\start_codesys_daemon.bat`，然后回到 VS Code 点击 **连接工作区**。
+
+> **第一次连接可能需要等待一下。** CODESYS 需要先启动、打开工程，再导出 ST 文件。这段时间侧栏里的工程对象可能还是空的，点一次就好。如果等了很久仍然没有变化，切到 Windows 看看 CODESYS 有没有弹出设备或库的提示框。
+
+<details>
+<summary>展开：从 GitHub 源码构建 VSIX / 手动启动 Bridge 的其他方式</summary>
+
+#### 从源码构建 VSIX
+
+可使用 Git、Node.js 22+ 和 npm 从仓库根目录构建（源码 ZIP 不能直接安装）：
 
 ```sh
 git clone https://github.com/FreakLu/codesys-anywhere.git
@@ -43,244 +109,262 @@ npm run build
 npm run package:vsix
 ```
 
-构建结束后，安装包就在仓库根目录。按上面的方式安装，按提示重载窗口。在扩展面板搜索 `@installed CODESYS Anywhere`，应能看到 **CODESYS Anywhere**。如果活动栏没有显示立方体图标，可以在命令面板运行 **CODESYS Anywhere: 开始使用**。
+构建完成后，仓库根目录会生成 `codesys-anywhere-*.vsix`，按上述步骤安装即可。
 
-### Git 和 ST 高亮
+#### Bridge 其他启动方式
 
-在运行 VS Code 或 CLI 的系统安装 [Git](https://git-scm.com/downloads)。Windows 可在 PowerShell 执行 `winget install --id Git.Git -e --source winget`。安装后完全退出终端和 VS Code，重新打开并运行 `git --version`。只运行 Bridge 的 Windows 不需要额外安装 Git。
+- **工作副本已在 CODESYS 中打开，但 Bridge 离线**：在 CODESYS 菜单选择 **工具 → 脚本 → 执行脚本文件**，选中工作区下的 `.codesys-anywhere\bridge\codesys_anywhere_daemon.py`（若隐藏目录不可见，在文件名框粘贴完整 Windows 路径），再回到 VS Code 连接工作区。
+- **CODESYS 后台无界面模式（支持不打开 CODESYS 软件窗口） / 手动复制路径**：可在侧栏 **工具与设置 → 高级操作** 中使用 **启动 Bridge**（支持后台模式）、**复制 Windows 启动脚本路径** 或 **部署 Bridge…**。
+- **注意事项**：单独双击 CODESYS 桌面快捷方式不会启动工作区 Bridge；每个工作区只保持运行一个 Bridge，不同独立工程建议分别建立自己的工作区。
 
-推荐在扩展面板搜索 `@id:serhioromano.vscode-st`，安装 [Structured Text language Support](https://marketplace.visualstudio.com/items?itemName=serhioromano.vscode-st)。演示里的 ST 高亮需要语言扩展，配色随主题变化。高亮不影响同步和编译。
+</details>
 
-### 让 Windows 找到工作区
+---
 
-两个程序都在 Windows 上时，直接使用本地文件夹。Mac 或 Linux 上编辑时，在虚拟机的共享文件夹设置中添加专用目录，允许双向读写。没有共享文件夹功能时，可以用受限的 SMB 共享，在 Windows 文件资源管理器里将它映射为网络驱动器。只向可信账户开放，别把整个个人目录共享出去。
+## 核心能力与界面详解
 
-例如把宿主机的 `Projects` 映射到 Windows 的 `Z:\`，工程目录 `Projects/MyController` 对应 `Z:\MyController`。在两端用一个空白文件确认同一目录能读写，再把 **工作区根目录** 的 Windows 路径填入向导。不要填工程文件或 `src`，也别同时开两个同步客户端。
+下面先简略列出底层 Core 与 MCP 提供的能力边界，再结合 VS Code 工作台界面详细介绍日常开发与排障工作流（同时装了插件和 MCP 的用户可以将界面操作与 AI 提问无缝配合）。
 
-**遇到 `dubious ownership`？** 在 Windows 工作区终端运行 `git status`，确认 Git 显示的网络路径属于自己的工作区。仅在确认可信后执行 Git 提示的那条 `safe.directory` 命令。保留原样的 `%(prefix)` 和斜杠，不要用通配符。再次运行 `git status`，历史会自动重试。仍未恢复时执行 **Developer: Reload Window**。
+### 内核与 MCP 底座概览
 
-## 第一次打开工程
+VS Code 插件、独立 CLI 与 MCP Server 共享同一套 `@codesys-anywhere/core` 引擎与 Windows Bridge，提供四类核心能力：
 
-打开空窗口或单个本地文件夹，点击活动栏里的立方体图标。下表对应侧栏欢迎页的选项。
+1. **双端工程同步与真实编译**：自动打开/切换 `.project` 或 `.library`、三方合并双向同步 ST、增删 POU/DUT/GVL/Action、Git 冲突与对象增删同步保护、调用真实 CODESYS 编译器或库检查并将错误精准映射到 `.st` 行号。
+2. **离线 ST 静态分析与跨工程比对**（无需开 Windows）：按变量名/作用域搜声明和读写引用、追踪上下游信号链（区分数据来源 `inputs` 与联锁条件 `guards`/`conditions`）、查静态调用链与重复 `AT` 地址、分析 CAN 调用并对比两个工作区的 ST 差异与 CAN 收发帧。
+3. **实时 IDE 配置与多层库参数读取**：只读采集工程属性、任务调度、设备与连接器、I/O 映射、IDE 预编译/编译消息，以及按层展开的嵌套库依赖树与同名库多路径参数值差异。
+4. **离线现场记录读取**：查询工作区 `.codesys-anywhere/evidence/` 下自备的 CSV 采样或经典 `candump` 日志。
 
-| 选择 | 适用情况 |
-| --- | --- |
-| **导入 CODESYS 工程** | 先在 CODESYS 保存并关闭原件，再选择 VS Code 能访问的 `.project` 或 `.library` 文件。 |
-| **从模板开始** | 以保存好的工程或库为模板创建独立副本。 |
-| **尚未创建工程？** | 在 Windows CODESYS 中新建工程，选择控制器和 ST，保存并关闭。回到 VS Code 选择文件。 |
-| **打开已有工作区** | 选择含有 `.codesys-anywhere` 的工作区根目录，保留本地修改和同步基线。 |
+接入 MCP 后，你可以直接这样向 AI 提问（首次建议先做只读检查）：
 
-已打开空文件夹时默认直接使用当前目录，也可点 **创建独立工作区**。空窗口导入时选择 Windows 可见的父目录，可修改建议的工作区名称。普通目录会先询问初始化位置。已有 `src`、`project` 或 `.codesys-anywhere` 时请选择独立目录或打开已有工作区。在 macOS 或 Linux 上，确认新工作区对应的 Windows 路径。自动建议的盘符需要与实际共享映射一致。如果原件只在 Windows 内可见，先将已保存的副本放到共享目录。
+> 只读检查当前工程。先核对 Bridge 和工程名，列出周期任务调用的程序，标明哪些信息没有读到。不要同步、修改或保存。
 
-核对目标位置后点 **创建并在 CODESYS 中打开**，也可只点 **创建工作区**。插件会避开重名目录，自动创建初始备份和工作副本、初始化本地 Git、部署 Bridge，并打开工作区。向导只复制选中的文件。归档文件要先在 CODESYS 里还原，依赖库、设备包和外部资源需要在 Windows 环境中另行准备。
+> 用 `codesys_get_library_parameters` 查询 `Channels`，列出每条引用路径、版本和读到的值。再查接收变量在哪里赋值，以及哪些条件会跳过接收。
 
-```text
-Controller-workspace/
-├── project/Controller.project       CODESYS 实际保存的工作副本
-├── src/                            首次连接后生成的 ST 源码
-├── .codesys-anywhere/
-│   ├── original/                    初次导入备份，独立于滚动备份
-│   ├── bridge/                      Windows 脚本和启动器
-│   ├── backups/                     工程修改后的滚动备份
-│   └── …                            配置、对象映射、状态和通信队列
-├── .git/                           本地历史和独立的同步基线
-└── .gitignore
-```
+<details>
+<summary>展开：全部 32 个 MCP 工具与对应 CLI 命令速查表</summary>
 
-VS Code 要打开**整个工作区根目录**。向导默认将工程二进制文件和运行数据排除在普通 Git 暂存范围外。ST 源码本身也可能包含商业机密，分享前请检查。工具不会自动配置远程仓库。
+| 类别 | 用途 | MCP 工具 | 对应 CLI 命令 |
+| --- | --- | --- | --- |
+| **工程与状态** | 状态心跳、初始化、拉起 Bridge、切换工程 | `codesys_status` / `codesys_init_workspace` / `codesys_launch_daemon` / `codesys_open_project` | `status` / `init` / `launch-daemon` / `open` |
+| **对象与编辑** | 列出对象、读取对象、新建/删除 ST 对象 | `codesys_list_objects` / `codesys_read_object` / `codesys_create_object` / `codesys_delete_object` | `list` / `read` / `create` / `delete` |
+| **同步与编译** | 三方同步（支持对象审核 `reviewToken`）、编译检查、冲突解决、保存副本 | `codesys_sync` / `codesys_build` / `codesys_resolve_conflict` / `codesys_save_project` | `sync` / `build` / `resolve` / `save` |
+| **配置与诊断** | 分区配置快照、综合诊断、IDE 消息、环境能力、双端一致性 | `codesys_inspect_project` / `codesys_diagnose_project` / `codesys_read_messages` / `codesys_get_capabilities` / `codesys_check_integrity` | `inspect` / `diagnose` / `messages` / `capabilities` / `integrity` |
+| **ST 信号追踪** | 变量声明、候选引用、上下游信号与联锁追踪 | `codesys_search_variables` / `codesys_find_references` / `codesys_trace_signal` | `variables` / `references` / `trace` |
+| **源码与调用** | 局部行读取、静态调用链、重复 `AT` 地址 | `codesys_read_source_range` / `codesys_get_call_chain` / `codesys_analyze_addresses` | `source` / `calls` / `addresses` |
+| **任务与 I/O 关联** | IDE 任务调度关联调用链、I/O 映射关联变量与地址 | `codesys_analyze_execution` / `codesys_trace_io` | `execution` / `io` |
+| **库依赖与参数** | 嵌套库依赖树、多路径库参数差异、库源码 `parameterlist` 默认值 | `codesys_get_library_tree` / `codesys_get_library_parameters` / `codesys_get_parameter_declarations` | `libraries` / `parameters` / `defaults` |
+| **跨工程与 CAN** | 跨工作区 ST 对比、CAN 调用候选、跨工程 CAN 收发帧对比 | `codesys_compare_projects` / `codesys_analyze_can` / `codesys_compare_protocols` | `compare` / `can` / `frames` |
+| **离线证据** | 读取 `.codesys-anywhere/evidence/` 下的 CSV 或经典 CAN 日志 | `codesys_query_history` | `history` |
 
-## 连接、编辑和保存
+*安全提示*：MCP 服务同时包含写入工具；如需只读模式，请在 AI 客户端限制可用工具并开启人工确认，发送源码或诊断给外部模型前请先核对数据授权。
 
-### 安装和启动 Bridge
+</details>
 
-Bridge 是在 Windows CODESYS 里运行的一组脚本。**导入工程时插件会自动把它放到工作区**，不用另下安装程序，也不用在虚拟机里再装一遍 VS Code。用 Windows 文件资源管理器打开工作区的 `.codesys-anywhere\bridge`，应能看到 `start_codesys_daemon.bat` 和 `codesys_anywhere_daemon.py`。
+### 双向同步、状态与编译闭环
 
-缺少文件时，在 **工具与设置 → 高级操作 → 部署 Bridge…** 确认映射路径和源码目录。手动启动时可以在同一菜单选择 **复制 Windows 启动脚本路径**，粘贴到 Windows 文件资源管理器地址栏。已有 Bridge 正在运行时不要重复启动。Parallels 自动启动需要 Mac 能找到虚拟机应用并能打开批处理文件，否则使用下表的手动方式。
-
-如果刚才选择了 **创建并在 CODESYS 中打开**，请等首次连接完成。否则在 VS Code 打开工作区根目录，点击 **打开 CODESYS 工程**，或在命令面板执行 **CODESYS Anywhere: 连接工作区**。插件激活后会监测工作区。Bridge 在 Windows 的 CODESYS 进程内运行，单独双击 CODESYS 桌面快捷方式不会启动工作区的 Bridge。
-
-| 当前情况 | 操作 |
-| --- | --- |
-| Windows 本机，或使用 Parallels 的 macOS | 点击 **打开 CODESYS 工程**，Bridge 离线时默认交互启动。请在 Windows 处理设备或缺库弹窗。后台模式保留在 **工具与设置 → 高级操作 → 启动 Bridge**。连接成功后插件会打开绑定的工作副本。 |
-| Linux 或其他虚拟机 | 先在 Windows 运行 `.codesys-anywhere\bridge\start_codesys_daemon.bat`，再在 VS Code 选择 **连接工作区**。 |
-| 已经打开工作副本，但 Bridge 离线 | 在 CODESYS 的 **工具 → 脚本 → 执行脚本文件** 中选择工作区下的 `.codesys-anywhere\bridge\codesys_anywhere_daemon.py`。目录隐藏时可在文件名框粘贴完整 Windows 路径。然后回到 VS Code 连接工作区。 |
-
-每个工作区只运行一个 Bridge。**启动 Bridge** 只启动服务，**连接工作区** 还会打开目标工程并核对 ST。首次连接会导出 ST。编辑前核对工程名和对象树，独立工程建议分开建工作区。
-
-### 日常编辑
-
-1. 在 VS Code 保存 `src/**/*.st`。默认等待 300 毫秒再发起同步。CODESYS 标题栏有星号时，工作副本仍需保存到磁盘。
-2. 在 CODESYS 按 **Ctrl+S** 保存工作副本。开启“保存时自动同步”后，插件约每 2.5 秒检查一次保存记录，同步本身还需要一些时间。VS Code 有未保存的 ST 编辑时，自动拉取会等待。需要立即与 IDE 内存中的代码比对时，可点 **立即同步**。
-3. 首次导出后可以关闭 Windows，在 VS Code 离线编辑。若只开了 CODESYS，请在退出前保存工作副本。两端重新可用后，选择 **连接工作区** 核对双端修改，遇到冲突先处理。
-4. 点 **编译并保存**，插件会重建应用或检查库对象。无冲突且编译零错误时才保存工作副本。在 **问题（Problems）** 面板查看警告。编译失败时，修改可能仍留在 IDE 内存中。
-
-| 状态或操作 | 含义 |
-| --- | --- |
-| 已同步 | 上一次同步时 ST 与 IDE 内存达成一致，工程保存和编译状态需要分别确认 |
-| 仅编译 | 检查当前 IDE 工程，将可定位的诊断映射到 ST 文件 |
-| 保存工程 | 单独保存 IDE 工程，不要求编译通过 |
-| Git 提交 | 独立记录源码历史，不会替你保存 CODESYS 工程 |
-
-默认关闭自动编译和自动保存二进制工程。希望编译通过才保存时，请保持自动保存关闭，使用 **编译并保存**。后续若在 Windows 继续开发，请打开工作副本，避免原件和副本分别产生修改。
-
-### 切换分支、回退和合并
-
-照常用 VS Code 的源代码管理或 Git 命令行。切换分支、检出历史提交或执行 `revert` 后，只要是已有对象的普通 ST 变化，开启自动同步并连接到正确的工作副本后，插件会在收到文件变化时重新比较两端。**查看旧代码也可能改变 IDE 内存。** 只想看历史时，请用 Git 的差异视图。
-
-- **Git 有冲突**时，在源代码管理中解决、保存并暂存文件，然后完成合并或继续变基。插件等待 Git 结束。若 CODESYS 没有独立修改，合并结果会直接同步过去，无需再次处理。若工程端也改了同一段且无法自动合并，才需要处理双端冲突。
-- **出现对象增删**时，点击 **查看对象变更**，核对路径和当前分支再决定是否应用。重命名可能会删除旧对象再创建新对象，标识可能改变。审核期间发生变化需要重新检查。
-- **写入途中切换了分支**时，请先在 **工程检查** 中核对双端内容。已经发给 IDE 的请求可能已生效。插件检测到变化后会暂停，保留磁盘文件和上一次同步基线，等你手动重试。
-
-Git 回退只影响纳入版本管理的文件。设备、任务、库参数和二进制工作副本不会跟着 ST 自动回退。若关闭自动同步或文件事件丢失，请在 Git 操作完成后点击 **立即同步**。
-
-CLI 暂停时返回退出码 2，MCP 返回 `isError`。查看 `gitPause.reason`。只有在人工核对并同意 `gitPause.review` 中的全部路径后，才能将其中的 `token` 传给 `sync --review-token <token>` 或 `codesys_sync` 的 `reviewToken`。此参数不能跳过 Git 冲突和 PLC 保护。
-
-## 使用侧栏
-
-用 **切换工程** 选择工作副本。在 **工程对象** 里搜索或新建对象。右键文件夹可以直接在该目录新建，确认前能同时看到工程里的位置和本地文件路径。
-
-### 跟着一次保存看双向同步
+在 VS Code 侧栏顶部可以随时切换工程、新建/搜索 **工程对象**（右键文件夹可在该目录直接新建并预览双端路径），并实时观察 VS Code 与 CODESYS 的连接和同步状态。
 
 ![保存后的变量声明正在同步到已打开的工作副本](docs/media/sync-workbench.png)
 
-1. 在 `Main.st` 里把 `sampleCount` 从 12 改成 16，按保存。待同步时标识中心变黄，开始同步后，外围的菱面会依次亮起。
-2. 连线上的光带表示 Bridge 仍在响应。同步结果看下方的文字。需要马上比较本地已保存的 ST 和 CODESYS 内存中的内容时，点 **立即同步**。
-3. 切到 CODESYS，把 `delayMs` 从 250 改成 500，保存工程。开启自动同步后，修改会回到 VS Code。若 ST 编辑器里还有没保存的修改，先保存再继续。
-4. 点 **编译并保存**，由 CODESYS 执行检查，没有错误时保存工作副本。“已过期”表示上次编译结果对应的是更早的工程状态。
+**日常编辑**：
 
-### 从同步历史找到具体改动
+1. **VS Code 改代码 → 自动推到 CODESYS**：保存 `src/**/*.st` 后默认等待 300 ms 发起同步。待同步时菱面中心变黄，同步过程中外围七个菱面依次点亮；连线上的光带表示 Bridge 心跳正常。CODESYS 标题栏出现星号表示工作副本尚未落盘。
+2. **CODESYS 改代码 → 自动拉回 VS Code**：在 CODESYS 按 **Ctrl+S** 保存工作副本，开启「保存时自动同步」后插件约每 2.5 秒轮询同步回本地（若 VS Code 有未保存的 ST 缓冲会自动等待；需要立即比对 IDE 内存时可点 **立即同步**）。
+3. **离线也能继续写**：首次导出后可关闭 Windows 在本地离线修改；若只开了 CODESYS 退出前记得保存副本。两端再次可用时点击 **连接工作区** 自动同步。
+4. **编译并保存**：点击侧栏主按钮 **编译并保存**，调用 CODESYS 重建应用或检查库对象，将错误和警告直接映射到 VS Code **问题（Problems）** 面板。**默认关闭自动编译与自动保存二进制**，仅在无冲突且编译零错误时保存工作副本（也可以在「工具与设置 → 高级操作」中单独执行 **仅编译** 或 **保存工程**）。
+
+| 状态颜色 | 含义 |
+| --- | --- |
+| ⚪ 灰 | Bridge 心跳过期（默认 8 秒）、尚未连接或尚未编译 |
+| 🔵 青 | 正在连接、同步或编译 |
+| 🟢 绿 | Bridge 在线、上次同步一致或编译无错误和警告 |
+| 🟡 黄 | 有待同步改动（含未保存缓冲）、等待 Git / 待审核对象变更、编译结果已过期或存在警告 |
+| 🟠 橙 | PLC 已登录、登录状态未知或版本只读，写入已暂停 |
+| 🔴 红 | 中心灯断联、同步冲突、Git 冲突/写入中断暂停、目标工程不匹配、同步或编译失败 |
+
+*AI 智能体协同*：用 AI 改完 ST 后，你也可以直接在侧栏点 **立即同步** 或 **编译并保存** 验收；或者授权 AI 直接调用 `codesys_sync` / `codesys_build` 完成编译修复闭环，再由你确认是否保存二进制副本。
+
+### 双轨同步历史与三方冲突合并
+
+**同步历史** 面板默认展开，记录最近 60 次涉及源码目录的私有基线提交，让每一次跨编辑器改动都可追溯（拖动历史上方的分隔线可调节高度，双击恢复默认比例）。
 
 ![展开最近一条回读记录，在只读差异中查看 delayMs 的变化](docs/media/dual-rail-history.png)
 
-1. 看 **同步历史** 的两条轨道。上方的图标对应两条轨道，左边是 VS Code，右边是 CODESYS。文件右侧的加减数字表示增删行数。侧栏较窄时展开记录即可查看。来源明确时，实心点表示修改来自哪一端，箭头指向接收端。
-2. 悬停查看时间、同步类型、增删行数和基线标识。展开记录，再点文件名。图里这次差异只包含后来修改的 `delayMs`。
-3. 拖动历史上方的分隔线调整高度，双击恢复默认比例。
+- **一眼看清谁改了什么**：左轨是 **VS Code**，右轨是 **CODESYS**；实心点标明改动来源端，箭头指向接收端，右侧显示增删行数（侧栏较窄时展开条目可见）。点击任意文件名即可打开只读 Diff，只聚焦该次同步的变化。
+- **非重叠修改自动合并，重叠冲突安全三方解决**：
+  1. 出现 `CONFLICT` 时点击对象或 **处理冲突 → 打开合并编辑器**（默认打开 VS Code 原生三方合并编辑器，左上为 CODESYS、右上为本地、下方为合并结果；不可用时自动回退双栏对比）。
+  2. 逐段选择或手动编辑后保存 `result.st` 草稿（草稿暂存在 `.codesys-anywhere/conflicts/`，**关闭或保存草稿不会直接提交**，请按私有源码妥善保管该目录）。
+  3. 确认合并无误后，点击侧栏主按钮、提示通知或冲突列表中的 **应用合并结果** 并二次确认；也可以整份选择 **保留 VS Code 版本** 或 **保留 CODESYS 版本**（删除冲突可先点 **比较两端版本** 备份所需代码再确认）。最后运行 **编译并保存** 验证落盘。
 
-同步历史从最近 60 个涉及源码目录的私有基线提交中提取 ST 变化。没保存的编辑、还没推进基线的冲突不会单独留下记录。自己的 Git 提交仍在 VS Code 源代码管理中查看。
+*CLI 提示*：在命令行中执行 `resolve` 必须显式指定 `--strategy accept-local` 或 `--strategy accept-remote`（整份替换）；需要逐行合并时请在 VS Code 合并编辑器中操作。
 
-新导入会补充 `/.codesys-anywhere/`、`/project/`、`.DS_Store`、`Thumbs.db` 忽略规则。已有标准工作区可用 **工具与设置 → 高级操作 → 在本地 Git 排除运行文件**，仅更新本地排除规则，已跟踪文件保持原样。已有忽略规则仍可能覆盖本地排除。通过 **显示或隐藏运行目录** 控制当前工作区的资源管理器。导入时仅在不存在 `.vscode` 目录时写入这个默认偏好。
+### 工程检查与深度分析
 
-## 状态与冲突处理
+在侧栏展开 **工程检查**，可以不切进 CODESYS 界面就查看当前工程的只读配置、追踪变量信号并对照多路径库参数；所有底层数据与 MCP 工具同源，方便「AI 先筛查线索 → 工程师在面板和代码里核对」。
 
-在左侧 **CODESYS Anywhere** 面板查看工程对象、同步和上次编译结果。Git 源代码管理面板仍管理自己的工作树。对象旁的 PENDING 表示有本地改动，包含未保存的编辑内容。保存源码后才能同步。
-
-| 颜色 | 含义 |
-| --- | --- |
-| ⚪ 灰 | Bridge 心跳过期或尚未连接、尚未编译 |
-| 🔵 青 | 正在连接、同步或编译 |
-| 🟢 绿 | Bridge 在线、上次同步一致或编译无错误和警告 |
-| 🟡 黄 | 待同步、编译结果过期或有警告 |
-| 🟠 橙 | PLC 已登录或登录状态未知，写入暂停 |
-| 🔴 红 | 中心灯断联、冲突、工程不匹配、同步或编译失败 |
-
-Bridge 以心跳为准，默认有效期 8 秒，界面约每 2.5 秒刷新。OFFLINE 时仍可查看冲突和上次编译结果。SYNCED 比较本地和上次同步基线，保存后仍未更新时，先检查目标工程、Bridge 版本和未保存的编辑内容，再尝试手动同步。
-
-1. 非重叠编辑自动合并。若出现 CONFLICT，点击对象或 **处理冲突**，选择 **打开合并编辑器**。原生三方编辑器默认左上为 CODESYS，右上为本地，下面为结果。布局取决于 VS Code 设置。内部合并命令不可用时，自动打开 CODESYS 与可编辑结果的双栏对比。
-2. 逐段选择或编辑，检查完整结果并保存 `result.st`。**剩余 0 个冲突** 表示文本已合并，仍需在插件中应用。草稿保存在工作区的 `.codesys-anywhere/conflicts/`，关闭编辑器或保存草稿都不会提交结果。该目录含源码，按私有数据保管。
-3. 只有一个可应用的草稿时，直接点侧栏主按钮，也可以在保存通知或冲突列表点 **应用合并结果** 并确认。两端内容变化时重新同步并复核。**保留 VS Code 版本** 和 **保留 CODESYS 版本** 会整份选用本地或 CODESYS 版本。删除冲突用 **比较两端版本** 核对，若 IDE 已删除对象，先将需要的本地文本另存到 src 外，再确认删除并按需重建对象。
-4. 执行 **编译并保存** 验证并保存工程副本。
-
-## 异常恢复和升级
-
-| 现象 | 怎么处理 |
-| --- | --- |
-| Bridge 离线或没有对象树 | 检查 Windows 盘符映射、CODESYS 配置和依赖库，启动 Bridge 后使用 **连接工作区**。 |
-| PLC 已登录或登录状态未知 | 先保留本地修改，确认活动应用已退出登录、在线接口可用后再重试。工具不提供 PLC 登录、下载、启停、在线修改或变量写入。 |
-| 同步冲突 | 在冲突对比中核对本地和 IDE 内容，确认保留哪一版后再同步、编译。 |
-| 工程不匹配或 Git 基线不一致 | 暂停写入，保留 `src/` 和工作副本。确认连接的是预期工程。基线不一致时，将已保存的工程导入新工作区，再对比并恢复未同步修改。 |
-| 工作区忙 | 等另一个客户端完成。异常退出后检查 `.codesys-anywhere/operation.lock`，确认没有写入进程后才可清理遗留锁。 |
-| 从旧版本升级 | 保存 IDE 中的待处理修改，停止旧进程，安装新版 VSIX 后重新启动 Bridge。手动启动时，先用 **工具与设置 → 高级操作 → 部署 Bridge…** 按原映射部署，再运行新启动器。保留已有 Git 和运行数据目录。 |
-
-Bridge 通过共享文件队列通信，请使用可信的私有共享目录并限制写入权限。工作区中没有完整的 CODESYS 安装环境和全部外部依赖。
-
-## 工程检查与诊断
-
-打开 **工程检查 → 工程配置总览**，就能查看当前 IDE 读到的配置。想知道某个程序由谁调度，可以直接打开 **任务与程序调用**。选一个任务，看看它的周期、优先级、看门狗和调用列表。输入 `Main` 就能在当前分区筛选相关条目。
+#### 工程配置总览与一键诊断
 
 ![示例任务的周期、看门狗和候选 ST 文件](docs/media/project-checks.png)
 
-候选文件来自工作区对象映射，按程序名匹配。如果两个应用里都有 `Main`，这里会列出两个路径。请回到 CODESYS 核对所属应用，不能仅凭同名判断实际执行的是哪一个。
+| 你想确认什么 | 在「工程检查」哪里看 |
+| --- | --- |
+| 编译器版本与工程宏定义 | **工程配置总览 → 工程** |
+| 某个程序由哪个周期任务调度 | **任务与程序调用**（展示周期、优先级、看门狗、调用列表及按名匹配的候选 ST 文件；重名应用需回 CODESYS 核对完整路径） |
+| 库占位符实际指向哪个版本 | **库与依赖**（保留原始占位符 `#`、命名空间、版本及展开后的直接依赖） |
+| 通道挂在哪个设备、地址对应哪个变量 | **设备与连接器**、**I/O 映射**（支持搜索变量或 IEC 地址并展开同路径参数） |
+| 工程整体风险与双端代码是否一致 | **工程诊断**（检查重复 IEC 地址、版本差异、无调用任务与读取缺口，不触发同步/编译）、**双端代码一致性**、**环境与兼容性** |
 
-### 追踪一个变量
+#### 追踪一个变量（支持离线）
 
-想知道谁给 `Ready` 赋了值？把光标放在变量名上，打开 **工程检查 → 变量追踪**，选 **上游来源**，点击 **追踪**。如果有同名变量，先选对应的声明。展开一行就能看到输入变量和分支条件，点 **打开源码** 可以跳到对应行。
+想知道谁给 `Ready` 赋了值，或某个改动会影响哪里？把光标放在变量名上，打开 **工程检查 → 变量追踪**，选择 **上游来源**（或 **下游影响** / **读写位置**），点击 **追踪**。如果有同名变量，先点击对应声明缩小范围；展开任意结果行即可看到输入变量（`Inputs`）、分支条件（`Conditions`）和此前分支，点 **打开源码** 可直接跳到对应 ST 行。
 
 ![Ready 的赋值、输入变量和分支条件](docs/media/variable-trace.png)
 
-要看修改会影响哪里，选 **下游影响**。只想找读写位置，选 **读写位置**。Bridge 离线时也能查。分析只读取已保存的 ST，未保存的修改不会出现在结果中。
+**Bridge 离线时也能直接查**（仅读取已保存的 ST，未保存的编辑器修改不会出现在结果中）。同样可以直接让 AI 调用 `codesys_trace_signal` / `codesys_find_references` 做更深层的批量联锁排查或结合 CAN 帧对比。
 
-### 对照库参数
+#### 对照多路径库参数
 
-在 CODESYS 中打开绑定的工作副本，确认 Bridge 在线。进入 **工程检查 → 库参数**，输入参数名或库名，点击 **读取参数**。下图中，同一版本的 `BusLib` 通过两条路径引用，`Channels` 分别为 8 和 2。插件保留两条记录，无法确认编译采用了哪个值时，请在 CODESYS 库管理器里逐条核对。
+在 CODESYS 中打开绑定的工作副本并确认 Bridge 在线，进入 **工程检查 → 库参数**，输入参数名或库名后点击 **读取参数**。
 
 ![同一版本的库通过不同路径引用时，Channels 的值分别为 8 和 2](docs/media/library-parameters.png)
 
-### 其他检查入口
+**典型场景：同一个库，为什么读到两个通道数？**
 
-| 想了解什么 | 从哪里看 |
-| --- | --- |
-| 使用哪个编译器，有哪些工程定义？ | 打开 **工程**，查看 IDE 提供的版本和设置。 |
-| 库占位符最终指向哪个版本？ | 打开 **库与依赖**。列表保留原始引用名（含 `#`）、命名空间和接口提供的版本，横线表示字段未返回。展开一行查看直接依赖。 |
-| 通道挂在哪个设备下面？ | 沿着 **设备** 和 **总线与连接器** 中的路径核对。 |
-| 这个地址对应哪个变量？ | 在 **I/O 映射** 中搜索变量或 IEC 地址，展开记录查看同路径的参数。 |
-| 信息读全了吗？ | 查看采集时间、分区状态和读取问题。在 CODESYS 中修改配置后，重新打开报告。 |
+如上图所示，同一版本的 `BusLib`（`1.0`）通过工程直接引用和经由 `DeviceLib` 嵌套依赖两条路径被同时引入，`Channels` 分别为 `8` 和 `2`：
 
-MCP 可以只查关心的内容。例如给 `codesys_inspect_project` 传入 `{"section":"tasks","related":true,"query":"Main","limit":10}`。将返回的 `page.nextOffset` 用作下一页的 `offset`。每次调用都会重新读取快照。筛选结果为零只表示没有匹配项，是否为空要看分区读取状态。
+| 引用路径 | 库版本 | `Channels` 参数值 |
+| --- | --- | --- |
+| 应用 → `BusLib` | 1.0 | `8` |
+| 应用 → `DeviceLib` → `BusLib` | 1.0 | `2` |
 
-在 CODESYS Anywhere 面板点“工程诊断”，或用 CLI 的 `diagnose` 和 MCP 的 `codesys_diagnose_project`。离线仅检查工作区与已有编译记录。连接匹配的 Bridge 后可核对直接库依赖、版本差异、未列出程序调用的任务、重复 IEC 地址与读取缺口。相同地址可能属于不同设备，需结合设备路径人工核对。诊断不会触发同步、编译或保存。
+插件界面与 MCP（`codesys_get_library_parameters`）都会完整保留全部引用路径与差异提示（MCP 返回 `valueReview` 与 `compiledValuesVerified: false`）。**工具不会按引用顺序、嵌套深度或历史现场经验替你猜测最终编译生效值**，方便你回到 CODESYS 库管理器精准核对。
 
-用 `messages` 读取 IDE 接口公开的消息。预编译消息与上次正式编译的结果可能不同，脚本输出也可能无法读取。没有读到消息不能证明编译通过。
+- **分析边界**：
+  - 嵌套库遍历先读直接引用再按层展开，单次上限为 **8 层、256 条引用、每条引用 64 个参数**；若 `coverage` 为 `partial` 或出现截断标记，请查看 `issues` 并缩小查询范围翻页。
+  - 静态追踪按根变量归并数组和成员，指针、别名、动态下标和外部闭源库可能导致追踪中断，无法替代实际扫描周期执行证据；CAN 帧对比仅识别常见命名参数、字面量 ID 与同文件显式位操作，整字节打包与厂商专有函数需人工核对。
 
-用 **环境与兼容性** 查看连接和写入前提。**双端代码一致性** 按 GUID 对比已保存的 ST、IDE 文本和私有 Git 基线。源码一致不能证明设备配置或硬件行为正确。
+---
 
-| CLI 命令 | MCP 工具 |
-| --- | --- |
-| `diagnose` | `codesys_diagnose_project` |
-| `messages` | `codesys_read_messages` |
-| `capabilities` | `codesys_get_capabilities` |
-| `integrity` | `codesys_check_integrity` |
-| `inspect [分区]` | `codesys_inspect_project` |
+## 工作区结构与 Git 隔离
 
-CLI 路径见下文，可附加 `--workspace <工作区> --json`。分区包括工程 project、库引用 libraries、任务 tasks、设备 devices、总线连接器 buses、参数 parameters 和映射 io。可读取接口暴露的直接依赖与任务调用。参数值仅显示部分总线数字字段，不包含完整厂商配置和本机安装库清单。
+导入向导或 `init` 命令会在选定目录建立标准工作区（VS Code 请始终打开**工作区根目录**，而不是 `src/` 或 `project/`）：
 
-仅 empty 表示确认暴露的集合为空。部分读取、失败或接口不可用时，查看 issues 和 manual，按提示在 CODESYS 中核对或手动修改，再重新读取。报告可能包含工程路径、库名和 I/O 信息，交给外部 AI 服务前请确认授权。
-
-主要面板、菜单和报告跟随 VS Code 显示语言，未支持的语言回退英文。部分提示、技术字段和原生诊断保留原文。
-
-## CLI 和 AI Agent
-
-**只用智能体或脚本，可以跳过 VS Code。** 在运行客户端的电脑上安装 Git 和 Node.js 22 或更新版本。从 [Releases](https://github.com/FreakLu/codesys-anywhere/releases) 下载并解压 `codesys-anywhere-tools-*.zip`。如果还没有附件，在仓库根目录运行 `npm ci` 和 `npm run build`，进入 `packages/agent-tools/dist`。保持 `codesys-anywhere.cjs` 和 `bridge-bundle/` 相邻。无需 Docker。
-
-先在解压后的工具目录运行 `node codesys-anywhere.cjs help`。能看到命令列表，就可以继续。工具目录存放程序，工作区存放工程，建议分开。省略 `--workspace` 时默认使用当前目录，脚本里请明确传入工作区路径。
-
-### 从工作副本开始
-
-以下示例在工具目录执行。将 `/work/Controller` 换成客户端看到的工作区绝对路径，在 Windows 本机可两处都用 `D:/Projects/Controller`。跨系统使用时，`--win-path` 指向同一目录在 Windows 的位置。先按上文配置共享目录。
-
-新建独立目录，在里面创建 `project/` 并放入已保存的 **工程副本** `Controller.project`。CLI 不会替你复制原件。仅新工作区运行下面的初始化命令，已有工作区直接从状态检查开始。
-
-```sh
-node codesys-anywhere.cjs init --workspace "/work/Controller" --win-path "Z:/Controller" --project project/Controller.project --json
+```text
+Controller-workspace/
+├── project/Controller.project       CODESYS 实际打开和保存的工作副本
+├── src/                             首次连接后导出的可编辑 ST 源码
+├── .codesys-anywhere/
+│   ├── original/                    初次导入原始备份（独立于滚动备份）
+│   ├── bridge/                      Windows Bridge 脚本与启动器
+│   ├── backups/                     每次保存产生的滚动备份
+│   └── …                            配置、对象映射、状态、冲突草稿与通信队列
+├── .git/                            你的本地 Git 历史 + 私有同步基线
+└── .gitignore
 ```
 
-`init` 初始化 Git 并部署 Bridge。按[启动说明](#安装和启动-bridge)在 Windows 运行工作区里的启动脚本。Windows 本机或支持自动启动的 Parallels 也可以执行 `node codesys-anywhere.cjs launch-daemon --workspace "/work/Controller" --json`。只启动一次。
+- **不干扰你的 Git 工作流**：三方同步基线全部存放在私有引用 `refs/codesys-anywhere/base`（使用临时索引操作），绝不移动 `HEAD`、不修改 `.git/index`，也不会在你的业务分支产生额外提交。你自己的功能提交照常在 VS Code 源代码管理或终端里完成。
+- **自动隔离运行数据**：新导入默认向 `.gitignore` 补充 `/.codesys-anywhere/`、`/project/`、`.DS_Store` 和 `Thumbs.db`（老工作区可在 **工具与设置 → 高级操作 → 在本地 Git 排除运行文件** 一键写入本地排除规则，不动已跟踪文件；可通过 **显示或隐藏运行目录** 控制资源管理器显示）。工具不会自动配置远程仓库；ST 源码仍可能包含商业机密，推送或分享给外部 AI 前请先审查。
 
-先执行第一行，确认 `data.bridgeOnline` 为 `true`，核对目标并保留两端未保存的修改。第二行会打开工作副本、首次导出或核对已有修改。单纯查看已连接的工程时，跳过第二行。
+### 切换分支、回退与合并保护
+
+你可以照常使用 VS Code 源代码管理或 Git 命令行。切换分支、检出历史提交或执行 `revert` 后，只要是已有对象的普通 ST 变化，在开启自动同步且连接到正确工作副本时，插件会在文件事件稳定后重新比较两端。**注意：检出旧代码也会同步改变当前打开的 IDE 内存**；只想查阅历史版本时，请使用 Git 差异视图。
+
+- **Git 冲突期间自动等待**：遇到合并或变基冲突时，插件暂停同步并引导前往源代码管理处理。解决、保存、暂存并完成合并/继续变基后，若 CODESYS 端没有独立修改，合并结果会直接同步到 IDE，无需二次处理；只有工程端也改了同一段且无法自动合并时，才会进入双端冲突处理。若检测到私有同步基线残留冲突标记（`baseline`），也会暂停并提示核对 ST 后手动同步以修复基线。
+- **对象增删先审后同步**：切分支或合并引起 ST 对象新增、删除或重命名时，插件暂停自动写入，主按钮变为 **查看对象变更**。核对当前分支与路径后点击 **应用并同步** 才会生效（重命名可能删除旧对象并重建新对象，导致对象标识改变；审核期间若工作区再发生变化需重新检查）。
+- **写入途中切换分支保护**：如果在向 IDE 写入期间切换了分支，插件在回读检测到变化后会立即暂停，保留磁盘文件和上一次同步基线，避免误写回磁盘。此时已经发出的 IDE 请求可能已生效，请先在 **工程检查** 核对双端内容后再手动重试。
+- **Git 回退范围说明**：Git 只影响纳入版本管理的文件，设备、任务、库参数和二进制工作副本不会跟着 ST 自动回退。若关闭了自动同步或文件事件丢失，请在 Git 操作完成后点击 **立即同步**。
+- **CLI / MCP 暂停机制**：遇到上述保护时，CLI 返回退出码 `2`，MCP 返回 `isError` 并在 `gitPause.reason` 说明原因。只有在人工核对并同意 `gitPause.review` 中的全部路径后，才能将其中的 `token` 传给 `sync --review-token <token>` 或 `codesys_sync` 的 `reviewToken`；该参数不能跳过 Git 冲突或 PLC 保护。
+
+---
+
+## 兼容性与安全边界
+
+### 平台与功能支持矩阵
+
+| 平台 | 离线 ST 静态分析（CLI / MCP） | VS Code 扩展 + 实时 Bridge 双向同步/编译 | 一键自动拉起 Windows Bridge | 当前实测状态 |
+| --- | --- | --- | --- | --- |
+| **Windows 11（ARM64 / 本机）** | ✅ 原生支持 | ✅ 已实机验证（共享工作区） | ✅ 支持 | SP15 双向保存、冲突合并、历史 Diff、任务读取已验证；本地盘全新导入与 x64 仍建议先用副本复核 |
+| **macOS + Parallels Windows** | ✅ 原生支持 | ✅ 已实机验证 | ✅ 支持（需可发现虚拟机与 `.bat` 关联） | SP15 双向同步、Git 分支/冲突保护、自动拉起 Bridge、嵌套库参数差异实机验证通过 |
+| **Linux（ARM64 / x64）** | ✅ 原生支持 | ⏳ 离线与模拟器测试通过 | 手动在 Windows 启动 `.bat` | Linux ARM64 已通过构建、模拟器同步与打包测试 |
+
+### CODESYS 版本策略
+
+- **写回开放范围**：目前仅对识别为 **CODESYS V3.5 SP15（3.5.15.0）** 的安装实例及内置模拟器开放写回；其他版本按**只读方式**评估。
+- **依赖说明**：导入向导仅复制选中的 `.project` 或 `.library` 文件；归档文件（`.projectarchive`）请先在 CODESYS 中还原，设备描述包、依赖库与外部资源需在 Windows CODESYS 环境中预先备好。
+- **配置只读**：工程配置检查、诊断与库参数查询均为只读快照，修改设备/任务/库参数后需回到 CODESYS 完成并重新读取；仅状态为 `empty` 时代表已确认暴露集合为空，出现 `partial` / `error` / `unavailable` 请查看 `issues` 与 `manual` 提示。
+
+### 跨系统共享目录配置
+
+- **Windows 本机**：直接使用普通本地文件夹。
+- **macOS / Linux + 虚拟机**：在虚拟机共享文件夹设置中添加**专用双向读写目录**（切勿把整个用户主目录共享出去）；若虚拟机无共享文件夹，可在 Windows 资源管理器将受限私有 SMB 共享映射为网络驱动器，仅授权可信账户。
+- **路径映射示例**：若宿主机 `Projects` 映射到 Windows 的 `Z:\`，则 `Projects/MyController` 对应的 Windows 路径为 `Z:\MyController`。填给向导或 `--win-path` 的必须是**工作区根目录**（不要填到 `src` 或 `.project` 文件）。
+- **验证建议**：配置后在两端新建/修改同一空白文件确认双向可读写；同一工作区同一时间只运行一个同步客户端。
+
+### 物理安全防火墙
+
+- **仅限离线工程开发**：Bridge 从代码层面**完全排除** `login`、`download`、`start`、`stop`、`reset`、`online_change` 和 `write_variable` 等物理控制器在线操作接口。
+- **在线自动锁写**：检测到活动应用处于 PLC 在线登录状态或登录状态未知时，拒绝一切 IDE 写回并将本地修改安全排队在磁盘。
+- **验证边界**：该保护机制已在模拟器与离线真机环境核对，但**尚未在连接并登录真实物理 PLC 的条件下验收**，请始终在离线工作副本上操作。
+
+---
+
+## 故障排查与升级
+
+### 常见问题速查
+
+| 现象 | 处理方式 |
+| --- | --- |
+| **Git 报 `dubious ownership`**（常见于跨系统共享盘） | 在 Windows 工作区终端执行 `git status`，核对网络路径和属主无误后，**仅针对该可信仓库**运行 Git 提示的精确 `safe.directory` 命令（保留原样斜杠与 `%(prefix)`，不要用 `*` 通配符）。再次确认 `git status` 正常，同步历史会自动重试，必要时执行 **Developer: Reload Window**。 |
+| **Bridge 离线或对象树为空** | 检查 Windows 共享盘映射是否断开、CODESYS 是否卡在缺库/设备弹窗；重新启动工作区 Bridge 后点击 **连接工作区**。 |
+| **提示 PLC 已登录或状态未知** | 先保持本地编辑；在 CODESYS 确认活动应用已退出登录且在线状态接口可用后再同步。 |
+| **目标工程不匹配或基线不一致** | 立即暂停写入，保留 `src/` 与工作副本，核对 Windows 打开的是否为当前工作区的副本。若基线异常，将已保存的二进制副本重新导入新工作区后再对比合入本地修改。 |
+| **工作区忙 / 残留锁** | 等待另一个客户端完成；若确认前序进程已异常崩溃且无任何写入进程，再检查清理 `.codesys-anywhere/operation.lock`。 |
+| **MCP 客户端找不到 `node`** | Windows 运行 `where.exe node`，macOS/Linux 运行 `command -v node`，将返回的绝对路径填入 MCP 配置的 `command`（如 `C:/Program Files/nodejs/node.exe`）。直接终端运行 `mcp` 子命令无菜单、等待 stdio 输入属正常现象。 |
+
+### 从旧版本升级并刷新 Bridge
+
+升级到新版插件或独立工具包（例如升级至 **0.7.1** 以使用变量追踪、多路径库参数面板和 Git 同步保护）时，**只需保留原有工作区、Git 历史和元数据目录**，按以下顺序操作：
+
+1. 在 CODESYS 中保存待处理修改，退出旧版 Bridge 进程（关闭对应的 CODESYS 窗口）。
+2. 安装新版 VSIX（或替换解压后的独立工具包目录）。
+3. 刷新工作区内的 Bridge 脚本：
+   - **VS Code 用户**：在侧栏点击 **工具与设置 → 高级操作 → 部署 Bridge…**，沿用原有路径映射确认部署；
+   - **独立 CLI 用户**：核对已有配置后，不改路径覆盖参数运行 `node codesys-anywhere.cjs init --workspace "/work/Controller" --json` 刷新内置脚本。
+4. 重新启动 Windows 侧 Bridge 并连接工作区。
+
+### CLI 脚本与离线记录进阶
+
+<details>
+<summary>展开：纯 CLI 脚本完整工作流与离线证据目录格式</summary>
+
+#### 1. 初始化并连接工作副本
+
+独立 CLI 不会自动复制原件。请先新建工作区目录并在 `project/` 下放入已保存的工程副本，然后在解压后的工具目录执行（省略 `--workspace` 时默认当前目录，脚本中建议始终显式传入）：
 
 ```sh
+# 首次初始化工作区并部署 Bridge（Windows 本机两处路径填相同即可）
+node codesys-anywhere.cjs init --workspace "/work/Controller" --win-path "Z:/Controller" --project project/Controller.project --json
+
+# Windows 本机或 Parallels 可直接拉起 Bridge（只启动一次；其他环境手动运行 .bat）
+node codesys-anywhere.cjs launch-daemon --workspace "/work/Controller" --json
+
+# 核对 data.bridgeOnline、data.heartbeat.projectOpen 与 openProjectPath
 node codesys-anywhere.cjs status --workspace "/work/Controller" --json
+
+# 打开副本并首次导出或对账（只读检查已连接工程时可跳过）
 node codesys-anywhere.cjs open project/Controller.project --workspace "/work/Controller" --json
 node codesys-anywhere.cjs list --workspace "/work/Controller" --json
 node codesys-anywhere.cjs inspect tasks --workspace "/work/Controller" --json
+
+# 确认改动后执行同步、编译并在零错误时保存副本（遇到对象增删审核暂停时，人工核对后再附 --review-token <token>）
+node codesys-anywhere.cjs sync --build --save --workspace "/work/Controller" --json
 ```
 
-确认修改后再执行 `node codesys-anywhere.cjs sync --build --save --workspace "/work/Controller" --json`。脚本检查退出码和返回数据。0 表示命令执行成功，1 表示异常，2 表示排队、冲突或编译失败等未完成状态。查询成功也可能显示离线。
+**CLI 退出码**：`0` 表示执行成功；`1` 表示参数或运行异常；`2` 表示存在未完成结果（如修改排队、冲突、Git 保护暂停或编译失败，需结合 JSON 返回体判断）。
 
-**如何确认连对了工程？** 对照 `status` 返回的 `data.workspaceRoot` 和 `data.config.windowsWorkspacePath`。Bridge 在线后再看 `data.heartbeat.projectOpen` 和 `data.heartbeat.openProjectPath`。只看到配置里的工程名，不能说明 IDE 已打开它。首次导出前，`list` 可能为空。
+#### 2. 离线变量追踪与实时库参数排查示例
 
-### 从一个变量查起
-
-想知道谁在改一个输出，可以先查变量声明，再看哪些语句给它赋值。下面的示例用的是 `Main.st` 中的 `Enable`，请换成你的变量和相对于源码根目录的文件路径。前四条只读已保存的 ST，最后两条需要在 Windows CODESYS 中打开匹配的工程副本并运行新版 Bridge。
+前四条仅读取本地已保存 ST，后两条需连接运行新版 Bridge 的 Windows CODESYS：
 
 ```sh
 node codesys-anywhere.cjs variables --query Enable --workspace "/work/Controller" --json
@@ -291,64 +375,21 @@ node codesys-anywhere.cjs libraries --query Motion --workspace "/work/Controller
 node codesys-anywhere.cjs parameters --query Channels --workspace "/work/Controller" --json
 ```
 
-MCP 可以直接调用 `codesys_trace_signal`，例如 `{"variable":"Enable","scope":"Main.st","depth":3,"limit":10}`。看 `inputs` 找数值来源，看 `guards` 和 `conditions` 找联锁。用 `downstream` 反查影响范围。同名变量返回 `ambiguous` 时，用文件路径限定范围。新增查询用 `nextOffset` 翻页，默认每页 25 条，最多 100 条。重查时文件和 IDE 快照可能已变。
+翻页统一使用返回的 `nextOffset` 传入 `--offset`（默认每页 25 条，最多 100 条；重查时文件或 IDE 快照可能已变化）。
 
-| 想查什么 | CLI | MCP |
-|---|---|---|
-| 变量、引用、信号链 | `variables` / `references` / `trace` | `codesys_search_variables` / `codesys_find_references` / `codesys_trace_signal` |
-| 局部源码、调用链 | `source` / `calls --entry Main` | `codesys_read_source_range` / `codesys_get_call_chain` |
-| 重复的 AT 地址、库源码中的参数表 | `addresses` / `defaults` | `codesys_analyze_addresses` / `codesys_get_parameter_declarations` |
-| IDE 任务入口、I/O 映射 | `execution` / `io` | `codesys_analyze_execution` / `codesys_trace_io` |
-| IDE 库引用路径及参数 | `libraries` / `parameters` | `codesys_get_library_tree` / `codesys_get_library_parameters` |
-| CAN 调用、收发对比、ST 文件差异 | `can` / `frames --other /work/Rx` / `compare --other /work/Rx` | `codesys_analyze_can` / `codesys_compare_protocols` / `codesys_compare_projects` |
-| 离线采样记录 | `history --file sample.csv` | `codesys_query_history` |
+#### 3. 离线证据目录规范（`history` / `codesys_query_history`）
 
-**库参数怎么看？** 更新已有工作区时，先妥善保存修改并退出旧 Bridge，再用新版插件的“部署 Bridge”更新脚本。独立工具可在确认已有配置和目录后用新版 `init --workspace "/work/Controller"` 重新部署内置脚本，保留原有路径设置。随后从 Windows 重启工作区 Bridge。逐层对照 `chain`、版本及 `referenceValue`。接口只提供名称时值为未知。另一个库源码工作区的 `defaults` 仅显示带 `parameterlist` 标记的声明。不能据此确认工程覆盖值或最终编译值。
+将自备采样记录放入工作区 `.codesys-anywhere/evidence/`，单文件上限 **4 MiB**：
+- 无引号 CSV：表头为 `time,signal,value`；
+- 经典 CAN 日志：形如 `(1.25) can0 123#00FF`。
 
-#### 同一个库，为什么会读到两个通道数？
+结果按原文件行顺序返回，空采样保留为未知（不按 0 处理），数值时间差沿用原单位。现场数据可能涉密，请在可信客户端内查询。
 
-假设设备的第四个通道没有数据。先让智能体查库引用，再看接收逻辑。可以直接这样问：
+</details>
 
-> 用 `codesys_get_library_parameters` 查询 `Channels`，列出每条引用路径、版本和读到的值。再查接收变量在哪里赋值，以及哪些条件会跳过接收。
+---
 
-下面是虚构示例，两个引用的版本相同，配置却不同。
+### 多语言与开源许可
 
-| 引用路径 | 版本 | Channels |
-|---|---|---|
-| 应用 → BusLib | 1.0 | 8 |
-| 应用 → DeviceLib → BusLib | 1.0 | 2 |
-
-MCP 和 CLI 都会在 `valueReview` 里列出差异，`references` 保留来源。可以据此回到 CODESYS 库管理器核对这两条路径。即使其中一个配置曾经跑通，也不能凭引用顺序、嵌套深度或现场经验断定这次编译用了哪个值。看到 `compiledValuesVerified: false` 时，最终值仍然未知。
-
-如果 `coverage` 是 `partial`，先看 `issues`。深度查询最多读取 8 层、256 条引用和每条引用的 64 个参数，先读直接引用再逐层展开。遇到 `referencesTruncated` 或 `valueReviewTruncated` 时，缩小查询范围并按 `nextOffset` 查阅明细。翻页不能找回 Bridge 未读取的依赖。
-
-**结果的边界**　追踪按根变量归并数组和成员，无法完整解析指针、别名、动态下标或外部库。任务顺序来自配置，不能确定本次扫描最后谁写了值。CAN 对比从当前发送端查到另一工作区的接收端，只识别常见命名参数、字面量 ID 和同文件显式位操作。整字节打包、不同总线及厂商函数需要人工核对。
-
-将自备记录放在工作区 `.codesys-anywhere/evidence/`。支持表头为 `time,signal,value` 的简单无引号 CSV，以及 `(1.25) can0 123#00FF` 形式的经典 CAN 日志。文件上限 4 MiB。按文件顺序返回，空值保留为未知，数字时间差沿用原单位。仅在可信客户端查询，返回内容可能包含现场数据。
-
-遇到冲突时先保留双方修改。CLI 的 `resolve` 必须明确指定 `--strategy accept-local` 或 `--strategy accept-remote`，会整份选用对应版本。要逐行合并，请使用 VS Code 的合并编辑器。
-
-### 连接 MCP 客户端
-
-在支持 stdio 的客户端配置中加入以下服务。按客户端要求调整外层字段。两个路径都要换成绝对路径，Windows 可用正斜杠。使用插件时，也可以在 **工具与设置 → 复制 MCP 配置** 获取配置。
-
-```json
-{
-  "mcpServers": {
-    "codesys": {
-      "command": "node",
-      "args": ["/tools/codesys-anywhere.cjs", "mcp", "--workspace", "/work/Controller"]
-    }
-  }
-}
-```
-
-客户端会自行启动服务。手动在终端运行 `mcp` 时，它会等待标准输入，不显示交互菜单。若客户端找不到 `node`，在 Windows 运行 `where.exe node`，在 macOS 或 Linux 运行 `command -v node`，把返回的可执行文件绝对路径填到 `command`。Windows 的 JSON 路径可写成 `C:/Program Files/nodejs/node.exe`。
-
-重启客户端，确认能列出 `codesys_status` 和 `codesys_inspect_project`。第一次可以这样问：
-
-> 只读检查当前工程。先核对 Bridge 和工程名，列出周期任务调用的程序，标明哪些信息没有读到。不要同步、修改或保存。
-
-服务也提供写入工具。需要只读访问时，在客户端限制可用工具并保留人工审批。共享源码或诊断前检查数据权限。另见 [Agent 使用说明](skills/codesys-anywhere/SKILL.md)。
-
-MIT © FreakLu。Git 基线与原生 XML 调研参考了 [ArthurkaX/cds-text-sync](https://github.com/ArthurkaX/cds-text-sync)。详见 [许可证](LICENSE) 和 [第三方声明](THIRD_PARTY_NOTICES.md)。
+- **界面语言**：VS Code 侧栏、菜单和检查报告自动跟随 VS Code 显示语言（当前内置简体中文与英文，未支持语言回退英文；部分底层技术字段与原生编译器诊断保留原文）。
+- **许可证与致谢**：MIT © FreakLu。Git 私有基线与原生 XML 编解码调研参考了 [ArthurkaX/cds-text-sync](https://github.com/ArthurkaX/cds-text-sync)。详见 [许可证](LICENSE) 与 [第三方声明](THIRD_PARTY_NOTICES.md)。

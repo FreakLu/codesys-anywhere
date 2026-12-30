@@ -343,10 +343,11 @@ export function activate(context: vscode.ExtensionContext): void {
     }
     return lines.join('\n');
   }
-  async function showGitCheck(ws?: string): Promise<GitEnvironmentReport> {
+  async function showGitCheck(ws?: string, quietSuccess = false): Promise<GitEnvironmentReport> {
     lastGitNotice = '';
     const report = await checkGitEnvironmentAsync({ workspaceRoot: ws, forceRefresh: true });
     if (report.available) {
+      if (quietSuccess) return report;
       refreshAllUi();
       void vscode.window.showInformationMessage(`Git ${report.version || ''} · ${tr('Git ready')}`);
       return report;
@@ -370,7 +371,7 @@ export function activate(context: vscode.ExtensionContext): void {
       await vscode.env.clipboard.writeText(report.safeDirectoryCommand);
       void vscode.window.showInformationMessage(tr('Trust command copied. Run it after verifying ownership, then recheck.'));
     } else if (choice === tr('Recheck Git')) {
-      return showGitCheck(ws);
+      return showGitCheck(ws, quietSuccess);
     }
     return report;
   }
@@ -1232,6 +1233,7 @@ export function activate(context: vscode.ExtensionContext): void {
         return;
       }
 
+      let deployedOnDisk = false;
       try {
         if (!isWorkspaceConfigured()) checkDestination(ws);
         const defaultWinPath = ws.startsWith('/Users/')
@@ -1259,18 +1261,22 @@ export function activate(context: vscode.ExtensionContext): void {
         localChild(ws,sourceDir);
         if (isWorkspaceConfigured() && sourceDir !== engine.getConfig().sourceDir && engine.gitStore.hasBaseline())
           throw new Error(tr('Keep the existing source directory for this baseline.'));
+        const current = engine;
+        const git = await showGitCheck(ws, true);
+        if (!git.available || engine !== current || getWorkspaceRoot() !== ws) return;
         const deployed = upgradeCodesysBridge(ws, {
           clientVersion: extensionVersion,
           explicitBridgeSourceDir: getBundledBridgeDir(),
         });
 
-        engine.updateConfig({
+        deployedOnDisk = true;
+        current.gitStore.ensureGitRepo();
+        excludeWorkspaceRuntime(ws, current.getConfig().projectFile);
+        current.updateConfig({
           sourceDir,
           macWorkspacePath: ws,
           windowsWorkspacePath: winPath,
         });
-        engine.gitStore.ensureGitRepo();
-        excludeWorkspaceRuntime(ws, engine.getConfig().projectFile);
 
         scheduler?.startReconnectMonitor();
         resetBridgeRefreshState();
@@ -1296,7 +1302,7 @@ export function activate(context: vscode.ExtensionContext): void {
           );
         }
       } catch (err) {
-        void vscode.window.showErrorMessage(tr('Deploy Bridge failed') + ' · ' + recovery(err));
+        void vscode.window.showErrorMessage((deployedOnDisk ? tr('Disk deployed') : tr('Deploy Bridge failed')) + ' · ' + recovery(err));
       }
     }),
 

@@ -7,6 +7,8 @@ import { FileQueueTransport } from '../transport/fileQueueTransport';
 import { resolveBundledBridgeSourceDir } from './bridgeSource';
 import {
   BridgeUpgradeError,
+  checkDeployedProtocol,
+  parseSemver,
   compareSemver,
   inspectBridgeStatus,
   inspectDeployedBridge,
@@ -112,7 +114,8 @@ export function resolveLauncherForOfflineStart(
   }
 
   // Complete deployed Bridge: reuse directly without overwriting or downgrading.
-  if (deployed.complete && deployed.version) {
+  if (deployed.complete && parseSemver(deployed.version)) {
+    checkDeployedProtocol(deployed.protocolVersion);
     return existingLauncher;
   }
 
