@@ -137,6 +137,7 @@ function project(snap:TelemetryViewSnapshot) {
   const hints={
     busy:'Finish or abort the operation in Git.',
     conflict:'Resolve Git conflicts and stage the files.',
+    baseline:'Check the resolved ST, then sync manually to repair the baseline.',
     markers:'Remove ST conflict markers and save.',
     changed:'Files changed during sync. Wait for edits to finish.',
     interrupted:'IDE changes may have landed. Compare both sides before retrying.',

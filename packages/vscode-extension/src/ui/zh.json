@@ -8,6 +8,7 @@
   "Check and retry": "重新检查并同步",
   "Finish or abort the operation in Git.": "请先在 Git 中完成或中止当前操作。",
   "Resolve Git conflicts and stage the files.": "请解决 Git 冲突并暂存已处理的文件。",
+  "Check the resolved ST, then sync manually to repair the baseline.": "同步基线仍有冲突标记。核对 ST 后，手动同步以修复基线。",
   "Remove ST conflict markers and save.": "请清理 ST 中的冲突标记并保存。",
   "Files changed during sync. Wait for edits to finish.": "同步期间文件发生变化，请等待修改完成。",
   "IDE changes may have landed. Compare both sides before retrying.": "工程可能已更新，请先核对双端内容。",

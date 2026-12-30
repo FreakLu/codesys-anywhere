@@ -443,9 +443,10 @@ export function activate(context: vscode.ExtensionContext): void {
     }),
     vscode.commands.registerCommand('codesysAnywhere.bridgeInfo',()=>{
       const hb=engine?.transport.getHeartbeat();
-      return vscode.window.showInformationMessage(hb?
+      const version='CODESYS Anywhere v'+context.extension.packageJSON.version;
+      return vscode.window.showInformationMessage(version+'\n'+(hb?
         `Bridge ${hb.agentVersion} · CODESYS ${hb.codesysVersion} · PID ${hb.pid}\n${hb.openProjectPath || tr('No working copy')}\n${hb.isoTime}`:
-        'Bridge · '+tr('OFFLINE')+' · '+tr('Open CODESYS project'),{modal:true});
+        'Bridge · '+tr('OFFLINE')+' · '+tr('Open CODESYS project')),{modal:true});
     }),
     vscode.commands.registerCommand('codesysAnywhere.toggleRuntime',async()=>{
       if (!isWorkspaceConfigured()) return;
@@ -504,7 +505,7 @@ export function activate(context: vscode.ExtensionContext): void {
 
     syncStatusBar.text = checking ? '$(sync~spin) CDS · '+tr('Checking connection…') : pills.syncText;
     syncStatusBar.tooltip = pills.syncTooltip;
-    syncStatusBar.command = Object.keys(state.conflicts).length ? 'codesysAnywhere.review' : !configured ? 'codesysAnywhere.getStarted' :
+    syncStatusBar.command = state.gitPause?.reason==='conflict' ? 'workbench.view.scm' : Object.keys(state.conflicts).length ? 'codesysAnywhere.review' : !configured ? 'codesysAnywhere.getStarted' :
       (!hb?.projectOpen || !state.baseCommitSha) ? 'codesysAnywhere.connect' : 'codesysAnywhere.syncNow';
     syncStatusBar.backgroundColor =
       pills.syncSeverity === 'error'
