@@ -103,8 +103,11 @@ it('rejects untrusted paths and non-ST files', async () => {
   }
 });
 it('retains zero and missing samples separately', async () => {
-  fs.mkdirSync(path.join(ws, 'evidence'));
-  fs.writeFileSync(path.join(ws, 'evidence/sample.csv'), 'time,signal,value\n1,X,0\n2,X,1\n3,X,\n');
+  fs.mkdirSync(path.join(ws, '.codesys-anywhere/evidence'), { recursive: true });
+  fs.writeFileSync(
+    path.join(ws, '.codesys-anywhere/evidence/sample.csv'),
+    'time,signal,value\n1,X,0\n2,X,1\n3,X,\n',
+  );
   const { items } = await query('history', { file: 'sample.csv' });
   expect(items.map((r: any) => r.value)).toEqual(['0', '1', null]);
   expect(items.map((r: any) => r.changed)).toEqual([null, true, null]);
@@ -200,7 +203,24 @@ it('extracts parameter list defaults without accepting commented directives', as
   expect(result.items[0]).toMatchObject({ name: 'Ports', initial: '8', compiledValue: null });
 });
 it('measures intervals between exported CAN records of the same ID', async () => {
-  fs.mkdirSync(path.join(ws, 'evidence'));
-  fs.writeFileSync(path.join(ws, 'evidence/f.log'), '(1.0) can0 123#00\n(1.5) can0 123#11\n');
+  fs.mkdirSync(path.join(ws, '.codesys-anywhere/evidence'), { recursive: true });
+  fs.writeFileSync(
+    path.join(ws, '.codesys-anywhere/evidence/f.log'),
+    '(1.0) can0 123#00\n(1.5) can0 123#11\n',
+  );
   expect((await query('history', { file: 'f.log' })).items[1]).toMatchObject({ delta: 0.5, changed: true });
+});
+
+it('separates branch dependencies from data and follows interlocks', async () => {
+  put(
+    'Gates.st',
+    'PROGRAM Gates\nVAR\nPermit, Source, Result, Safety: BOOL;\nEND_VAR\nPermit := Safety;\nIF Permit THEN Result := Source; END_IF',
+  );
+  const trace = await query('trace', { variable: 'Result' });
+  expect(trace.items[0].guards).toEqual(['Permit']);
+  expect(trace.items[0].inputs).toEqual(['Source']);
+  expect(trace.items[1].name).toBe('Permit');
+  expect((await query('trace', { variable: 'Safety', direction: 'downstream' })).items[1].name).toBe(
+    'Result',
+  );
 });

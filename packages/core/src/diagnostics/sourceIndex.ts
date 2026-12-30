@@ -49,6 +49,7 @@ type Hit = Location & {
   inputs: string[];
   conditions: string[];
   precedingBranches: string[];
+  guards: string[];
   expression: string;
 };
 type Unit = {
@@ -142,7 +143,7 @@ function parse(file: string, text: string, object: string, hash: string): Unit {
     declarations: Declaration[] = [],
     hits: Hit[] = [];
   const tokens = lex(lines, issues);
-  const frames: { kind: string; label: string; prior: string[] }[] = [];
+  const frames: { kind: string; label: string; prior: string[]; guards: string[] }[] = [];
   let section = '',
     statement: Token[] = [],
     parameterList = false;
@@ -156,6 +157,8 @@ function parse(file: string, text: string, object: string, hash: string): Unit {
       if (colon < 1) return;
       const at = a.findIndex((t) => t.k === 'AT'),
         eq = a.findIndex((t) => t.v === ':=');
+      const type = join(a.slice(colon + 1, eq < 0 ? undefined : eq)).slice(0, 500);
+      const initial = eq < 0 ? '' : join(a.slice(eq + 1)).slice(0, 500);
       for (const t of a.slice(0, at < 0 ? colon : at)) {
         if (identifier.test(t.v))
           declarations.push({
@@ -163,8 +166,8 @@ function parse(file: string, text: string, object: string, hash: string): Unit {
             name: t.v,
             section,
             parameterList,
-            type: join(a.slice(colon + 1, eq < 0 ? undefined : eq)),
-            initial: eq < 0 ? '' : join(a.slice(eq + 1)),
+            type,
+            initial,
             address: at < 0 ? '' : a[at + 1]?.v,
           });
       }
@@ -175,6 +178,7 @@ function parse(file: string, text: string, object: string, hash: string): Unit {
       writes: Hit[] = [];
     const expression = join(a).slice(0, 400);
     const conditions = frames.slice(-12).map((f) => f.label.slice(0, 250));
+    const guards = [...new Set(frames.flatMap((f) => f.guards))].slice(0, 32);
     const precedingBranches = frames.flatMap((f) => f.prior).slice(-12);
     if (a.length > 2048) {
       issues.push('Oversized statement at ' + a[0].line);
@@ -209,7 +213,16 @@ function parse(file: string, text: string, object: string, hash: string): Unit {
       const next = a[i + 1]?.v;
       if (level > 0 && (next === ':=' || next === '=>')) continue;
       const access = next === '(' ? 'call' : next === ':=' || a[first - 1]?.v === '=>' ? 'write' : 'read';
-      const hit: Hit = { ...loc(t), name, access, conditions, precedingBranches, inputs: [], expression };
+      const hit: Hit = {
+        ...loc(t),
+        name,
+        access,
+        conditions,
+        guards,
+        precedingBranches,
+        inputs: [],
+        expression,
+      };
       hits.push(hit);
       if (access === 'write' || (access === 'call' && declarations.some((d) => upper(d.name) === t.k)))
         writes.push(hit);
@@ -273,10 +286,18 @@ function parse(file: string, text: string, object: string, hash: string): Unit {
       if (tokens[i + 1]?.k === end) i++;
       else issues.push('Incomplete condition at ' + t.line);
       const label = key + ' ' + join(statement).slice(0, 250);
+      const start = hits.length;
       const prev = key === 'ELSIF' ? frames.pop() : undefined;
       flush();
       const prior = prev ? [...prev.prior, prev.label].slice(-12) : [];
-      frames.push({ kind: key === 'ELSIF' ? 'IF' : key, label, prior });
+      const guards = [
+        ...(prev?.guards ?? []),
+        ...hits
+          .slice(start)
+          .filter((h) => h.access === 'read')
+          .map((h) => h.name),
+      ].slice(0, 32);
+      frames.push({ kind: key === 'ELSIF' ? 'IF' : key, label, prior, guards });
     } else if (key === 'ELSE') {
       flush();
       const f = frames.at(-1);
@@ -350,9 +371,18 @@ export function traceIndex(units: Unit[], variable: string, scope: string, direc
       [d.name, d.object + '.' + d.name].some((n) => upper(n) === upper(rootName)),
   );
   const id = (d: Declaration) => d.file + '::' + upper(d.name);
+  const localIndex = new Map<string, Declaration[]>();
+  const qualifiedIndex = new Map<string, Declaration[]>();
   const byName = new Map<string, Declaration[]>();
   for (const d of declarations) {
     const k = upper(d.name);
+    const local = id(d),
+      qualified = upper(d.object) + '.' + k;
+    if (!localIndex.has(local)) localIndex.set(local, []);
+    localIndex.get(local)!.push(d);
+    if (!qualifiedIndex.has(qualified)) qualifiedIndex.set(qualified, []);
+    qualifiedIndex.get(qualified)!.push(d);
+    if (!d.section.startsWith('VAR_GLOBAL')) continue;
     if (!byName.has(k)) byName.set(k, []);
     byName.get(k)!.push(d);
   }
@@ -360,15 +390,9 @@ export function traceIndex(units: Unit[], variable: string, scope: string, direc
   function resolve(file: string, name: string) {
     const parts = upper(name).split(/[.[]/);
     const candidates = byName.get(parts[0]) || [];
-    const local = candidates.filter((d) => d.file === file);
-    const qualified = parts[1]
-      ? (byName.get(parts[1]) || []).filter((d) => upper(d.object) === parts[0])
-      : [];
-    const matching = local.length
-      ? local
-      : qualified.length
-        ? qualified
-        : candidates.filter((d) => d.section.startsWith('VAR_GLOBAL'));
+    const local = localIndex.get(file + '::' + parts[0]);
+    const qualified = parts[1] ? qualifiedIndex.get(parts[0] + '.' + parts[1]) : undefined;
+    const matching = local ?? qualified ?? candidates;
     if (matching.length === 1) return id(matching[0]);
     if (unresolved.size < 20) unresolved.add(name);
     return '';
@@ -380,6 +404,7 @@ export function traceIndex(units: Unit[], variable: string, scope: string, direc
     .map((h) => ({
       ...h,
       symbol: resolve(h.file, h.name),
+      guardSources: h.guards.map((n) => resolve(h.file, n)).filter(Boolean),
       sources: h.inputs.map((n) => resolve(h.file, n)).filter(Boolean),
     }));
   const items: ((typeof hits)[number] & { depth: number })[] = [];
@@ -393,11 +418,13 @@ export function traceIndex(units: Unit[], variable: string, scope: string, direc
         direction === 'references'
           ? frontier.has(h.symbol)
           : h.access !== 'read' &&
-            (direction === 'upstream' ? frontier.has(h.symbol) : h.sources.some((k) => frontier.has(k)))
+            (direction === 'upstream'
+              ? frontier.has(h.symbol)
+              : [...h.sources, ...h.guardSources].some((k) => frontier.has(k)))
       ) {
         items.push({ ...h, depth: level + 1 });
         if (direction !== 'references')
-          for (const k of direction === 'upstream' ? h.sources : [h.symbol])
+          for (const k of direction === 'upstream' ? [...h.sources, ...h.guardSources] : [h.symbol])
             if (k && !seen.has(k)) next.add(k);
       }
     }

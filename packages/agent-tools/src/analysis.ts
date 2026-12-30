@@ -89,7 +89,7 @@ const commands = [
   [
     'history',
     'query_history',
-    'Read offline time,signal,value CSV or candump log under workspace evidence/.',
+    'Read offline time,signal,value CSV or candump log under workspace .codesys-anywhere/evidence/.',
     'file! query',
   ],
 ] as const;
@@ -131,7 +131,7 @@ function workspaceIndex(workspace: string) {
 }
 
 function history(workspace: string, file: string) {
-  const folder = safeSourceRoot(workspace, path.join(workspace, 'evidence'));
+  const folder = safeSourceRoot(workspace, path.join(workspace, '.codesys-anywhere', 'evidence'));
   const lines = fs
     .readFileSync(safeFile(folder, file, /\.(csv|log)$/i), 'utf8')
     .replace(/^\uFEFF/, '')
