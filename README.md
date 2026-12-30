@@ -10,11 +10,12 @@ Taking over a legacy PLC project? Start with the task that calls the main progra
 
 - [Install the VS Code extension](#install-the-extension) for two-way editing, conflict resolution and compiler diagnostics.
 - [Use MCP or the CLI on its own](#cli-and-ai-tools) to connect an agent or script without VS Code.
+- [Trace a signal](#follow-a-signal-through-saved-st) to find writers, follow interlocks, check nested library settings or compare CAN senders and receivers.
 - [Set up a workspace and Bridge](#first-project) on Windows or across a shared folder.
 
-![A variable changes in VS Code, a second change comes back from CODESYS, and the latest history entry opens a diff](docs/media/workflow.gif)
+![A variable changes in VS Code, a second change comes back from CODESYS, and the latest history entry opens a diff](docs/media/sync-and-review.gif)
 
-*An illustrated example with made-up data. Prefer still images? See [sync](docs/media/sync.png) and [history](docs/media/history.png).*
+*An illustrated example with made-up data. Prefer still images? See [sync](docs/media/sync-workbench.png) and [history](docs/media/dual-rail-history.png).*
 
 **Work on a copy.** The import wizard leaves the original where it is. Check the working copy before deciding whether to adopt it. This independent community project is unaffiliated with CODESYS Group.
 
@@ -128,7 +129,7 @@ Start with **Switch project** to choose a working copy. **Project objects** lets
 
 ### Follow a save across editors
 
-![A saved declaration is syncing to the open working copy](docs/media/sync.png)
+![A saved declaration is syncing to the open working copy](docs/media/sync-workbench.png)
 
 1. Change `sampleCount` in `Main.st` from 12 to 16 and save. The center of the mark turns amber while changes are pending. The surrounding faces light up in sequence during sync.
 2. A pulse on the line means the Bridge is responding. Check the status text for the result. **Sync now** compares saved ST with the open project on demand.
@@ -137,7 +138,7 @@ Start with **Switch project** to choose a working copy. **Project objects** lets
 
 ### See exactly what changed
 
-![The latest inbound entry opens a read-only diff of the delayMs declaration](docs/media/history.png)
+![The latest inbound entry opens a read-only diff of the delayMs declaration](docs/media/dual-rail-history.png)
 
 1. Look under **Sync history**. VS Code is the left rail and CODESYS the right. The icons sit above their rails. A filled dot marks the source when known. The green and red counts show lines added and removed. Narrow sidebars show these counts when you expand an entry. Follow the arrow to the receiving side.
 2. Hover over an entry for the time, change type, line counts and baseline ID. Expand it and select a file. In the example, the diff shows only the later change to `delayMs`.
@@ -275,6 +276,23 @@ With MCP, call `codesys_trace_signal` with `{"variable":"Enable","scope":"Main.s
 | Offline samples | `history --file sample.csv` | `codesys_query_history` |
 
 **Checking library parameters** — Preserve edits and exit the old Bridge before upgrading. Run **Deploy Bridge** in the updated extension. Standalone users can verify the configured workspace and rerun `init --workspace "/work/Controller"` without path overrides to refresh bundled scripts. Restart Bridge in Windows. Compare each `chain`, version and `referenceValue`. Some hosts expose only names. Run `defaults` in an exported library workspace to inspect `parameterlist` declarations. Neither source establishes an override or a final compiled value.
+
+#### Why are there two channel counts for the same library?
+
+If channel four has gone quiet, check the library references alongside the receive logic. Try asking your agent:
+
+> Use `codesys_get_library_parameters` to find `Channels`. Show the path, version and value of each reference. Then find where the receive variable is written and which conditions can skip the update.
+
+In this fictional example, both paths resolve to the same version with different settings.
+
+| Reference path | Version | Channels |
+|---|---|---|
+| Application → BusLib | 1.0 | 8 |
+| Application → DeviceLib → BusLib | 1.0 | 2 |
+
+MCP and the CLI flag differences in `valueReview` and preserve their paths in `references`. Check both paths in Library Manager. Reference order, nesting depth and a previously successful field configuration cannot establish which value this build used. When `compiledValuesVerified` is false, the compiled value remains unknown.
+
+For `partial` coverage, read `issues`. Bridge reads direct references first, then walks dependencies by level, up to 8 levels, 256 references and 64 parameters per reference. If `referencesTruncated` or `valueReviewTruncated` is true, narrow the query and follow `nextOffset` through the detail rows. Paging cannot recover dependencies omitted by Bridge.
 
 **Reading the results** — Static traces group members and indices under their root variable. Pointers, aliases, dynamic indices and external libraries can break a trace. Configured order cannot tell you the last writer in a scan. CAN review compares the current sender with another receiver workspace using common named arguments, literal IDs and explicit bit accesses in the same file. Check bus identity, whole-byte packing and vendor calls manually.
 

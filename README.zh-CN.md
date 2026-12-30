@@ -10,11 +10,12 @@
 
 - [安装 VS Code 插件](#安装插件) · 编辑 ST、双向同步、处理冲突、查看编译诊断。
 - [只用 MCP 或命令行](#cli-和-ai-agent) · 不装 VS Code，直接接入智能体或已有脚本。
+- [从一个变量查起](#从一个变量查起) · 找赋值位置、追联锁条件、核对嵌套库参数，还能比对两个工程的 CAN 收发。
 - [配置工作区和 Bridge](#第一次打开工程) · Windows 本机或跨系统共享目录。
 
-![在 VS Code 修改变量，从 CODESYS 回读另一次修改，再打开历史差异](docs/media/workflow.gif)
+![在 VS Code 修改变量，从 CODESYS 回读另一次修改，再打开历史差异](docs/media/sync-and-review.gif)
 
-*演示使用虚构工程和变量。也可以单独看[同步静态图](docs/media/sync.png)和[历史静态图](docs/media/history.png)。*
+*演示使用虚构工程和变量。也可以单独看[同步静态图](docs/media/sync-workbench.png)和[历史静态图](docs/media/dual-rail-history.png)。*
 
 **建议先用副本。** 导入向导保留原文件，日常修改都在工作副本上完成。检查过结果，再决定是否采用这个副本。本项目由社区独立维护，与 CODESYS Group 没有隶属关系。
 
@@ -128,7 +129,7 @@ Bridge 是在 Windows CODESYS 里运行的一组脚本。**导入工程时插件
 
 ### 跟着一次保存看双向同步
 
-![保存后的变量声明正在同步到已打开的工作副本](docs/media/sync.png)
+![保存后的变量声明正在同步到已打开的工作副本](docs/media/sync-workbench.png)
 
 1. 在 `Main.st` 里把 `sampleCount` 从 12 改成 16，按保存。待同步时标识中心变黄，开始同步后，外围的菱面会依次亮起。
 2. 连线上的光带表示 Bridge 仍在响应。同步结果看下方的文字。需要马上比较本地已保存的 ST 和 CODESYS 内存中的内容时，点 **立即同步**。
@@ -137,7 +138,7 @@ Bridge 是在 Windows CODESYS 里运行的一组脚本。**导入工程时插件
 
 ### 从同步历史找到具体改动
 
-![展开最近一条回读记录，在只读差异中查看 delayMs 的变化](docs/media/history.png)
+![展开最近一条回读记录，在只读差异中查看 delayMs 的变化](docs/media/dual-rail-history.png)
 
 1. 看 **同步历史** 的两条轨道。上方的图标对应两条轨道，左边是 VS Code，右边是 CODESYS。文件右侧的加减数字表示增删行数。侧栏较窄时展开记录即可查看。来源明确时，实心点表示修改来自哪一端，箭头指向接收端。
 2. 悬停查看时间、同步类型、增删行数和基线标识。展开记录，再点文件名。图里这次差异只包含后来修改的 `delayMs`。
@@ -275,6 +276,23 @@ MCP 可以直接调用 `codesys_trace_signal`，例如 `{"variable":"Enable","sc
 | 离线采样记录 | `history --file sample.csv` | `codesys_query_history` |
 
 **库参数怎么看？** 更新已有工作区时，先妥善保存修改并退出旧 Bridge，再用新版插件的“部署 Bridge”更新脚本。独立工具可在确认已有配置和目录后用新版 `init --workspace "/work/Controller"` 重新部署内置脚本，保留原有路径设置。随后从 Windows 重启工作区 Bridge。逐层对照 `chain`、版本及 `referenceValue`。接口只提供名称时值为未知。另一个库源码工作区的 `defaults` 仅显示带 `parameterlist` 标记的声明。不能据此确认工程覆盖值或最终编译值。
+
+#### 同一个库，为什么会读到两个通道数？
+
+假设设备的第四个通道没有数据。先让智能体查库引用，再看接收逻辑。可以直接这样问：
+
+> 用 `codesys_get_library_parameters` 查询 `Channels`，列出每条引用路径、版本和读到的值。再查接收变量在哪里赋值，以及哪些条件会跳过接收。
+
+下面是虚构示例，两个引用的版本相同，配置却不同。
+
+| 引用路径 | 版本 | Channels |
+|---|---|---|
+| 应用 → BusLib | 1.0 | 8 |
+| 应用 → DeviceLib → BusLib | 1.0 | 2 |
+
+MCP 和 CLI 都会在 `valueReview` 里列出差异，`references` 保留来源。可以据此回到 CODESYS 库管理器核对这两条路径。即使其中一个配置曾经跑通，也不能凭引用顺序、嵌套深度或现场经验断定这次编译用了哪个值。看到 `compiledValuesVerified: false` 时，最终值仍然未知。
+
+如果 `coverage` 是 `partial`，先看 `issues`。深度查询最多读取 8 层、256 条引用和每条引用的 64 个参数，先读直接引用再逐层展开。遇到 `referencesTruncated` 或 `valueReviewTruncated` 时，缩小查询范围并按 `nextOffset` 查阅明细。翻页不能找回 Bridge 未读取的依赖。
 
 **结果的边界**　追踪按根变量归并数组和成员，无法完整解析指针、别名、动态下标或外部库。任务顺序来自配置，不能确定本次扫描最后谁写了值。CAN 对比从当前发送端查到另一工作区的接收端，只识别常见命名参数、字面量 ID 和同文件显式位操作。整字节打包、不同总线及厂商函数需要人工核对。
 

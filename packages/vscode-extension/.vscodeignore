@@ -7,3 +7,7 @@ node_modules/**
 .DS_Store
 dist/agent-bundle/**
 **/*.map
+# Earlier generated copies may still exist in an incremental build.
+docs/media/workflow.gif
+docs/media/history.png
+docs/media/sync.png

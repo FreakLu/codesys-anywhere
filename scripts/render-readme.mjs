@@ -8,10 +8,12 @@ import {join} from 'node:path';
 import {createRequire} from 'node:module';
 import {pathToFileURL} from 'node:url';
 
-function draw({facets,centerFace}) {
+function draw({facets,centerFace,editorPath,rails}) {
   const canvas=document.createElement('canvas');
-  canvas.width=960; canvas.height=514;
+  canvas.width=1920; canvas.height=1028;
   const g=canvas.getContext('2d');
+  g.scale(2,2);
+  const [leftRail,rightRail]=rails.map(x=>x+13);
   const fg='#d6dbe6', muted='#9aa5ba', border='#363b46', blue='#83afff', green='#69d49d';
   const rect=(x,y,w,h,c)=>{g.fillStyle=c;g.fillRect(x,y,w,h)};
   function text(value,x,y,c=fg,size=15,font='Arial',weight=400){
@@ -46,7 +48,7 @@ function draw({facets,centerFace}) {
     text('Switch project',37,82,fg,14);
     path('M2 7a6 6 0 0 1 10-3l2 2m0-4v4h-4M14 9a6 6 0 0 1-10 3l-2-2m0 4v-4h4',162,69,muted);
     text('Sync now',185,82,fg,14);
-    path('M1 5 3 3.5 5.8 5.7 11.8 1 15 2.5V13.5L11.8 15 5.8 10.3 3 12.5 1 11 4 8Z M7.6 8 11.8 5V11Z M11.8 1V15',14,99,'#438cb9',false,1.15,1.1);
+    path(editorPath,14,99,'#63b4eb',false,1.15,1.1);
     text('VS Code',39,114);
     rect(111,108,99,1,tone);
     const pulse=(t%5)/3.85;
@@ -74,18 +76,19 @@ function draw({facets,centerFace}) {
     }
     heading('Project objects',214);text('+',271,236);path('M12 7a5 5 0 1 1-10 0 5 5 0 1 1 10 0m-1 4 4 4',298,222,fg);
     heading('Sync history',245,true);
-    path('M1 5 3 3.5 5.8 5.7 11.8 1 15 2.5V13.5L11.8 15 5.8 10.3 3 12.5 1 11 4 8Z M7.6 8 11.8 5V11Z M11.8 1V15',9,278,'#438cb9',false,1,1.1);
-    facets.forEach(d=>path(d,34,277,fg,false,.75,.95));
-    path(centerFace,34,277,fg,true,.75);
+    // Use the actual history header paths and center each mark over its SVG rail.
+    path(editorPath,leftRail-10,276,'#63b4eb',false,20/16,1.25);
+    facets.forEach(d=>path(d,rightRail-11,275,fg,false,22/24,.95));
+    path(centerFace,rightRail-11,275,fg,true,22/24);
     text('Files',58,291,muted,13);text('Lines',218,291,muted,13);text('Time',280,291,muted,13);
     let y=312;
     for(const [time,file,dir] of rows.slice(t>=10?0:saved?1:2)){
       if(y+12>452)break;
       if(expanded&&y===312) rect(0,y-12,327,25,'#303d56');
-      rect(17,y-12,1,25,'#485673');rect(43,y-12,1,25,'#485673');
-      rect(18,y,25,1,blue);
+      for(const x of [leftRail,rightRail])rect(x-.5,y-12,1,25,'#526889');
+      rect(leftRail,y-.5,rightRail-leftRail,1,blue);
       path(dir>0?'M-3-4l4 4-4 4':dir<0?'M3-4l-4 4 4 4':'M-3-3l6 6m0-6-6 6',30,y,blue);
-      dot(17,y,blue,dir>=0);dot(43,y,blue,dir<=0);let label=file;
+      dot(leftRail,y,blue,dir>=0);dot(rightRail,y,blue,dir<=0);let label=file;
       g.font='14px Arial';
       while(g.measureText(label+(label===file?'':'…')).width>147)label=label.slice(0,-1);
       text(label===file?file:label+'…',58,y+5,fg,14);
@@ -128,13 +131,23 @@ function draw({facets,centerFace}) {
 const temp=mkdtempSync(join(tmpdir(),'codesys-media-'));
 const output='docs/media';
 try {
-  const src=buildSync({entryPoints:['packages/vscode-extension/src/ui/telemetryRenderer.ts'],platform:'node',bundle:true,write:false}).outputFiles[0].text;
-  const mod={};new Function('module','require',src)(mod,()=>({}));
-  const {facets,centerFace}=mod.exports;
+  const src=buildSync({entryPoints:['packages/vscode-extension/src/historyView.ts'],platform:'node',
+    external:['vscode','@codesys-anywhere/core'],bundle:true,write:false}).outputFiles[0].text;
+  const mod={}, load=createRequire(import.meta.url);
+  new Function('module','require',src)(mod,id=>id==='vscode'?{}:load(id));
+  const markup=mod.exports.renderHistory([{kind:'Initial export',time:'2020-01-01T00:00Z',sha:'sample',
+    files:[{file:'Main.st',added:1,removed:0}]}]);
+  const header=markup.split('</header>')[0];
+  const paths=[...header.matchAll(/<path[^>]* d="([^"]+)"/g)].map(m=>m[1]);
+  const [editorPath,...facets]=paths;
+  const centerFace=facets.pop();
+  const rails=[...markup.matchAll(/<circle cx="(\d+)"/g)].map(m=>Number(m[1]));
+  if(!editorPath || !centerFace || facets.length!==7 || rails.length!==2)
+    throw Error('Update artwork for changed history header or rails');
   const html=join(temp,'frames.html');
-  writeFileSync(html,'<body style="display:none"><script>('+draw+')('+JSON.stringify({facets,centerFace})+')</script>');
+  writeFileSync(html,'<body style="display:none"><script>('+draw+')('+JSON.stringify({facets,centerFace,editorPath,rails})+')</script>');
   const browser=process.env.CHROME_BIN || (process.platform==='darwin'?'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome':'chromium');
-  const dom=execFileSync(browser,['--headless','--disable-gpu','--disable-background-networking','--no-first-run','--user-data-dir='+join(temp,'profile'),'--dump-dom',pathToFileURL(html).href],{encoding:'utf8',maxBuffer:64000000});
+  const dom=execFileSync(browser,['--headless','--disable-gpu','--disable-background-networking','--no-first-run','--user-data-dir='+join(temp,'profile'),'--dump-dom',pathToFileURL(html).href],{encoding:'utf8',maxBuffer:180000000});
   // Render the actual inspection template using only public, synthetic data.
   const bundle=buildSync({entryPoints:['packages/vscode-extension/src/ui/inspection.ts'],platform:'node',bundle:true,write:false}).outputFiles[0].text;
   const report={};
@@ -159,8 +172,8 @@ try {
   if(frames?.length!==150)throw Error('Canvas export failed');
   mkdirSync(output,{recursive:true});
   frames.forEach((png,i)=>writeFileSync(join(temp,i+'.png'),Buffer.from(png,'base64')));
-  for(const [index,name] of [[42,'sync'],[133,'history']])
+  for(const [index,name] of [[42,'sync-workbench'],[133,'dual-rail-history']])
     writeFileSync(join(output,name+'.png'),Buffer.from(frames[index],'base64'));
   execFileSync('ffmpeg',['-v','error','-y','-framerate','10','-i',join(temp,'%d.png'),'-filter_complex',
-    '[0:v]split[a][b];[a]palettegen[p];[b][p]paletteuse=dither=none:diff_mode=rectangle','-loop','0',join(output,'workflow.gif')]);
+    '[0:v]split[a][b];[a]palettegen[p];[b][p]paletteuse=dither=none:diff_mode=rectangle','-loop','0',join(output,'sync-and-review.gif')]);
 } finally {rmSync(temp,{recursive:true,force:true});}
