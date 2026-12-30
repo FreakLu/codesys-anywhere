@@ -7,6 +7,7 @@ import {
   AgentRequest,
   AgentResponse,
 } from '../types';
+import { evaluateHeartbeatProtocol } from '../config/bridgeProtocol';
 
 export interface AgentTransport {
   readonly transportRoot: string;
@@ -75,7 +76,12 @@ export class FileQueueTransport implements AgentTransport {
     this.ensureDirectories();
     if (['apply_changes', 'save_project', 'open_project'].includes(action)) {
       const hb = this.getHeartbeat();
-      if (hb?.writeCompatible === undefined || (action !== 'open_project' && hb.writeCompatible !== true)) {
+      const compat = evaluateHeartbeatProtocol(hb);
+      if (
+        !compat.protocolCompatible ||
+        hb?.writeCompatible === undefined ||
+        (action !== 'open_project' && hb.writeCompatible !== true)
+      ) {
         throw new Error('Read-only: check IDE compatibility and restart the current Bridge.');
       }
     }

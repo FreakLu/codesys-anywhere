@@ -1,4 +1,5 @@
 import {GitPaused,worktreeIdentity} from '../git/worktreeGuard';
+import { evaluateHeartbeatProtocol } from '../config/bridgeProtocol';
 import fs from 'node:fs';
 import path from 'node:path';
 import { SyncRunSummary } from '../types';
@@ -56,7 +57,11 @@ export class AutoSyncScheduler {
     // Older workspaces/Bridges have no persisted marker until their first v0.5.4 sync.
     if (!this.initialStamp && hb.projectSaveStamp) this.initialStamp = hb.projectSaveStamp;
     if (hb.projectDirty) this.dirtyAtSync = state.lastSyncAt;
-    if (hb.plcOnline !== false || this.options?.getDirtyBufferRelPaths?.().size) return;
+    if (
+      hb.plcOnline !== false ||
+      !evaluateHeartbeatProtocol(hb).protocolCompatible ||
+      this.options?.getDirtyBufferRelPaths?.().size
+    ) return;
     // Git can finish without emitting a final ST event (commit, abort or stage).
     // Recheck the whole worktree, never resume a destructive review or an
     // interrupted Bridge write in the background.

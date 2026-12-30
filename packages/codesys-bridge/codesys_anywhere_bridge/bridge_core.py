@@ -23,7 +23,7 @@ import shutil
 import time
 import traceback
 
-from . import __version__
+from . import __protocol_version__, __version__
 from .xml_compat import (
     ZERO_GUID,
     canonical_section,
@@ -34,6 +34,16 @@ from .xml_compat import (
 
 BUILD_CATEGORY_GUID = "97F48D64-A2A3-4856-B640-75C046E37EA9"
 TRANSPARENT_CONTAINERS = set(["plc logic", "plc 逻辑", "pous"])
+
+BRIDGE_PROTOCOL_VERSION = __protocol_version__
+BRIDGE_CAPABILITIES = (
+    "sync_v1",
+    "read_messages",
+    "inspect_project",
+    "library_details",
+    "plc_probe",
+    "write_guard",
+)
 
 FORBIDDEN_PLC_ACTIONS = frozenset(
     [
@@ -529,6 +539,8 @@ class CodesysBridge(object):
             "timestamp": now_ts,
             "isoTime": iso_now,
             "agentVersion": __version__,
+            "protocolVersion": BRIDGE_PROTOCOL_VERSION,
+            "capabilities": list(BRIDGE_CAPABILITIES),
             "writeCompatible": self._write_compatible(),
             "codesysVersion": codesys_ver,
             "xmlFormat": self._detect_xml_format(project),

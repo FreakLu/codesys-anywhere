@@ -1,4 +1,6 @@
 import {GitPaused, snapshot, fingerprint, hasMarkers, checkMarkers, worktreeIdentity} from '../git/worktreeGuard';
+import { checkGitEnvironment } from '../git/gitEnvironment';
+import { evaluateHeartbeatProtocol, inspectBridgeStatus, InspectBridgeOptions } from '../config/bridgeManager';
 import {linkInspection} from '../diagnostics/inspectionLinks';
 import { diagnose } from '../diagnostics/projectDiagnosis';
 import fs from 'node:fs';
@@ -273,6 +275,46 @@ export class ThreeWaySyncEngine {
       throw new Error('Workspace changed or target mismatch. Review the workspace before retrying.');
     }
     const report = diagnose(state, target, snapshot, gap);
+    if (caps.git && !caps.git.available) {
+      report.findings.push({
+        code: 'GIT_ENVIRONMENT',
+        severity: 'error',
+        evidence: [caps.git.status, caps.git.detectedUnrefreshedPath, caps.git.message].filter(Boolean).join(' · '),
+        manual: caps.git.nextStep,
+      });
+    }
+    if (caps.bridgeStatus) {
+      const b = caps.bridgeStatus;
+      if (b.state === 'incompatible') {
+        report.findings.push({
+          code: 'BRIDGE_INCOMPATIBLE',
+          severity: 'error',
+          evidence: `Client ${b.clientVersion} · Deployed ${b.deployedVersion || '—'} · Running ${b.runningVersion || '—'} · ${b.compatibilityReasons.join(' ')}`,
+          manual: b.nextStep,
+        });
+      } else if (b.state === 'restart_required') {
+        report.findings.push({
+          code: 'BRIDGE_RESTART_REQUIRED',
+          severity: 'review',
+          evidence: `Deployed ${b.deployedVersion || '—'} · Running ${b.runningVersion || '—'}`,
+          manual: b.nextStep,
+        });
+      } else if (b.state === 'update_available') {
+        report.findings.push({
+          code: 'BRIDGE_UPDATE_AVAILABLE',
+          severity: 'info',
+          evidence: `Client ${b.clientVersion} · Deployed ${b.deployedVersion || '—'} · Running ${b.runningVersion || '—'}`,
+          manual: b.nextStep,
+        });
+      } else if (b.state === 'not_deployed') {
+        report.findings.push({
+          code: 'BRIDGE_NOT_DEPLOYED',
+          severity: 'review',
+          evidence: b.targetBridgeDir,
+          manual: b.nextStep,
+        });
+      }
+    }
     if (caps.stRead) {
       try {
         for (const category of await this.readIdeMessages()) {
@@ -325,20 +367,34 @@ export class ThreeWaySyncEngine {
 
   private guardWriteVersion() {
     const hb = this.transport.getHeartbeat();
-    if (hb && hb.writeCompatible !== true) {
-      throw new Error('Read-only IDE. Inspect the project or check the Bridge version before syncing.');
+    if (hb) {
+      const compat = evaluateHeartbeatProtocol(hb);
+      if (!compat.protocolCompatible || hb.writeCompatible !== true) {
+        throw new Error('Read-only IDE. Inspect the project or check the Bridge version before syncing.');
+      }
     }
   }
 
-  public capabilities() {
-    const hb = this.transport.getHeartbeat();
+  public capabilities(options?: InspectBridgeOptions) {
+    const hb = options?.heartbeat !== undefined ? options.heartbeat : this.transport.getHeartbeat();
     const target = this.getConfig().projectFile;
     const bound = !!target && !!hb?.openProjectPath && this.sameProject(target, hb.openProjectPath);
-    const ready = bound && !!hb?.projectOpen && hb.plcOnline === false && hb.writeCompatible === true;
+    const bridgeStatus = inspectBridgeStatus(this.workspaceRoot, { ...options, heartbeat: hb });
+    const git = checkGitEnvironment({ workspaceRoot: this.workspaceRoot });
+    const ready =
+      bound &&
+      !!hb?.projectOpen &&
+      hb.plcOnline === false &&
+      hb.writeCompatible === true &&
+      bridgeStatus.protocolCompatible;
     return { online: !!hb, ide: hb?.codesysVersion, bridge: hb?.agentVersion,
       plcProbe: hb?.plcProbe, project: hb?.openProjectPath, targetMatches: bound, stRead: bound && !!hb?.projectOpen, stWriteEligible: ready,
       configurationWrite: false, physicalControl: false,
+      bridgeStatus,
+      git,
       manual: ready ? 'Check baseline and conflicts before writing. Edit configuration in CODESYS.'
+        : !bridgeStatus.protocolCompatible && hb ? bridgeStatus.nextStep
+        : !git.available ? git.nextStep
         : 'Check Bridge, SP15 build, open project and PLC logout in CODESYS. No automatic write authorization.' };
   }
 

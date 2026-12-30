@@ -138,6 +138,8 @@ export interface AgentHeartbeat {
   timestamp: number;
   isoTime: string;
   agentVersion: string;
+  protocolVersion?: number;
+  capabilities?: string[];
   writeCompatible?: boolean;
   plcProbe?: string;
   codesysVersion: string;

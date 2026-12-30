@@ -139,24 +139,42 @@ export async function launchWindowsCodesysDaemon(
 ): Promise<LaunchDaemonResult> {
   const transport = new FileQueueTransport(workspaceRoot);
   const existingHb = transport.getHeartbeat();
-  const deployed = deployCodesysBridgeToWorkspace(
-    workspaceRoot,
-    options?.explicitBridgeSourceDir
+  const targetBridgeDir = path.join(workspaceRoot, '.codesys-anywhere', 'bridge');
+  const existingLauncher = path.join(
+    targetBridgeDir,
+    options?.headless ? 'start_codesys_headless_daemon.bat' : 'start_codesys_daemon.bat'
   );
-  const launcherBatPath = options?.headless
-    ? deployed.windowsHeadlessLauncherPath
-    : deployed.windowsLauncherPath;
 
+  // Never overwrite or downgrade workspace Bridge files when a Bridge is already running.
   if (existingHb) {
     return {
       alreadyRunning: true,
       launched: false,
       online: true,
       method: 'existing',
-      launcherBatPath,
+      launcherBatPath: existingLauncher,
       heartbeat: existingHb,
     };
   }
+
+  // Only deploy bundled Bridge if the workspace does not yet have a complete Bridge installed.
+  // Explicit upgrades go through upgradeCodesysBridge so newer workspace Bridges are never silently downgraded.
+  const hasDeployedBridge =
+    fs.existsSync(existingLauncher) &&
+    fs.existsSync(path.join(targetBridgeDir, 'codesys_anywhere_daemon.py')) &&
+    fs.existsSync(path.join(targetBridgeDir, 'codesys_anywhere_bridge', 'bridge_core.py'));
+
+  const launcherBatPath = hasDeployedBridge
+    ? existingLauncher
+    : (() => {
+        const deployed = deployCodesysBridgeToWorkspace(
+          workspaceRoot,
+          options?.explicitBridgeSourceDir
+        );
+        return options?.headless
+          ? deployed.windowsHeadlessLauncherPath
+          : deployed.windowsLauncherPath;
+      })();
 
   let method: LaunchDaemonResult['method'];
   let vmAppPath: string | undefined;
