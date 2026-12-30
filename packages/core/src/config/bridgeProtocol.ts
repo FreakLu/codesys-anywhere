@@ -86,22 +86,32 @@ export function evaluateHeartbeatProtocol(hb: AgentHeartbeat | null): HeartbeatP
     reasons.push('Bridge heartbeat does not report writeCompatible guard.');
   }
 
-  if (Array.isArray(hb.capabilities)) {
-    for (const reqCap of REQUIRED_BRIDGE_CAPABILITIES) {
-      if (!hb.capabilities.includes(reqCap)) {
-        missingRequired.push(reqCap);
+  if (hb.capabilities !== undefined) {
+    if (!Array.isArray(hb.capabilities) || hb.capabilities.some((c) => typeof c !== 'string' || !c.trim())) {
+      reasons.push('Bridge heartbeat reported malformed capabilities.');
+    } else {
+      for (const reqCap of REQUIRED_BRIDGE_CAPABILITIES) {
+        if (!hb.capabilities.includes(reqCap)) {
+          missingRequired.push(reqCap);
+        }
+      }
+      if (missingRequired.length > 0) {
+        reasons.push(`Bridge is missing required capabilities: ${missingRequired.join(', ')}.`);
+      }
+      for (const optCap of OPTIONAL_BRIDGE_CAPABILITIES) {
+        if (!hb.capabilities.includes(optCap)) {
+          missingOptional.push(optCap);
+        }
       }
     }
-    if (missingRequired.length > 0) {
-      reasons.push(`Bridge is missing required capabilities: ${missingRequired.join(', ')}.`);
-    }
-    for (const optCap of OPTIONAL_BRIDGE_CAPABILITIES) {
-      if (!hb.capabilities.includes(optCap)) {
-        missingOptional.push(optCap);
-      }
-    }
+  } else if (hb.protocolVersion !== undefined) {
+    // Explicit protocolVersion heartbeats (v0.8.0+) must declare their required capabilities list.
+    missingRequired.push(...REQUIRED_BRIDGE_CAPABILITIES);
+    reasons.push(
+      `Bridge declares protocolVersion ${hb.protocolVersion} without required capabilities list (${REQUIRED_BRIDGE_CAPABILITIES.join(', ')}).`
+    );
   } else {
-    // Legacy protocol v1 Bridge without explicit capabilities list: infer optional capability gaps gently.
+    // True legacy protocol v1 Bridge (no protocolVersion field) without explicit capabilities list.
     const ver = parseSemver(hb.agentVersion);
     if (ver) {
       if (ver.major === 0 && ver.minor < 6) {

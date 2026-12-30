@@ -5,7 +5,7 @@ import { AgentHeartbeat } from '../types';
 import { FileQueueTransport } from '../transport/fileQueueTransport';
 import { PathMapper } from '../transport/pathMapper';
 import { loadWorkspaceConfig, METADATA_DIR_NAME } from './workspaceConfig';
-import { resolveBundledBridgeSourceDir } from './deployBridge';
+import { resolveBundledBridgeSourceDir } from './bridgeSource';
 import { GitPaused, worktreeIdentity } from '../git/worktreeGuard';
 
 import {
@@ -85,9 +85,11 @@ export interface InspectBridgeOptions {
 }
 
 export interface BridgeUpgradeTestHooks {
+  afterLockAcquired?: (ctx: { lockPath: string; lockOwner: string }) => void;
   beforeSwap?: (ctx: { stagingDir: string; targetDir: string }) => void;
   afterBackupBeforeCommit?: (ctx: { stagingDir: string; backupDir: string; targetDir: string }) => void;
   afterCommitBeforeVerify?: (ctx: { targetDir: string; backupDir?: string }) => void;
+  afterRollbackBeforeVerify?: (ctx: { targetDir: string; backupDir: string }) => void;
 }
 
 export interface UpgradeBridgeOptions {
@@ -129,6 +131,7 @@ export type BridgeUpgradeErrorCode =
   | 'GIT_PAUSED'
   | 'PLC_ONLINE'
   | 'BRIDGE_NEWER_THAN_BUNDLED'
+  | 'INCOMPLETE_BRIDGE'
   | 'INVALID_BUNDLE'
   | 'UPGRADE_FAILED_RESTORED'
   | 'UPGRADE_FAILED';
@@ -137,7 +140,8 @@ export class BridgeUpgradeError extends Error {
   constructor(
     public readonly code: BridgeUpgradeErrorCode,
     message: string,
-    public readonly restored = false
+    public readonly restored = false,
+    public readonly backupPath?: string
   ) {
     super(message);
     this.name = 'BridgeUpgradeError';
@@ -481,22 +485,121 @@ function verifyDeployedTree(
   }
 }
 
-function safeRemoveDir(dirPath: string): void {
+function safeRemoveRealTree(dirPath: string): void {
   try {
-    if (fs.existsSync(dirPath)) {
-      fs.rmSync(dirPath, { recursive: true, force: true });
+    const stat = fs.lstatSync(dirPath, { throwIfNoEntry: false });
+    if (!stat || stat.isSymbolicLink()) {
+      return;
+    }
+    if (stat.isDirectory()) {
+      for (const entry of fs.readdirSync(dirPath, { withFileTypes: true })) {
+        const child = path.join(dirPath, entry.name);
+        const childStat = fs.lstatSync(child, { throwIfNoEntry: false });
+        if (!childStat) continue;
+        if (childStat.isSymbolicLink()) {
+          // Never traverse into symlink targets; unlink only the symlink entry itself if inside our temp tree
+          fs.unlinkSync(child);
+        } else if (childStat.isDirectory()) {
+          safeRemoveRealTree(child);
+        } else {
+          fs.unlinkSync(child);
+        }
+      }
+      fs.rmdirSync(dirPath);
+    } else {
+      fs.unlinkSync(dirPath);
     }
   } catch {
     // ignore best-effort cleanup failure
   }
 }
 
-function moveOrCopyRestore(srcDir: string, dstDir: string): void {
+function collectTreeManifest(rootDir: string): Map<string, string> {
+  const manifest = new Map<string, string>();
+  const walk = (currentDir: string, relPrefix: string): void => {
+    const dirStat = fs.lstatSync(currentDir);
+    if (dirStat.isSymbolicLink() || !dirStat.isDirectory()) {
+      throw new BridgeUpgradeError(
+        'UNSAFE_PATH',
+        `Refusing to process symbolic link or non-directory inside Bridge tree: ${currentDir}`
+      );
+    }
+    for (const entry of fs.readdirSync(currentDir)) {
+      const fullPath = path.join(currentDir, entry);
+      const relPath = relPrefix ? `${relPrefix}/${entry}` : entry;
+      const entryStat = fs.lstatSync(fullPath);
+      if (entryStat.isSymbolicLink()) {
+        throw new BridgeUpgradeError(
+          'UNSAFE_PATH',
+          `Refusing to upgrade Bridge containing symbolic link: ${relPath}`
+        );
+      }
+      if (entryStat.isDirectory()) {
+        walk(fullPath, relPath);
+      } else if (entryStat.isFile()) {
+        manifest.set(relPath, sha256File(fullPath));
+      }
+    }
+  };
+  walk(rootDir, '');
+  return manifest;
+}
+
+function verifyTreeManifest(rootDir: string, expected: Map<string, string>): boolean {
   try {
-    fs.renameSync(srcDir, dstDir);
+    const actual = collectTreeManifest(rootDir);
+    if (actual.size !== expected.size) {
+      return false;
+    }
+    for (const [rel, sha] of expected.entries()) {
+      if (actual.get(rel) !== sha) {
+        return false;
+      }
+    }
+    return true;
   } catch {
-    fs.cpSync(srcDir, dstDir, { recursive: true, force: true });
-    safeRemoveDir(srcDir);
+    return false;
+  }
+}
+
+function releaseOwnedLock(lockPath: string, lockOwner: string): void {
+  try {
+    const raw = fs.readFileSync(lockPath, 'utf8');
+    const parsed = JSON.parse(raw) as { owner?: string };
+    if (parsed.owner === lockOwner) {
+      fs.unlinkSync(lockPath);
+    }
+  } catch {
+    // Never blindly delete a lock whose ownership cannot be verified.
+  }
+}
+
+function preserveBackupSafely(metaDir: string, tempBackupDir: string, preferredName: string, token: string): string {
+  const backupContainer = path.join(metaDir, 'bridge-backup');
+  try {
+    const containerStat = fs.lstatSync(backupContainer, { throwIfNoEntry: false });
+    if (containerStat && (containerStat.isSymbolicLink() || !containerStat.isDirectory())) {
+      // Never follow or delete a symlinked backup container; retain the isolated tempBackupDir.
+      return tempBackupDir;
+    }
+    if (!containerStat) {
+      fs.mkdirSync(backupContainer);
+    }
+    const preferredPath = path.join(backupContainer, preferredName);
+    const prevStat = fs.lstatSync(preferredPath, { throwIfNoEntry: false });
+    if (prevStat && prevStat.isSymbolicLink()) {
+      // Never remove a symlinked target; save under a unique sibling directory instead.
+      const fallbackPath = path.join(backupContainer, `${preferredName}-${token}`);
+      fs.renameSync(tempBackupDir, fallbackPath);
+      return fallbackPath;
+    }
+    if (prevStat) {
+      safeRemoveRealTree(preferredPath);
+    }
+    fs.renameSync(tempBackupDir, preferredPath);
+    return preferredPath;
+  } catch {
+    return tempBackupDir;
   }
 }
 
@@ -505,94 +608,20 @@ export function upgradeCodesysBridge(
   options?: UpgradeBridgeOptions
 ): UpgradeBridgeResult {
   const wsStat = fs.lstatSync(workspaceRoot, { throwIfNoEntry: false });
-  if (!wsStat || !wsStat.isDirectory()) {
-    throw new BridgeUpgradeError('INVALID_WORKSPACE', `Workspace directory does not exist: ${workspaceRoot}`);
+  if (!wsStat || wsStat.isSymbolicLink() || !wsStat.isDirectory()) {
+    throw new BridgeUpgradeError('INVALID_WORKSPACE', `Workspace directory does not exist or is unsafe: ${workspaceRoot}`);
   }
 
   const metaDir = path.join(workspaceRoot, METADATA_DIR_NAME);
   const metaStat = fs.lstatSync(metaDir, { throwIfNoEntry: false });
-  if (metaStat) {
-    if (metaStat.isSymbolicLink() || !metaStat.isDirectory()) {
-      throw new BridgeUpgradeError('UNSAFE_PATH', 'Refusing to deploy Bridge through a symlink or non-directory .codesys-anywhere path.');
-    }
-  }
-
-  const targetBridgeDir = path.join(metaDir, 'bridge');
-  const targetStat = fs.lstatSync(targetBridgeDir, { throwIfNoEntry: false });
-  if (targetStat && (targetStat.isSymbolicLink() || !targetStat.isDirectory())) {
-    throw new BridgeUpgradeError('UNSAFE_PATH', 'Refusing to overwrite symlink or non-directory Bridge path.');
-  }
-
-  // Operation state preflight: never modify Bridge while a workspace operation, Git conflict/op, or PLC online lock is active.
-  const opLockPath = path.join(metaDir, 'operation.lock');
-  if (fs.existsSync(opLockPath)) {
+  if (metaStat && (metaStat.isSymbolicLink() || !metaStat.isDirectory())) {
     throw new BridgeUpgradeError(
-      'OPERATION_IN_PROGRESS',
-      'Another CODESYS Anywhere operation is in progress (operation.lock present). Wait for it to finish before upgrading Bridge.'
+      'UNSAFE_PATH',
+      'Refusing to deploy Bridge through a symlink or non-directory .codesys-anywhere path.'
     );
   }
 
-  try {
-    worktreeIdentity(workspaceRoot, true);
-  } catch (err) {
-    if (err instanceof GitPaused && (err.reason === 'conflict' || err.reason === 'busy')) {
-      throw new BridgeUpgradeError(
-        'GIT_PAUSED',
-        'Resolve active Git conflicts or finish the ongoing Git operation before upgrading Bridge.'
-      );
-    }
-    // Other Git states (e.g. Git not yet installed or not initialized) do not prevent Bridge file deployment.
-  }
-
-  const hb =
-    options?.heartbeat !== undefined
-      ? options.heartbeat
-      : new FileQueueTransport(workspaceRoot).getHeartbeat();
-  if (hb?.plcOnline === true) {
-    throw new BridgeUpgradeError(
-      'PLC_ONLINE',
-      'PLC is currently logged in. Log out of the PLC in CODESYS before upgrading Bridge.'
-    );
-  }
-
-  let srcRoot: string;
-  try {
-    srcRoot = resolveBundledBridgeSourceDir(options?.explicitBridgeSourceDir);
-  } catch (err) {
-    throw new BridgeUpgradeError(
-      'INVALID_BUNDLE',
-      err instanceof Error ? err.message : String(err)
-    );
-  }
-
-  const bundledMeta = readPythonVersionMetadata(path.join(srcRoot, 'codesys_anywhere_bridge', '__init__.py'));
-  if (!bundledMeta.version) {
-    throw new BridgeUpgradeError('INVALID_BUNDLE', 'Bundled Bridge source is missing a valid __version__.');
-  }
-  const bundledVersion = bundledMeta.version;
-
-  const statusBefore = inspectBridgeStatus(workspaceRoot, {
-    clientVersion: options?.clientVersion,
-    explicitBridgeSourceDir: srcRoot,
-    heartbeat: hb,
-  });
-
-  if (!options?.allowDowngrade) {
-    const deployedNewer =
-      statusBefore.deployedVersion !== undefined &&
-      (compareSemver(statusBefore.deployedVersion, bundledVersion) ?? 0) > 0;
-    const runningNewer =
-      statusBefore.runningVersion !== undefined &&
-      (compareSemver(statusBefore.runningVersion, bundledVersion) ?? 0) > 0;
-    if (deployedNewer || runningNewer) {
-      throw new BridgeUpgradeError(
-        'BRIDGE_NEWER_THAN_BUNDLED',
-        `Existing Bridge (${statusBefore.runningVersion || statusBefore.deployedVersion}) is newer than bundled Bridge (${bundledVersion}). Refusing automatic downgrade.`
-      );
-    }
-  }
-
-  // Ensure .codesys-anywhere exists and is writable before touching existing bridge
+  // Ensure .codesys-anywhere exists and is writable before acquiring the cross-process operation lock.
   try {
     fs.mkdirSync(metaDir, { recursive: true });
     fs.accessSync(metaDir, fs.constants.R_OK | fs.constants.W_OK);
@@ -604,148 +633,255 @@ export function upgradeCodesysBridge(
     );
   }
 
-  const token = `${process.pid}-${crypto.randomUUID().slice(0, 8)}`;
-  const stagingDir = path.join(metaDir, `.bridge-staging-${token}`);
-  const tempBackupDir = path.join(metaDir, `.bridge-backup-${token}`);
-  const expectedHashes = new Map<string, string>();
-
-  // Step 1: Stage & verify completely in an isolated temporary directory BEFORE touching existing Bridge.
+  // Cross-process atomic lock shared with ThreeWaySyncEngine (operation.lock via O_EXCL / 'wx').
+  const opLockPath = path.join(metaDir, 'operation.lock');
+  const lockOwner = `${process.pid}-${crypto.randomUUID()}`;
+  const lockPayload = JSON.stringify({
+    pid: process.pid,
+    owner: lockOwner,
+    operation: 'bridge_upgrade',
+    started: new Date().toISOString(),
+  });
   try {
-    copyTreeCollectingHashes(
-      path.join(srcRoot, 'codesys_anywhere_bridge'),
-      path.join(stagingDir, 'codesys_anywhere_bridge'),
-      'codesys_anywhere_bridge',
-      expectedHashes
-    );
-    copyTreeCollectingHashes(path.join(srcRoot, 'scripts'), stagingDir, '', expectedHashes);
-    verifyDeployedTree(stagingDir, bundledVersion, expectedHashes);
-    options?._testHooks?.beforeSwap?.({ stagingDir, targetDir: targetBridgeDir });
+    fs.writeFileSync(opLockPath, lockPayload, { flag: 'wx' });
   } catch (err) {
-    safeRemoveDir(stagingDir);
-    const errno = (err as NodeJS.ErrnoException)?.code;
-    if (errno === 'EACCES' || errno === 'EPERM' || errno === 'EROFS') {
+    const code = (err as NodeJS.ErrnoException)?.code;
+    if (code === 'EEXIST') {
+      throw new BridgeUpgradeError(
+        'OPERATION_IN_PROGRESS',
+        'Another CODESYS Anywhere operation is in progress (operation.lock present). Wait for it to finish before upgrading Bridge.'
+      );
+    }
+    if (code === 'EACCES' || code === 'EPERM' || code === 'EROFS') {
       throw new BridgeUpgradeError(
         'PERMISSION_DENIED',
-        `Cannot write Bridge staging files (${errno}): ${err instanceof Error ? err.message : String(err)}`
+        `Cannot create operation lock in workspace metadata directory (${code}): ${metaDir}`
       );
     }
-    throw new BridgeUpgradeError(
-      'UPGRADE_FAILED',
-      `Bridge staging verification failed (existing Bridge untouched): ${err instanceof Error ? err.message : String(err)}`
-    );
-  }
-
-  // Step 2: Back up old Bridge (if present), atomically swap staging -> bridge, verify, or roll back!
-  const hadPreviousBridge = fs.existsSync(targetBridgeDir);
-  if (hadPreviousBridge) {
-    try {
-      fs.renameSync(targetBridgeDir, tempBackupDir);
-    } catch (err) {
-      safeRemoveDir(stagingDir);
-      const errno = (err as NodeJS.ErrnoException)?.code;
-      throw new BridgeUpgradeError(
-        errno === 'EACCES' || errno === 'EPERM' || errno === 'EROFS' ? 'PERMISSION_DENIED' : 'UPGRADE_FAILED',
-        `Could not back up existing Bridge before upgrade (existing Bridge untouched): ${err instanceof Error ? err.message : String(err)}`
-      );
-    }
+    throw err;
   }
 
   try {
-    options?._testHooks?.afterBackupBeforeCommit?.({
-      stagingDir,
-      backupDir: tempBackupDir,
-      targetDir: targetBridgeDir,
-    });
-    fs.renameSync(stagingDir, targetBridgeDir);
-    options?._testHooks?.afterCommitBeforeVerify?.({
-      targetDir: targetBridgeDir,
-      backupDir: hadPreviousBridge ? tempBackupDir : undefined,
-    });
-    verifyDeployedTree(targetBridgeDir, bundledVersion, expectedHashes);
-  } catch (err) {
-    // Automatic rollback: restore backed-up previous Bridge cleanly!
-    safeRemoveDir(stagingDir);
-    let restored = false;
-    if (hadPreviousBridge && fs.existsSync(tempBackupDir)) {
-      safeRemoveDir(targetBridgeDir);
-      try {
-        moveOrCopyRestore(tempBackupDir, targetBridgeDir);
-        restored = fs.existsSync(targetBridgeDir);
-      } catch {
-        restored = false;
-      }
-    } else if (!hadPreviousBridge) {
-      safeRemoveDir(targetBridgeDir);
-    }
-    throw new BridgeUpgradeError(
-      restored ? 'UPGRADE_FAILED_RESTORED' : 'UPGRADE_FAILED',
-      restored
-        ? `Bridge upgrade failed and the previous Bridge (${statusBefore.deployedVersion || 'unknown'}) was restored: ${err instanceof Error ? err.message : String(err)}`
-        : `Bridge upgrade failed: ${err instanceof Error ? err.message : String(err)}`,
-      restored
-    );
-  }
+    options?._testHooks?.afterLockAcquired?.({ lockPath: opLockPath, lockOwner });
 
-  // Step 3: Preserve a single clean backup of the previous Bridge (inside .codesys-anywhere/bridge-backup/previous)
-  let savedBackupPath: string | undefined;
-  if (hadPreviousBridge && fs.existsSync(tempBackupDir)) {
-    const backupContainer = path.join(metaDir, 'bridge-backup');
-    const previousBackup = path.join(backupContainer, 'previous');
+    // Re-check all preconditions INSIDE the acquired lock!
+    const targetBridgeDir = path.join(metaDir, 'bridge');
+    const targetStat = fs.lstatSync(targetBridgeDir, { throwIfNoEntry: false });
+    if (targetStat && (targetStat.isSymbolicLink() || !targetStat.isDirectory())) {
+      throw new BridgeUpgradeError('UNSAFE_PATH', 'Refusing to overwrite symlink or non-directory Bridge path.');
+    }
+
     try {
-      fs.mkdirSync(backupContainer, { recursive: true });
-      safeRemoveDir(previousBackup);
-      fs.renameSync(tempBackupDir, previousBackup);
-      savedBackupPath = previousBackup;
-    } catch {
-      savedBackupPath = tempBackupDir;
+      worktreeIdentity(workspaceRoot, true);
+    } catch (err) {
+      if (err instanceof GitPaused && (err.reason === 'conflict' || err.reason === 'busy')) {
+        throw new BridgeUpgradeError(
+          'GIT_PAUSED',
+          'Resolve active Git conflicts or finish the ongoing Git operation before upgrading Bridge.'
+        );
+      }
+      // Other Git states (e.g. Git not yet installed or not initialized) do not prevent Bridge file deployment.
     }
+
+    const hb =
+      options?.heartbeat !== undefined
+        ? options.heartbeat
+        : new FileQueueTransport(workspaceRoot).getHeartbeat();
+    if (hb?.plcOnline === true) {
+      throw new BridgeUpgradeError(
+        'PLC_ONLINE',
+        'PLC is currently logged in. Log out of the PLC in CODESYS before upgrading Bridge.'
+      );
+    }
+
+    let srcRoot: string;
+    try {
+      srcRoot = resolveBundledBridgeSourceDir(options?.explicitBridgeSourceDir);
+    } catch (err) {
+      throw new BridgeUpgradeError(
+        'INVALID_BUNDLE',
+        err instanceof Error ? err.message : String(err)
+      );
+    }
+
+    const bundledMeta = readPythonVersionMetadata(path.join(srcRoot, 'codesys_anywhere_bridge', '__init__.py'));
+    if (!bundledMeta.version) {
+      throw new BridgeUpgradeError('INVALID_BUNDLE', 'Bundled Bridge source is missing a valid __version__.');
+    }
+    const bundledVersion = bundledMeta.version;
+
+    const statusBefore = inspectBridgeStatus(workspaceRoot, {
+      clientVersion: options?.clientVersion,
+      explicitBridgeSourceDir: srcRoot,
+      heartbeat: hb,
+    });
+
+    if (!options?.allowDowngrade) {
+      const deployedNewer =
+        statusBefore.deployedVersion !== undefined &&
+        (compareSemver(statusBefore.deployedVersion, bundledVersion) ?? 0) > 0;
+      const runningNewer =
+        statusBefore.runningVersion !== undefined &&
+        (compareSemver(statusBefore.runningVersion, bundledVersion) ?? 0) > 0;
+      if (deployedNewer || runningNewer) {
+        throw new BridgeUpgradeError(
+          'BRIDGE_NEWER_THAN_BUNDLED',
+          `Existing Bridge (${statusBefore.runningVersion || statusBefore.deployedVersion}) is newer than bundled Bridge (${bundledVersion}). Refusing automatic downgrade.`
+        );
+      }
+    }
+
+    // Record full file manifest & SHA-256 of the existing Bridge BEFORE touching anything (also rejects internal symlinks).
+    const hadPreviousBridge = Boolean(targetStat);
+    const previousManifest = hadPreviousBridge ? collectTreeManifest(targetBridgeDir) : undefined;
+
+    const token = `${process.pid}-${crypto.randomUUID().slice(0, 8)}`;
+    const stagingDir = path.join(metaDir, `.bridge-staging-${token}`);
+    const tempBackupDir = path.join(metaDir, `.bridge-backup-${token}`);
+    const expectedHashes = new Map<string, string>();
+
+    // Step 1: Stage & verify completely in an isolated temporary directory BEFORE touching existing Bridge.
+    try {
+      copyTreeCollectingHashes(
+        path.join(srcRoot, 'codesys_anywhere_bridge'),
+        path.join(stagingDir, 'codesys_anywhere_bridge'),
+        'codesys_anywhere_bridge',
+        expectedHashes
+      );
+      copyTreeCollectingHashes(path.join(srcRoot, 'scripts'), stagingDir, '', expectedHashes);
+      verifyDeployedTree(stagingDir, bundledVersion, expectedHashes);
+      options?._testHooks?.beforeSwap?.({ stagingDir, targetDir: targetBridgeDir });
+    } catch (err) {
+      safeRemoveRealTree(stagingDir);
+      const errno = (err as NodeJS.ErrnoException)?.code;
+      if (errno === 'EACCES' || errno === 'EPERM' || errno === 'EROFS') {
+        throw new BridgeUpgradeError(
+          'PERMISSION_DENIED',
+          `Cannot write Bridge staging files (${errno}): ${err instanceof Error ? err.message : String(err)}`
+        );
+      }
+      throw new BridgeUpgradeError(
+        'UPGRADE_FAILED',
+        `Bridge staging verification failed (existing Bridge untouched): ${err instanceof Error ? err.message : String(err)}`
+      );
+    }
+
+    // Step 2: Back up old Bridge (if present), atomically swap staging -> bridge, verify, or roll back with SHA-256 check!
+    if (hadPreviousBridge) {
+      try {
+        fs.renameSync(targetBridgeDir, tempBackupDir);
+      } catch (err) {
+        safeRemoveRealTree(stagingDir);
+        const errno = (err as NodeJS.ErrnoException)?.code;
+        throw new BridgeUpgradeError(
+          errno === 'EACCES' || errno === 'EPERM' || errno === 'EROFS' ? 'PERMISSION_DENIED' : 'UPGRADE_FAILED',
+          `Could not back up existing Bridge before upgrade (existing Bridge untouched): ${err instanceof Error ? err.message : String(err)}`
+        );
+      }
+    }
+
+    try {
+      options?._testHooks?.afterBackupBeforeCommit?.({
+        stagingDir,
+        backupDir: tempBackupDir,
+        targetDir: targetBridgeDir,
+      });
+      fs.renameSync(stagingDir, targetBridgeDir);
+      options?._testHooks?.afterCommitBeforeVerify?.({
+        targetDir: targetBridgeDir,
+        backupDir: hadPreviousBridge ? tempBackupDir : undefined,
+      });
+      verifyDeployedTree(targetBridgeDir, bundledVersion, expectedHashes);
+    } catch (err) {
+      // Automatic rollback: restore backed-up previous Bridge via copy + full SHA-256 verification so tempBackupDir remains intact if restore fails!
+      safeRemoveRealTree(stagingDir);
+      let restored = false;
+      let retainedBackupPath: string | undefined;
+      if (hadPreviousBridge && previousManifest && fs.existsSync(tempBackupDir)) {
+        safeRemoveRealTree(targetBridgeDir);
+        try {
+          fs.cpSync(tempBackupDir, targetBridgeDir, { recursive: true, force: true });
+          options?._testHooks?.afterRollbackBeforeVerify?.({
+            targetDir: targetBridgeDir,
+            backupDir: tempBackupDir,
+          });
+          restored = verifyTreeManifest(targetBridgeDir, previousManifest);
+        } catch {
+          restored = false;
+        }
+        retainedBackupPath = preserveBackupSafely(
+          metaDir,
+          tempBackupDir,
+          restored ? 'previous' : `recovery-${token}`,
+          token
+        );
+      } else if (!hadPreviousBridge) {
+        safeRemoveRealTree(targetBridgeDir);
+      }
+      throw new BridgeUpgradeError(
+        restored ? 'UPGRADE_FAILED_RESTORED' : 'UPGRADE_FAILED',
+        restored
+          ? `Bridge upgrade failed and the previous Bridge (${statusBefore.deployedVersion || 'unknown'}) was restored and verified: ${err instanceof Error ? err.message : String(err)}`
+          : `Bridge upgrade failed and automatic restoration could not be verified${retainedBackupPath ? ` (backup preserved at ${retainedBackupPath})` : ''}: ${err instanceof Error ? err.message : String(err)}`,
+        restored,
+        retainedBackupPath
+      );
+    }
+
+    // Step 3: Preserve a single clean backup of the previous Bridge (symlink-safe!)
+    let savedBackupPath: string | undefined;
+    if (hadPreviousBridge && fs.existsSync(tempBackupDir)) {
+      savedBackupPath = preserveBackupSafely(metaDir, tempBackupDir, 'previous', token);
+    }
+
+    // Step 4: Re-inspect status to separately confirm disk deployment vs running memory process!
+    const statusAfter = inspectBridgeStatus(workspaceRoot, {
+      clientVersion: options?.clientVersion,
+      explicitBridgeSourceDir: srcRoot,
+      heartbeat: options?.heartbeat,
+    });
+
+    const deployedFiles = Array.from(expectedHashes.keys())
+      .map((rel) => path.posix.join(METADATA_DIR_NAME, 'bridge', rel))
+      .sort();
+    const runningAfter = statusAfter.runningVersion;
+    const runningUpdated = Boolean(
+      runningAfter &&
+        statusAfter.protocolCompatible &&
+        (compareSemver(runningAfter, bundledVersion) ?? -1) >= 0
+    );
+    const reloadRequired = Boolean(hb !== null && !runningUpdated);
+    const launchRequired = hb === null;
+
+    const nextStep = reloadRequired
+      ? `Bridge ${bundledVersion} files were deployed and verified on disk, but CODESYS is still running ${runningAfter || 'an older Bridge'}. Reload ${statusAfter.windowsDaemonScriptPath || statusAfter.daemonScriptPath} in CODESYS (Tools -> Scripting -> Execute Script File...).`
+      : launchRequired
+        ? `Bridge ${bundledVersion} files were deployed and verified on disk. Start ${statusAfter.windowsLauncherPath || statusAfter.launcherScriptPath} in Windows CODESYS to connect.`
+        : `Bridge ${bundledVersion} is deployed on disk and active in CODESYS.`;
+
+    return {
+      ok: true,
+      diskDeployed: true,
+      previousDeployedVersion: statusBefore.deployedVersion,
+      deployedVersion: bundledVersion,
+      runningVersionBefore: statusBefore.runningVersion,
+      runningVersionAfter: runningAfter,
+      runningUpdated,
+      reloadRequired,
+      launchRequired,
+      backupPath: savedBackupPath,
+      targetBridgeDir,
+      deployedFiles,
+      daemonScriptPath: statusAfter.daemonScriptPath,
+      windowsLauncherPath: statusAfter.launcherScriptPath,
+      windowsHeadlessLauncherPath: path.join(targetBridgeDir, 'start_codesys_headless_daemon.bat'),
+      windowsDaemonScriptPath: statusAfter.windowsDaemonScriptPath,
+      windowsLauncherDisplayPath: statusAfter.windowsLauncherPath,
+      reloadSteps: statusAfter.reloadSteps,
+      nextStep,
+      statusAfter,
+    };
+  } finally {
+    releaseOwnedLock(opLockPath, lockOwner);
   }
-
-  // Step 4: Re-inspect status to separately confirm disk deployment vs running memory process!
-  const statusAfter = inspectBridgeStatus(workspaceRoot, {
-    clientVersion: options?.clientVersion,
-    explicitBridgeSourceDir: srcRoot,
-    heartbeat: options?.heartbeat,
-  });
-
-  const deployedFiles = Array.from(expectedHashes.keys())
-    .map((rel) => path.posix.join(METADATA_DIR_NAME, 'bridge', rel))
-    .sort();
-  const runningAfter = statusAfter.runningVersion;
-  const runningUpdated = Boolean(
-    runningAfter &&
-      statusAfter.protocolCompatible &&
-      (compareSemver(runningAfter, bundledVersion) ?? -1) >= 0
-  );
-  const reloadRequired = Boolean(hb !== null && !runningUpdated);
-  const launchRequired = hb === null;
-
-  const nextStep = reloadRequired
-    ? `Bridge ${bundledVersion} files were deployed and verified on disk, but CODESYS is still running ${runningAfter || 'an older Bridge'}. Reload ${statusAfter.windowsDaemonScriptPath || statusAfter.daemonScriptPath} in CODESYS (Tools -> Scripting -> Execute Script File...).`
-    : launchRequired
-      ? `Bridge ${bundledVersion} files were deployed and verified on disk. Start ${statusAfter.windowsLauncherPath || statusAfter.launcherScriptPath} in Windows CODESYS to connect.`
-      : `Bridge ${bundledVersion} is deployed on disk and active in CODESYS.`;
-
-  return {
-    ok: true,
-    diskDeployed: true,
-    previousDeployedVersion: statusBefore.deployedVersion,
-    deployedVersion: bundledVersion,
-    runningVersionBefore: statusBefore.runningVersion,
-    runningVersionAfter: runningAfter,
-    runningUpdated,
-    reloadRequired,
-    launchRequired,
-    backupPath: savedBackupPath,
-    targetBridgeDir,
-    deployedFiles,
-    daemonScriptPath: statusAfter.daemonScriptPath,
-    windowsLauncherPath: statusAfter.launcherScriptPath,
-    windowsHeadlessLauncherPath: path.join(targetBridgeDir, 'start_codesys_headless_daemon.bat'),
-    windowsDaemonScriptPath: statusAfter.windowsDaemonScriptPath,
-    windowsLauncherDisplayPath: statusAfter.windowsLauncherPath,
-    reloadSteps: statusAfter.reloadSteps,
-    nextStep,
-    statusAfter,
-  };
 }

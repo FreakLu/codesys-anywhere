@@ -15,7 +15,9 @@ import {
   createDefaultWorkspaceConfig,
   createInitialRuntimeState,
   deployCodesysBridgeToWorkspace,
+  evaluateHeartbeatProtocol,
   inspectBridgeStatus,
+  resolveLauncherForOfflineStart,
   saveObjectMap,
   saveRuntimeState,
   saveWorkspaceConfig,
@@ -552,5 +554,247 @@ describe('Bridge version detection, atomic upgrade, rollback, and legacy workspa
     const plcUnknownHb = writeHeartbeat(ws, { plcOnline: null, writeCompatible: true });
     expect(engine.capabilities({ heartbeat: plcUnknownHb }).stWriteEligible).toBe(false);
     expect(inspectBridgeStatus(ws, { heartbeat: plcUnknownHb }).writeAllowed).toBe(false);
+  });
+
+  it('enforces atomic cross-process operation.lock mutex for concurrent upgrades and sync without deleting foreign locks (P0-1)', async () => {
+    const ws = makeTempWorkspace('cds-mutex-');
+    deployCodesysBridgeToWorkspace(ws);
+    setDeployedBridgeVersion(ws, '0.6.0');
+    const lockPath = path.join(ws, '.codesys-anywhere', 'operation.lock');
+
+    // Concurrent second upgrade during first upgrade must fail with OPERATION_IN_PROGRESS and keep first owner's lock intact
+    let innerError: unknown;
+    let lockSurvivedSecondAttempt = false;
+    const res = upgradeCodesysBridge(ws, {
+      _testHooks: {
+        afterLockAcquired: ({ lockOwner }) => {
+          try {
+            upgradeCodesysBridge(ws);
+          } catch (err) {
+            innerError = err;
+          }
+          if (fs.existsSync(lockPath)) {
+            const parsed = JSON.parse(fs.readFileSync(lockPath, 'utf8')) as { owner?: string };
+            lockSurvivedSecondAttempt = parsed.owner === lockOwner;
+          }
+        },
+      },
+    });
+    expect(res.ok).toBe(true);
+    expect(innerError).toBeInstanceOf(BridgeUpgradeError);
+    expect((innerError as BridgeUpgradeError).code).toBe('OPERATION_IN_PROGRESS');
+    expect(lockSurvivedSecondAttempt).toBe(true);
+    // Own lock must be cleaned up after completion
+    expect(fs.existsSync(lockPath)).toBe(false);
+
+    // Foreign lock owned by another process must NOT be deleted when upgrade fails
+    const foreignLock = JSON.stringify({ pid: 999999, owner: 'foreign-sync-client', started: new Date().toISOString() });
+    fs.writeFileSync(lockPath, foreignLock, 'utf8');
+    try {
+      expect(() => upgradeCodesysBridge(ws)).toThrow(BridgeUpgradeError);
+      expect(fs.readFileSync(lockPath, 'utf8')).toBe(foreignLock);
+    } finally {
+      fs.unlinkSync(lockPath);
+    }
+
+    // Real ThreeWaySyncEngine.sync() holding operation.lock must block concurrent upgradeCodesysBridge()
+    // and retain its lock intact until sync() finishes
+    execFileSync('git', ['init', '-q'], { cwd: ws });
+    saveWorkspaceConfig(
+      ws,
+      createDefaultWorkspaceConfig(ws, {
+        projectFile: 'project/Demo.project',
+      })
+    );
+    const liveHb = writeHeartbeat(ws, {
+      agentVersion: '0.8.0',
+      protocolVersion: 1,
+      writeCompatible: true,
+      plcOnline: false,
+    });
+    let upgradeErrorDuringSync: unknown;
+    let lockPresentAfterRejectedUpgrade = false;
+    const syncTransport = {
+      transportRoot: path.join(ws, '.codesys-anywhere', 'transport'),
+      getHeartbeat: () => liveHb,
+      isAgentOnline: () => true,
+      sendRequest: async <TData = unknown>(action: string) => {
+        if (action === 'read_objects') {
+          try {
+            upgradeCodesysBridge(ws, { heartbeat: liveHb });
+          } catch (err) {
+            upgradeErrorDuringSync = err;
+          }
+          lockPresentAfterRejectedUpgrade = fs.existsSync(lockPath);
+          return {
+            id: 'req-1',
+            ok: true,
+            data: {
+              projectOpen: true,
+              openProjectPath: liveHb.openProjectPath,
+              projectKind: 'project',
+              projectDirty: false,
+              plcOnline: false,
+              xmlFormat: 'sp15_lines',
+              objects: [],
+            } as unknown as TData,
+          };
+        }
+        return { id: 'req-other', ok: true, data: {} as TData };
+      },
+    };
+    const engine = new ThreeWaySyncEngine(ws, { transport: syncTransport });
+    await engine.sync();
+    expect(upgradeErrorDuringSync).toBeInstanceOf(BridgeUpgradeError);
+    expect((upgradeErrorDuringSync as BridgeUpgradeError).code).toBe('OPERATION_IN_PROGRESS');
+    expect(lockPresentAfterRejectedUpgrade).toBe(true);
+    expect(fs.existsSync(lockPath)).toBe(false);
+  });
+
+  it('routes offline launcher resolution through safe checks: reuses complete Bridge, deploys fresh, rejects damaged/newer/symlinked Bridge (P0-2)', () => {
+    // 1. Fresh workspace -> deploys via unified atomic pipeline
+    const freshWs = makeTempWorkspace('cds-offline-fresh-');
+    const freshLauncher = resolveLauncherForOfflineStart(freshWs);
+    expect(fs.existsSync(freshLauncher)).toBe(true);
+    expect(inspectBridgeStatus(freshWs).deployedComplete).toBe(true);
+
+    // 2. Complete newer Bridge -> reused untouched without downgrading
+    setDeployedBridgeVersion(freshWs, '9.1.0', 1);
+    const reusedLauncher = resolveLauncherForOfflineStart(freshWs);
+    expect(reusedLauncher).toBe(freshLauncher);
+    expect(inspectBridgeStatus(freshWs).deployedVersion).toBe('9.1.0');
+
+    // 3. Damaged/incomplete newer Bridge -> refuses downgrade
+    fs.unlinkSync(path.join(freshWs, '.codesys-anywhere', 'bridge', 'codesys_anywhere_bridge', 'bridge_core.py'));
+    try {
+      resolveLauncherForOfflineStart(freshWs);
+      expect.unreachable('expected BRIDGE_NEWER_THAN_BUNDLED');
+    } catch (err) {
+      expect(err).toBeInstanceOf(BridgeUpgradeError);
+      expect((err as BridgeUpgradeError).code).toBe('BRIDGE_NEWER_THAN_BUNDLED');
+    }
+
+    // 4. Damaged/incomplete older Bridge -> returns explicit repair error instead of silent overwrite
+    setDeployedBridgeVersion(freshWs, '0.6.0');
+    try {
+      resolveLauncherForOfflineStart(freshWs);
+      expect.unreachable('expected INCOMPLETE_BRIDGE');
+    } catch (err) {
+      expect(err).toBeInstanceOf(BridgeUpgradeError);
+      expect((err as BridgeUpgradeError).code).toBe('INCOMPLETE_BRIDGE');
+      expect((err as BridgeUpgradeError).message).toContain('bridge_core.py');
+    }
+
+    // 5. Symlinked bridge directory -> rejected with UNSAFE_PATH
+    const symlinkWs = makeTempWorkspace('cds-offline-sym-');
+    const externalDir = makeTempWorkspace('cds-external-');
+    fs.mkdirSync(path.join(symlinkWs, '.codesys-anywhere'), { recursive: true });
+    fs.symlinkSync(externalDir, path.join(symlinkWs, '.codesys-anywhere', 'bridge'));
+    try {
+      resolveLauncherForOfflineStart(symlinkWs);
+      expect.unreachable('expected UNSAFE_PATH');
+    } catch (err) {
+      expect(err).toBeInstanceOf(BridgeUpgradeError);
+      expect((err as BridgeUpgradeError).code).toBe('UNSAFE_PATH');
+    }
+  });
+
+  it('verifies rollback SHA-256 integrity, refuses restored=true on rollback corruption, and protects symlinked backup paths (P1-3)', () => {
+    const ws = makeTempWorkspace('cds-rollback-verify-');
+    deployCodesysBridgeToWorkspace(ws);
+    setDeployedBridgeVersion(ws, '0.5.5');
+    const marker = path.join(ws, '.codesys-anywhere', 'bridge', 'keep-me.txt');
+    fs.writeFileSync(marker, 'original-v055', 'utf8');
+
+    // Case A: corrupted rollback -> must NOT report restored=true and must preserve intact backupPath!
+    let caughtCorruptRollback: unknown;
+    try {
+      upgradeCodesysBridge(ws, {
+        _testHooks: {
+          afterBackupBeforeCommit: () => {
+            throw new Error('forced swap failure');
+          },
+          afterRollbackBeforeVerify: ({ targetDir }) => {
+            fs.writeFileSync(path.join(targetDir, 'keep-me.txt'), 'corrupted-during-restore', 'utf8');
+          },
+        },
+      });
+    } catch (err) {
+      caughtCorruptRollback = err;
+    }
+    expect(caughtCorruptRollback).toBeInstanceOf(BridgeUpgradeError);
+    const rbErr = caughtCorruptRollback as BridgeUpgradeError;
+    expect(rbErr.code).toBe('UPGRADE_FAILED');
+    expect(rbErr.restored).toBe(false);
+    expect(rbErr.backupPath).toBeTruthy();
+    expect(fs.readFileSync(path.join(rbErr.backupPath!, 'keep-me.txt'), 'utf8')).toBe('original-v055');
+
+    // Restore marker cleanly and place a symlink at .codesys-anywhere/bridge-backup/previous pointing outside
+    fs.writeFileSync(marker, 'original-v055', 'utf8');
+    const outsideDir = makeTempWorkspace('cds-outside-');
+    const outsideSentinel = path.join(outsideDir, 'precious.txt');
+    fs.writeFileSync(outsideSentinel, 'do-not-delete', 'utf8');
+    const backupContainer = path.join(ws, '.codesys-anywhere', 'bridge-backup');
+    fs.rmSync(backupContainer, { recursive: true, force: true });
+    fs.mkdirSync(backupContainer, { recursive: true });
+    fs.symlinkSync(outsideDir, path.join(backupContainer, 'previous'));
+
+    const res = upgradeCodesysBridge(ws);
+    expect(res.ok).toBe(true);
+    // Symlink target outside .codesys-anywhere must NEVER be deleted!
+    expect(fs.readFileSync(outsideSentinel, 'utf8')).toBe('do-not-delete');
+    expect(res.backupPath).toBeTruthy();
+    expect(fs.existsSync(path.join(res.backupPath!, 'keep-me.txt'))).toBe(true);
+  });
+
+  it('rejects explicit protocolVersion heartbeats missing/malformed capabilities and blocks standalone build on incompatible Bridge (P1-5)', async () => {
+    const ws = makeTempWorkspace('cds-proto-cap-');
+    deployCodesysBridgeToWorkspace(ws);
+    saveWorkspaceConfig(ws, createDefaultWorkspaceConfig(ws, { projectFile: 'project/Demo.project' }));
+
+    // True legacy heartbeat (no protocolVersion) remains compatible
+    const legacyHb = writeHeartbeat(ws, {
+      agentVersion: '0.6.0',
+      protocolVersion: undefined,
+      capabilities: undefined,
+      writeCompatible: true,
+    });
+    expect(evaluateHeartbeatProtocol(legacyHb).protocolCompatible).toBe(true);
+
+    // Explicit protocolVersion=1 WITHOUT capabilities list -> incompatible!
+    const missingCapsHb = writeHeartbeat(ws, {
+      agentVersion: '0.8.0',
+      protocolVersion: 1,
+      capabilities: undefined,
+      writeCompatible: true,
+    });
+    expect(evaluateHeartbeatProtocol(missingCapsHb).protocolCompatible).toBe(false);
+    expect(inspectBridgeStatus(ws, { heartbeat: missingCapsHb }).state).toBe('incompatible');
+
+    // Explicit protocolVersion=1 with missing required capability -> incompatible!
+    const partialCapsHb = writeHeartbeat(ws, {
+      agentVersion: '0.8.0',
+      protocolVersion: 1,
+      capabilities: ['sync_v1'],
+      writeCompatible: true,
+    });
+    expect(evaluateHeartbeatProtocol(partialCapsHb).protocolCompatible).toBe(false);
+
+    // Malformed non-array capabilities -> incompatible!
+    const malformedCapsHb = writeHeartbeat(ws, {
+      agentVersion: '0.8.0',
+      protocolVersion: 1,
+      capabilities: 'sync_v1,write_guard' as unknown as string[],
+      writeCompatible: true,
+    });
+    expect(evaluateHeartbeatProtocol(malformedCapsHb).protocolCompatible).toBe(false);
+
+    // Standalone build request through Transport AND Engine must be blocked when protocol is incompatible!
+    const transport = new FileQueueTransport(ws);
+    await expect(transport.sendRequest('build', { expectedProjectPath: 'project/Demo.project' })).rejects.toThrow(
+      /Read-only/
+    );
+    const engine = new ThreeWaySyncEngine(ws, { transport });
+    await expect(engine.build()).rejects.toThrow(/Read-only/);
   });
 });

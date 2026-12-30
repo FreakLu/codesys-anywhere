@@ -74,13 +74,15 @@ export class FileQueueTransport implements AgentTransport {
     timeoutMs?: number
   ): Promise<AgentResponse<TData>> {
     this.ensureDirectories();
-    if (['apply_changes', 'save_project', 'open_project'].includes(action)) {
+    if (['apply_changes', 'save_project', 'open_project', 'build'].includes(action)) {
       const hb = this.getHeartbeat();
       const compat = evaluateHeartbeatProtocol(hb);
+      if (!compat.protocolCompatible) {
+        throw new Error('Read-only: check IDE compatibility and restart the current Bridge.');
+      }
       if (
-        !compat.protocolCompatible ||
-        hb?.writeCompatible === undefined ||
-        (action !== 'open_project' && hb.writeCompatible !== true)
+        action !== 'build' &&
+        (hb?.writeCompatible === undefined || (action !== 'open_project' && hb.writeCompatible !== true))
       ) {
         throw new Error('Read-only: check IDE compatibility and restart the current Bridge.');
       }

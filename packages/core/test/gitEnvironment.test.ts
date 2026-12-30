@@ -4,7 +4,9 @@ import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
   checkGitEnvironment,
+  checkGitEnvironmentAsync,
   classifyGitError,
+  clearGitEnvironmentCache,
   extractSafeDirectoryCommand,
   GitCommandResult,
 } from '../src';
@@ -155,5 +157,38 @@ describe('Git environment detection and onboarding guidance (P0-1)', () => {
       platform: 'linux',
     });
     expect(eacces?.status).toBe('permission_error');
+  });
+
+  it('supports non-blocking async Git checks, TTL caching, and manual forceRefresh (P2-6)', async () => {
+    const ws = fs.mkdtempSync(path.join(os.tmpdir(), 'cds-git-async-'));
+    tempDirs.push(ws);
+
+    const asyncNotInstalled = await checkGitEnvironmentAsync({
+      platform: 'linux',
+      runGitAsync: async () => enoent(),
+      fileExists: () => false,
+    });
+    expect(asyncNotInstalled.status).toBe('not_installed');
+
+    const asyncUnrefreshed = await checkGitEnvironmentAsync({
+      platform: 'darwin',
+      fileExists: (p) => p === '/opt/homebrew/bin/git',
+      runGitAsync: async (exe) =>
+        exe === 'git'
+          ? enoent()
+          : { status: 0, stdout: 'git version 2.48.0\n', stderr: '' },
+    });
+    expect(asyncUnrefreshed.status).toBe('path_not_refreshed');
+    expect(asyncUnrefreshed.detectedUnrefreshedPath).toBe('/opt/homebrew/bin/git');
+
+    // Real workspace check populates shared TTL cache, and forceRefresh returns a fresh report
+    clearGitEnvironmentCache();
+    const first = await checkGitEnvironmentAsync({ workspaceRoot: ws });
+    const second = checkGitEnvironment({ workspaceRoot: ws });
+    expect(first.available).toBe(true);
+    expect(second).toBe(first); // exact cached object hit!
+    const refreshed = await checkGitEnvironmentAsync({ workspaceRoot: ws, forceRefresh: true });
+    expect(refreshed.available).toBe(true);
+    expect(refreshed).not.toBe(first);
   });
 });

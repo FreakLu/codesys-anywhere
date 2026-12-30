@@ -1,5 +1,5 @@
 import {GitPaused, snapshot, fingerprint, hasMarkers, checkMarkers, worktreeIdentity} from '../git/worktreeGuard';
-import { checkGitEnvironment } from '../git/gitEnvironment';
+import { checkGitEnvironment, GitEnvironmentReport } from '../git/gitEnvironment';
 import { evaluateHeartbeatProtocol, inspectBridgeStatus, InspectBridgeOptions } from '../config/bridgeManager';
 import {linkInspection} from '../diagnostics/inspectionLinks';
 import { diagnose } from '../diagnostics/projectDiagnosis';
@@ -375,12 +375,12 @@ export class ThreeWaySyncEngine {
     }
   }
 
-  public capabilities(options?: InspectBridgeOptions) {
+  public capabilities(options?: InspectBridgeOptions & { git?: GitEnvironmentReport }) {
     const hb = options?.heartbeat !== undefined ? options.heartbeat : this.transport.getHeartbeat();
     const target = this.getConfig().projectFile;
     const bound = !!target && !!hb?.openProjectPath && this.sameProject(target, hb.openProjectPath);
     const bridgeStatus = inspectBridgeStatus(this.workspaceRoot, { ...options, heartbeat: hb });
-    const git = checkGitEnvironment({ workspaceRoot: this.workspaceRoot });
+    const git = options?.git ?? checkGitEnvironment({ workspaceRoot: this.workspaceRoot });
     const ready =
       bound &&
       !!hb?.projectOpen &&
@@ -1712,6 +1712,10 @@ export class ThreeWaySyncEngine {
     diagnostics: EngineRuntimeState['diagnostics'];
   }> {
     const config = this.getConfig();
+    const hb = this.transport.getHeartbeat();
+    if (hb && !evaluateHeartbeatProtocol(hb).protocolCompatible) {
+      throw new Error('Read-only IDE. Inspect the project or check the Bridge version before building.');
+    }
     const expectedProjectPath = this.boundProject();
     if (Object.keys(this.getState().conflicts).length || this.computeLocalPendingRelPaths(config).length) {
       throw new Error('Sync local changes and resolve conflicts before building.');

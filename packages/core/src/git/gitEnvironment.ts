@@ -1,6 +1,19 @@
-import { spawnSync } from 'node:child_process';
+import { execFile, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
+
+export const DEFAULT_GIT_ENV_CACHE_TTL_MS = 15_000;
+
+interface CachedGitEnvEntry {
+  report: GitEnvironmentReport;
+  at: number;
+}
+
+const gitEnvCache = new Map<string, CachedGitEnvEntry>();
+
+export function clearGitEnvironmentCache(): void {
+  gitEnvCache.clear();
+}
 
 export type GitEnvironmentStatus =
   | 'ok'
@@ -30,7 +43,10 @@ export interface GitEnvironmentOptions {
   workspaceRoot?: string;
   platform?: NodeJS.Platform;
   env?: NodeJS.ProcessEnv;
+  forceRefresh?: boolean;
+  cacheTtlMs?: number;
   runGit?: (executable: string, args: string[], cwd?: string) => GitCommandResult;
+  runGitAsync?: (executable: string, args: string[], cwd?: string) => Promise<GitCommandResult>;
   fileExists?: (candidate: string) => boolean;
   isDirWritable?: (targetDir: string) => boolean;
 }
@@ -71,6 +87,35 @@ function defaultRunGit(executable: string, args: string[], cwd?: string): GitCom
     stderr: res.stderr || '',
     error: res.error as NodeJS.ErrnoException | undefined,
   };
+}
+
+function defaultRunGitAsync(executable: string, args: string[], cwd?: string): Promise<GitCommandResult> {
+  return new Promise((resolve) => {
+    execFile(
+      executable,
+      args,
+      {
+        cwd,
+        encoding: 'utf8',
+        timeout: 5000,
+        windowsHide: true,
+      },
+      (error, stdout, stderr) => {
+        if (!error) {
+          resolve({ status: 0, stdout: stdout || '', stderr: stderr || '' });
+          return;
+        }
+        const errObj = error as NodeJS.ErrnoException & { code?: string | number };
+        const numericCode = typeof errObj.code === 'number' ? errObj.code : null;
+        resolve({
+          status: numericCode,
+          stdout: stdout || '',
+          stderr: stderr || '',
+          error: typeof errObj.code === 'string' ? errObj : undefined,
+        });
+      }
+    );
+  });
 }
 
 function defaultFileExists(candidate: string): boolean {
@@ -232,91 +277,144 @@ function findUnrefreshedGit(
   return null;
 }
 
-export function checkGitEnvironment(options?: GitEnvironmentOptions): GitEnvironmentReport {
-  const platform = normalizePlatform(options?.platform);
-  const env = options?.env ?? process.env;
-  const runGit = options?.runGit ?? defaultRunGit;
-  const fileExists = options?.fileExists ?? defaultFileExists;
-  const isDirWritable = options?.isDirWritable ?? defaultIsDirWritable;
-  const workspaceRoot = options?.workspaceRoot;
-  const guide = getGitInstallGuide(platform);
+async function findUnrefreshedGitAsync(
+  platform: HostPlatform,
+  env: NodeJS.ProcessEnv,
+  runGitAsync: (executable: string, args: string[], cwd?: string) => Promise<GitCommandResult>,
+  fileExists?: (candidate: string) => boolean
+): Promise<{ path: string; version: string } | null> {
+  for (const candidate of candidateGitExecutables(platform, env)) {
+    let exists = false;
+    if (fileExists) {
+      exists = fileExists(candidate);
+    } else {
+      try {
+        exists = (await fs.promises.stat(candidate)).isFile();
+      } catch {
+        exists = false;
+      }
+    }
+    if (!exists) {
+      continue;
+    }
+    const probe = await runGitAsync(candidate, ['--version']);
+    if (!probe.error && probe.status === 0) {
+      const version = parseGitVersion(probe.stdout);
+      if (version) {
+        return { path: candidate, version };
+      }
+    }
+  }
+  return null;
+}
 
-  const versionRes = runGit('git', ['--version']);
+function canUseCache(options?: GitEnvironmentOptions): boolean {
+  return Boolean(
+    !options?.forceRefresh &&
+      !options?.runGit &&
+      !options?.runGitAsync &&
+      !options?.fileExists &&
+      !options?.isDirWritable &&
+      !options?.env
+  );
+}
+
+function cacheKeyFor(platform: HostPlatform, workspaceRoot?: string): string {
+  return `${platform}|${workspaceRoot ? path.resolve(workspaceRoot) : ''}`;
+}
+
+function evaluateVersionResult(
+  platform: HostPlatform,
+  versionRes: GitCommandResult,
+  workspaceRoot: string | undefined,
+  guide: GitInstallGuide
+): { ok: true; version: string } | { ok: false; missingFromPath: boolean; report?: GitEnvironmentReport } {
   const missingFromPath =
     versionRes.error?.code === 'ENOENT' ||
     /spawn(?:Sync)? git ENOENT/i.test(String(versionRes.error?.message || '')) ||
     isMacOsMissingCltStub(platform, versionRes);
 
   if (missingFromPath) {
-    const found = findUnrefreshedGit(platform, env, runGit, fileExists);
-    if (found) {
-      return {
-        status: 'path_not_refreshed',
-        available: false,
-        version: found.version,
-        detectedUnrefreshedPath: found.path,
-        platform,
-        workspaceRoot,
-        rawError: versionRes.error?.message || versionRes.stderr.trim() || undefined,
-        message:
-          'Git is installed, but PATH has not refreshed in this session. Fully restart VS Code or add Git to PATH, then recheck.',
-        nextStep: `Git ${found.version} was found at ${found.path}. Restart VS Code (or your terminal) so PATH reloads, then recheck.`,
-        installGuide: guide,
-      };
-    }
-    return {
-      status: 'not_installed',
-      available: false,
-      platform,
-      workspaceRoot,
-      rawError: versionRes.error?.message || versionRes.stderr.trim() || undefined,
-      message: 'Git was not found. Install Git and restart VS Code.',
-      nextStep: guide.summary,
-      installGuide: guide,
-    };
+    return { ok: false, missingFromPath: true };
   }
 
   if (isPermissionFailure(versionRes)) {
     return {
-      status: 'permission_error',
-      available: false,
-      platform,
-      workspaceRoot,
-      rawError: versionRes.stderr.trim() || versionRes.error?.message,
-      message: 'Git could not be executed due to permission restrictions.',
-      nextStep: 'Check Git executable permissions and security policies, then recheck.',
+      ok: false,
+      missingFromPath: false,
+      report: {
+        status: 'permission_error',
+        available: false,
+        platform,
+        workspaceRoot,
+        rawError: versionRes.stderr.trim() || versionRes.error?.message,
+        message: 'Git could not be executed due to permission restrictions.',
+        nextStep: 'Check Git executable permissions and security policies, then recheck.',
+      },
     };
   }
 
   if (versionRes.error || versionRes.status !== 0) {
     return {
-      status: 'error',
+      ok: false,
+      missingFromPath: false,
+      report: {
+        status: 'error',
+        available: false,
+        platform,
+        workspaceRoot,
+        rawError: versionRes.stderr.trim() || versionRes.error?.message || `exit ${versionRes.status}`,
+        message: 'Git check failed. Inspect the Git installation before retrying.',
+        nextStep: 'Run `git --version` in a terminal to diagnose the error, then recheck.',
+        installGuide: guide,
+      },
+    };
+  }
+
+  return { ok: true, version: parseGitVersion(versionRes.stdout) || versionRes.stdout.trim() };
+}
+
+function buildMissingFromPathReport(
+  platform: HostPlatform,
+  versionRes: GitCommandResult,
+  workspaceRoot: string | undefined,
+  guide: GitInstallGuide,
+  found: { path: string; version: string } | null
+): GitEnvironmentReport {
+  if (found) {
+    return {
+      status: 'path_not_refreshed',
       available: false,
+      version: found.version,
+      detectedUnrefreshedPath: found.path,
       platform,
       workspaceRoot,
-      rawError: versionRes.stderr.trim() || versionRes.error?.message || `exit ${versionRes.status}`,
-      message: 'Git check failed. Inspect the Git installation before retrying.',
-      nextStep: 'Run `git --version` in a terminal to diagnose the error, then recheck.',
+      rawError: versionRes.error?.message || versionRes.stderr.trim() || undefined,
+      message:
+        'Git is installed, but PATH has not refreshed in this session. Fully restart VS Code or add Git to PATH, then recheck.',
+      nextStep: `Git ${found.version} was found at ${found.path}. Restart VS Code (or your terminal) so PATH reloads, then recheck.`,
       installGuide: guide,
     };
   }
+  return {
+    status: 'not_installed',
+    available: false,
+    platform,
+    workspaceRoot,
+    rawError: versionRes.error?.message || versionRes.stderr.trim() || undefined,
+    message: 'Git was not found. Install Git and restart VS Code.',
+    nextStep: guide.summary,
+    installGuide: guide,
+  };
+}
 
-  const version = parseGitVersion(versionRes.stdout) || versionRes.stdout.trim();
-
-  if (!workspaceRoot) {
-    return {
-      status: 'ok',
-      available: true,
-      version,
-      executablePath: 'git',
-      platform,
-      message: `Git ${version} is ready.`,
-      nextStep: 'No action required.',
-    };
-  }
-
-  // Workspace-level Git ownership & permission check (strictly read-only; never mutates repo or config)
-  const repoCheck = runGit('git', ['rev-parse', '--git-dir'], workspaceRoot);
+function evaluateRepoResult(
+  platform: HostPlatform,
+  version: string,
+  workspaceRoot: string,
+  repoCheck: GitCommandResult,
+  writable: boolean
+): GitEnvironmentReport {
   const combinedErr = `${repoCheck.stderr}\n${repoCheck.error?.message || ''}`.trim();
 
   if (/detected dubious ownership/i.test(combinedErr)) {
@@ -356,21 +454,19 @@ export function checkGitEnvironment(options?: GitEnvironmentOptions): GitEnviron
   if (repoCheck.status === 0) {
     const rawGitDir = repoCheck.stdout.trim();
     const resolvedGitDir = rawGitDir ? path.resolve(workspaceRoot, rawGitDir) : path.join(workspaceRoot, '.git');
-    if (options?.isDirWritable || fs.existsSync(resolvedGitDir)) {
-      if (!isDirWritable(resolvedGitDir)) {
-        return {
-          status: 'permission_error',
-          available: false,
-          version,
-          executablePath: 'git',
-          platform,
-          workspaceRoot,
-          repositoryPath: workspaceRoot,
-          rawError: `No read/write permission for ${resolvedGitDir}`,
-          message: 'Git repository metadata (.git) is not writable.',
-          nextStep: 'Grant read/write access to the workspace and .git directory, then recheck.',
-        };
-      }
+    if (!writable) {
+      return {
+        status: 'permission_error',
+        available: false,
+        version,
+        executablePath: 'git',
+        platform,
+        workspaceRoot,
+        repositoryPath: workspaceRoot,
+        rawError: `No read/write permission for ${resolvedGitDir}`,
+        message: 'Git repository metadata (.git) is not writable.',
+        nextStep: 'Grant read/write access to the workspace and .git directory, then recheck.',
+      };
     }
     return {
       status: 'ok',
@@ -385,9 +481,8 @@ export function checkGitEnvironment(options?: GitEnvironmentOptions): GitEnviron
     };
   }
 
-  // Status 128 "not a git repository" is normal before first workspace initialization
   if (/not a git repository/i.test(combinedErr)) {
-    if ((options?.isDirWritable || fs.existsSync(workspaceRoot)) && !isDirWritable(workspaceRoot)) {
+    if (!writable) {
       return {
         status: 'permission_error',
         available: false,
@@ -423,6 +518,153 @@ export function checkGitEnvironment(options?: GitEnvironmentOptions): GitEnviron
     message: 'Cannot access workspace Git repository.',
     nextStep: 'Run `git status` in this workspace to inspect the error, then recheck.',
   };
+}
+
+export function checkGitEnvironment(options?: GitEnvironmentOptions): GitEnvironmentReport {
+  const platform = normalizePlatform(options?.platform);
+  const workspaceRoot = options?.workspaceRoot;
+  const cacheable = canUseCache(options);
+  const key = cacheKeyFor(platform, workspaceRoot);
+  const ttl = options?.cacheTtlMs ?? DEFAULT_GIT_ENV_CACHE_TTL_MS;
+
+  if (cacheable && ttl > 0) {
+    const cached = gitEnvCache.get(key);
+    if (cached && Date.now() - cached.at < ttl) {
+      return cached.report;
+    }
+  }
+
+  const env = options?.env ?? process.env;
+  const runGit = options?.runGit ?? defaultRunGit;
+  const fileExists = options?.fileExists ?? defaultFileExists;
+  const isDirWritable = options?.isDirWritable ?? defaultIsDirWritable;
+  const guide = getGitInstallGuide(platform);
+
+  const store = (report: GitEnvironmentReport): GitEnvironmentReport => {
+    if (cacheable || (options?.forceRefresh && !options.runGit && !options.fileExists && !options.isDirWritable && !options.env)) {
+      gitEnvCache.set(key, { report, at: Date.now() });
+    }
+    return report;
+  };
+
+  const versionRes = runGit('git', ['--version']);
+  const verCheck = evaluateVersionResult(platform, versionRes, workspaceRoot, guide);
+  if (!verCheck.ok) {
+    if (verCheck.missingFromPath) {
+      const found = findUnrefreshedGit(platform, env, runGit, fileExists);
+      return store(buildMissingFromPathReport(platform, versionRes, workspaceRoot, guide, found));
+    }
+    return store(verCheck.report!);
+  }
+
+  const version = verCheck.version;
+  if (!workspaceRoot) {
+    return store({
+      status: 'ok',
+      available: true,
+      version,
+      executablePath: 'git',
+      platform,
+      message: `Git ${version} is ready.`,
+      nextStep: 'No action required.',
+    });
+  }
+
+  const repoCheck = runGit('git', ['rev-parse', '--git-dir'], workspaceRoot);
+  let writable = true;
+  if (repoCheck.status === 0) {
+    const rawGitDir = repoCheck.stdout.trim();
+    const resolvedGitDir = rawGitDir ? path.resolve(workspaceRoot, rawGitDir) : path.join(workspaceRoot, '.git');
+    if (options?.isDirWritable || fs.existsSync(resolvedGitDir)) {
+      writable = isDirWritable(resolvedGitDir);
+    }
+  } else if (/not a git repository/i.test(`${repoCheck.stderr}\n${repoCheck.error?.message || ''}`)) {
+    if (options?.isDirWritable || fs.existsSync(workspaceRoot)) {
+      writable = isDirWritable(workspaceRoot);
+    }
+  }
+
+  return store(evaluateRepoResult(platform, version, workspaceRoot, repoCheck, writable));
+}
+
+export async function checkGitEnvironmentAsync(
+  options?: GitEnvironmentOptions
+): Promise<GitEnvironmentReport> {
+  const platform = normalizePlatform(options?.platform);
+  const workspaceRoot = options?.workspaceRoot;
+  const cacheable = canUseCache(options);
+  const key = cacheKeyFor(platform, workspaceRoot);
+  const ttl = options?.cacheTtlMs ?? DEFAULT_GIT_ENV_CACHE_TTL_MS;
+
+  if (cacheable && ttl > 0) {
+    const cached = gitEnvCache.get(key);
+    if (cached && Date.now() - cached.at < ttl) {
+      return cached.report;
+    }
+  }
+
+  const env = options?.env ?? process.env;
+  const runGitAsync =
+    options?.runGitAsync ??
+    (options?.runGit ? async (exe: string, args: string[], cwd?: string) => options.runGit!(exe, args, cwd) : defaultRunGitAsync);
+  const guide = getGitInstallGuide(platform);
+
+  const store = (report: GitEnvironmentReport): GitEnvironmentReport => {
+    if (cacheable || (options?.forceRefresh && !options.runGit && !options.runGitAsync && !options.fileExists && !options.isDirWritable && !options.env)) {
+      gitEnvCache.set(key, { report, at: Date.now() });
+    }
+    return report;
+  };
+
+  const versionRes = await runGitAsync('git', ['--version']);
+  const verCheck = evaluateVersionResult(platform, versionRes, workspaceRoot, guide);
+  if (!verCheck.ok) {
+    if (verCheck.missingFromPath) {
+      const found = await findUnrefreshedGitAsync(platform, env, runGitAsync, options?.fileExists);
+      return store(buildMissingFromPathReport(platform, versionRes, workspaceRoot, guide, found));
+    }
+    return store(verCheck.report!);
+  }
+
+  const version = verCheck.version;
+  if (!workspaceRoot) {
+    return store({
+      status: 'ok',
+      available: true,
+      version,
+      executablePath: 'git',
+      platform,
+      message: `Git ${version} is ready.`,
+      nextStep: 'No action required.',
+    });
+  }
+
+  const repoCheck = await runGitAsync('git', ['rev-parse', '--git-dir'], workspaceRoot);
+  let writable = true;
+  const checkWritableAsync = async (targetDir: string): Promise<boolean> => {
+    if (options?.isDirWritable) {
+      return options.isDirWritable(targetDir);
+    }
+    try {
+      await fs.promises.access(targetDir, fs.constants.R_OK | fs.constants.W_OK);
+      return true;
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException)?.code === 'ENOENT') {
+        return true;
+      }
+      return false;
+    }
+  };
+
+  if (repoCheck.status === 0) {
+    const rawGitDir = repoCheck.stdout.trim();
+    const resolvedGitDir = rawGitDir ? path.resolve(workspaceRoot, rawGitDir) : path.join(workspaceRoot, '.git');
+    writable = await checkWritableAsync(resolvedGitDir);
+  } else if (/not a git repository/i.test(`${repoCheck.stderr}\n${repoCheck.error?.message || ''}`)) {
+    writable = await checkWritableAsync(workspaceRoot);
+  }
+
+  return store(evaluateRepoResult(platform, version, workspaceRoot, repoCheck, writable));
 }
 
 export function classifyGitError(

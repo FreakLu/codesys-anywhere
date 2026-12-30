@@ -4,6 +4,16 @@ import os from 'node:os';
 import path from 'node:path';
 import { AgentHeartbeat } from '../types';
 import { FileQueueTransport } from '../transport/fileQueueTransport';
+import { resolveBundledBridgeSourceDir } from './bridgeSource';
+import {
+  BridgeUpgradeError,
+  compareSemver,
+  inspectBridgeStatus,
+  inspectDeployedBridge,
+  upgradeCodesysBridge,
+} from './bridgeManager';
+
+export { resolveBundledBridgeSourceDir };
 
 export interface DeployBridgeResult {
   targetBridgeDir: string;
@@ -29,77 +39,20 @@ export interface LaunchDaemonResult {
   heartbeat: AgentHeartbeat | null;
 }
 
-function copyDirRecursive(srcDir: string, dstDir: string, deployed: string[], baseOut: string): void {
-  fs.mkdirSync(dstDir, { recursive: true });
-  for (const entry of fs.readdirSync(srcDir, { withFileTypes: true })) {
-    if (entry.name === '__pycache__' || entry.name.endsWith('.pyc') || entry.name === '.DS_Store') {
-      continue;
-    }
-    const srcPath = path.join(srcDir, entry.name);
-    const dstPath = path.join(dstDir, entry.name);
-    if (entry.isDirectory()) {
-      copyDirRecursive(srcPath, dstPath, deployed, baseOut);
-    } else if (entry.isFile()) {
-      fs.copyFileSync(srcPath, dstPath);
-      deployed.push(path.relative(baseOut, dstPath).replace(/\\/g, '/'));
-    }
-  }
-}
-
-export function resolveBundledBridgeSourceDir(explicitSourceDir?: string): string {
-  const candidates = [
-    explicitSourceDir,
-    // Monorepo layout from packages/core/dist/config or packages/core/src/config
-    path.resolve(__dirname, '../../../codesys-bridge'),
-    // Packaged inside VS Code extension dist/bridge-bundle or agent-tools dist/bridge-bundle
-    path.resolve(__dirname, '../bridge-bundle'),
-    path.resolve(__dirname, './bridge-bundle'),
-  ].filter((c): c is string => Boolean(c));
-
-  for (const candidate of candidates) {
-    if (
-      fs.existsSync(path.join(candidate, 'codesys_anywhere_bridge', 'bridge_core.py')) &&
-      fs.existsSync(path.join(candidate, 'scripts', 'codesys_anywhere_daemon.py'))
-    ) {
-      return candidate;
-    }
-  }
-  throw new Error(
-    `Could not locate bundled codesys-bridge Python sources. Checked: ${candidates.join(', ')}`
-  );
-}
-
+// Unified safe deployment entry: always uses atomic lock, symlink checks, staging SHA-256 verification, backup, and rollback.
 export function deployCodesysBridgeToWorkspace(
   workspaceRoot: string,
   explicitSourceDir?: string
 ): DeployBridgeResult {
-  const srcRoot = resolveBundledBridgeSourceDir(explicitSourceDir);
-  const targetBridgeDir = path.join(workspaceRoot, '.codesys-anywhere', 'bridge');
-  fs.mkdirSync(targetBridgeDir, { recursive: true });
-
-  const deployedFiles: string[] = [];
-  copyDirRecursive(
-    path.join(srcRoot, 'codesys_anywhere_bridge'),
-    path.join(targetBridgeDir, 'codesys_anywhere_bridge'),
-    deployedFiles,
-    workspaceRoot
-  );
-  copyDirRecursive(
-    path.join(srcRoot, 'scripts'),
-    targetBridgeDir,
-    deployedFiles,
-    workspaceRoot
-  );
-
+  const res = upgradeCodesysBridge(workspaceRoot, {
+    explicitBridgeSourceDir: explicitSourceDir,
+  });
   return {
-    targetBridgeDir,
-    deployedFiles: deployedFiles.sort(),
-    daemonScriptPath: path.join(targetBridgeDir, 'codesys_anywhere_daemon.py'),
-    windowsLauncherPath: path.join(targetBridgeDir, 'start_codesys_daemon.bat'),
-    windowsHeadlessLauncherPath: path.join(
-      targetBridgeDir,
-      'start_codesys_headless_daemon.bat'
-    ),
+    targetBridgeDir: res.targetBridgeDir,
+    deployedFiles: res.deployedFiles,
+    daemonScriptPath: res.daemonScriptPath,
+    windowsLauncherPath: res.windowsLauncherPath,
+    windowsHeadlessLauncherPath: res.windowsHeadlessLauncherPath,
   };
 }
 
@@ -121,8 +74,7 @@ export function findParallelsWindowsVmApp(): string | null {
       const apps = fs
         .readdirSync(pvmDir, { withFileTypes: true })
         .filter((d) => d.isDirectory() && d.name.endsWith('.app'));
-      const winApp =
-        apps.find((a) => /windows/i.test(a.name)) || apps[0];
+      const winApp = apps.find((a) => /windows/i.test(a.name)) || apps[0];
       if (winApp) {
         return path.join(pvmDir, winApp.name);
       }
@@ -131,6 +83,67 @@ export function findParallelsWindowsVmApp(): string | null {
     return null;
   }
   return null;
+}
+
+// Resolve a verified, non-downgraded Bridge launcher before starting Windows CODESYS.
+// Never bypasses safe path checks, version protection, backup, or integrity verification.
+export function resolveLauncherForOfflineStart(
+  workspaceRoot: string,
+  options?: Pick<LaunchDaemonOptions, 'headless' | 'explicitBridgeSourceDir'>
+): string {
+  const targetBridgeDir = path.join(workspaceRoot, '.codesys-anywhere', 'bridge');
+  const existingLauncher = path.join(
+    targetBridgeDir,
+    options?.headless ? 'start_codesys_headless_daemon.bat' : 'start_codesys_daemon.bat'
+  );
+
+  const deployed = inspectDeployedBridge(workspaceRoot);
+  if (deployed.isSymlink) {
+    throw new BridgeUpgradeError(
+      'UNSAFE_PATH',
+      'Refusing to launch Bridge through a symbolic link at .codesys-anywhere/bridge.'
+    );
+  }
+  if (deployed.exists && !fs.lstatSync(targetBridgeDir).isDirectory()) {
+    throw new BridgeUpgradeError(
+      'UNSAFE_PATH',
+      'Expected .codesys-anywhere/bridge to be a directory.'
+    );
+  }
+
+  // Complete deployed Bridge: reuse directly without overwriting or downgrading.
+  if (deployed.complete && deployed.version) {
+    return existingLauncher;
+  }
+
+  // Brand-new workspace with no Bridge yet: deploy through the full atomic upgrade/verification pipeline.
+  if (!deployed.exists) {
+    const fresh = upgradeCodesysBridge(workspaceRoot, {
+      explicitBridgeSourceDir: options?.explicitBridgeSourceDir,
+      heartbeat: null,
+    });
+    return options?.headless ? fresh.windowsHeadlessLauncherPath : fresh.windowsLauncherPath;
+  }
+
+  // Partial or damaged Bridge directory on disk: never overwrite silently!
+  const status = inspectBridgeStatus(workspaceRoot, {
+    explicitBridgeSourceDir: options?.explicitBridgeSourceDir,
+    heartbeat: null,
+  });
+  if (
+    deployed.version &&
+    status.bundledVersion &&
+    (compareSemver(deployed.version, status.bundledVersion) ?? 0) > 0
+  ) {
+    throw new BridgeUpgradeError(
+      'BRIDGE_NEWER_THAN_BUNDLED',
+      `Workspace Bridge (${deployed.version}) is incomplete and newer than bundled Bridge (${status.bundledVersion}). Update your client or restore the Bridge files instead of downgrading.`
+    );
+  }
+  throw new BridgeUpgradeError(
+    'INCOMPLETE_BRIDGE',
+    `Workspace Bridge files are incomplete or damaged (missing: ${deployed.missingFiles.join(', ') || 'version metadata'}). Run "Check and update Bridge" or "codesys-anywhere upgrade-bridge" to back up and repair before launching.`
+  );
 }
 
 export async function launchWindowsCodesysDaemon(
@@ -157,24 +170,7 @@ export async function launchWindowsCodesysDaemon(
     };
   }
 
-  // Only deploy bundled Bridge if the workspace does not yet have a complete Bridge installed.
-  // Explicit upgrades go through upgradeCodesysBridge so newer workspace Bridges are never silently downgraded.
-  const hasDeployedBridge =
-    fs.existsSync(existingLauncher) &&
-    fs.existsSync(path.join(targetBridgeDir, 'codesys_anywhere_daemon.py')) &&
-    fs.existsSync(path.join(targetBridgeDir, 'codesys_anywhere_bridge', 'bridge_core.py'));
-
-  const launcherBatPath = hasDeployedBridge
-    ? existingLauncher
-    : (() => {
-        const deployed = deployCodesysBridgeToWorkspace(
-          workspaceRoot,
-          options?.explicitBridgeSourceDir
-        );
-        return options?.headless
-          ? deployed.windowsHeadlessLauncherPath
-          : deployed.windowsLauncherPath;
-      })();
+  const launcherBatPath = resolveLauncherForOfflineStart(workspaceRoot, options);
 
   let method: LaunchDaemonResult['method'];
   let vmAppPath: string | undefined;
