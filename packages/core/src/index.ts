@@ -12,3 +12,4 @@ export * from './sync/threeWaySyncEngine';
 export * from './sync/autoSyncScheduler';
 export * from './config/workspaceSetup';
 export * from './diagnostics/projectDiagnosis';
+export * from './diagnostics/sourceIndex';
