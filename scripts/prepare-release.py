@@ -34,11 +34,19 @@ def smoke(folder):
             check(not missing.stdout, 'MCP must reserve stdout for protocol messages')
     check(not (folder / '.git').exists() and not (folder / '.codesys-anywhere').exists(), 'unexpected initialization')
     check(b'Usage:' in subprocess.check_output(args + ['help'], cwd=folder, timeout=10), 'CLI help')
+    ver = json.loads(subprocess.check_output(args + ['version', '--json'], cwd=folder, timeout=10))
+    check(ver['ok'] and ver['data']['clientVersion'] == version and ver['data']['bundledBridgeVersion'] == version, 'CLI version')
+    pre_bridge = json.loads(subprocess.check_output(args + ['bridge-status', '--json'] + target, cwd=folder, timeout=10))
+    check(pre_bridge['ok'] and pre_bridge['data']['bridge']['state'] == 'not_deployed', 'pre-init bridge-status')
+    check(not (ws / '.codesys-anywhere').exists() and not (ws / '.git').exists(), 'bridge-status must be read-only')
     result = subprocess.check_output(args + ['init', '--win-path', 'Z:/Test workspace',
         '--project', 'project/Example.project', '--json'] + target, cwd=folder, timeout=30)
     check(json.loads(result)['ok'], 'init failed')
     for name in ('start_codesys_daemon.bat', 'codesys_anywhere_daemon.py', 'codesys_anywhere_bridge/bridge_core.py'):
         check((ws / '.codesys-anywhere/bridge' / name).is_file(), name)
+    post_bridge = json.loads(subprocess.check_output(args + ['bridge-status', '--json'] + target, cwd=folder, timeout=10))
+    check(post_bridge['ok'] and post_bridge['data']['bridge']['state'] == 'deployed_offline', 'post-init bridge-status')
+    check(post_bridge['data']['bridge']['deployedVersion'] == version, 'deployed Bridge version')
     status = subprocess.check_output(args + ['status', '--json'] + target, cwd=folder, timeout=15)
     check(json.loads(status)['data']['bridgeOnline'] is False, 'unexpected live Bridge')
     source = ws / 'src'
@@ -56,7 +64,7 @@ def smoke(folder):
     replies = {r['id']:r['result'] for r in map(json.loads,response.splitlines())}
     check(replies[0]['serverInfo']['version'] == version, 'MCP version')
     names = {tool['name'] for tool in replies[2]['tools']}
-    check({'codesys_status','codesys_inspect_project'} <= names, 'MCP discovery')
+    check({'codesys_status','codesys_inspect_project','codesys_bridge_status','codesys_upgrade_bridge'} <= names, 'MCP discovery')
     check(json.loads(replies[3]['content'][0]['text'])['bridgeOnline'] is False, 'MCP status')
     check({'codesys_get_library_parameters','codesys_trace_signal','codesys_get_parameter_declarations'} <= names, 'analysis discovery')
     check(json.loads(replies[4]['content'][0]['text'])['items'][0]['inputs']==['InputBit'], 'offline MCP trace')
@@ -74,7 +82,11 @@ with TemporaryDirectory() as tmp:
                 if not link.startswith(('https://','#')):
                     check('extension/' + link.split('#')[0] in archive.namelist(), 'Missing VSIX link: '+link)
         for name in archive.namelist():
-            check(not name.lower().endswith(('.project','.library','.pyc','.map','.env','.log')),name)
+            check(not name.lower().endswith(('.project','.library','.pyc','.map','.env','.log','.pem','.key','.sqlite')),name)
+            check('/users/' not in name.lower() and 'gpc8c' not in name.lower(), 'private path in archive: ' + name)
+            if name.endswith(('.js', '.cjs', '.py', '.json', '.bat')):
+                body = archive.read(name).decode('utf-8', errors='ignore')
+                check('/Users/luyantong' not in body and 'C:\\Users\\luyantong' not in body, 'personal path leak in ' + name)
             if name.startswith('extension/dist/bridge-bundle/') or name=='extension/dist/'+cli:
                 rel = name[len('extension/dist/'):]
                 check(archive.read(name)==(root/'packages/agent-tools/dist'/rel).read_bytes(), rel)

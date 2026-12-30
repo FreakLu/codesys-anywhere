@@ -58,3 +58,12 @@
 - 模拟 Bridge 在读取和应用期间切分支，核对磁盘和私有基线。请求发出后不能撤销 IDE 端可能已发生的写入，须人工核对。检查依赖 Git 状态和文件快照，不构成与外部 Git 之间的原子事务。未对真实工程执行破坏性回退。
 - 构建、扩展类型检查、97 项 TypeScript 和 15 项 Python 测试通过。VSIX、独立工具包、离线 CLI、Bridge 部署与 MCP 32 工具清单通过打包检查。
 - 新保护逻辑未在 Windows、Linux、SP15 或共享目录上实机验证。建议在可丢弃副本上验证文件事件、Git 状态提示、原生源代码管理跳转和结构审核弹窗。无需连接控制器。
+
+## 0.8.0 首发公开发布候选 · 安装与升级可靠性
+
+- 新增 `gitEnvironment` 分类检测（未安装、PATH 未刷新、共享目录所有权异常、权限异常），区分 Windows/macOS/Linux 指引并提供重新检测入口，严禁自动写入全局通配符 `safe.directory`。
+- 新增基于协议版本（`protocolVersion: 1`）与能力清单（`sync_v1`、`write_guard` 等）的三版本 Bridge 检测（插件/工具版本、工作区已部署版本、CODESYS 内存运行版本），完整覆盖 7 种状态；不兼容协议在传输层、同步引擎与 UI 均禁止写入；Bridge 比插件更新时不自动降级。
+- 新增原子化 Bridge 升级流程（路径/权限/操作锁/Git 冲突/PLC 在线预检 → 独立临时目录 SHA-256 校验 → 旧版备份与原子切换 → 失败自动恢复），不触碰用户配置、工程、基线、历史与队列，不自动关闭或重启 CODESYS，并分别确认磁盘部署完成与运行版本重载状态。
+- 独立 MCP 与 CLI 复用 Core 实现，新增只读 `bridge-status`/`check-git`/`version`/`codesys_bridge_status` 与显式触发的 `upgrade-bridge`/`codesys_upgrade_bridge`，保留全部既有 32 个 MCP 工具名称和参数兼容。
+- 离线/模拟验证（macOS 本机）：全量构建、扩展 TypeScript 类型检查、15 项 Python 测试与 116 项 TypeScript 测试（覆盖 14 项发布场景与旧工作区升级数据完整性）、VSIX 与独立工具包打包、解压后离线冒烟与隐私泄露检查、SHA-256 校验全部通过。未安装至当前 VS Code，未推送或公开发布。
+- 尚未实机验证项：Windows 原生机与 Linux 桌面上的真实 Git 缺省路径探测、真实 Windows CODESYS SP15 内存热重载 `codesys_anywhere_daemon.py`、共享目录权限异常实机场景及 VS Code Marketplace 首次上架账号与在线安装更新体验。
