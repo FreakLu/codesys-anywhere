@@ -1,3 +1,4 @@
+import { analyze, analysisTools } from './analysis';
 import { StObjectKind } from '@codesys-anywhere/core';
 import { CodesysAgentToolService, operationFailed } from './toolService';
 import { CodesysMcpServer } from './mcpServer';
@@ -77,6 +78,8 @@ export async function runCli(
         'codesys-anywhere — Cross-platform CODESYS V3.5 CLI & AI Agent MCP Server',
         '',
         'Usage:',
+        ...analysisTools.map(t=>'  codesys-anywhere '+t.command+' '+Object.keys(t.inputSchema.properties)
+          .map(k=>t.inputSchema.required.includes(k)?'--'+k+' <value>':'[--'+k+' <value>]').join(' ')+' [--json]'),
         '  codesys-anywhere mcp [--workspace <dir>]',
         '  codesys-anywhere init [--workspace <dir>] [--mac-path <p>] [--win-path <p>] [--source-dir <d>] [--project <f>] [--json]',
         '  codesys-anywhere messages [--code C0046] [--offset 0] [--workspace <dir>] [--json]',
@@ -114,7 +117,11 @@ export async function runCli(
         break;
       case 'messages': payload = await service.messages(workspace,flagString(flags,'code'),Number(flagString(flags,'offset') || 0)); break;
       case 'diagnose': payload = await service.diagnose(workspace); break;
-      case 'inspect': payload = await service.inspect(workspace, positionals[0]); break;
+      case 'inspect': payload = await service.inspect(workspace, positionals[0],{
+        query:flagString(flags,'query'),related:flags.related===true,
+        offset:flags.offset===undefined?undefined:Number(flagString(flags,'offset')),
+        limit:flags.limit===undefined?undefined:Number(flagString(flags,'limit'))
+      }); break;
       case 'capabilities': payload = service.capabilities(workspace); break;
       case 'integrity': payload = await service.integrity(workspace); break;
       case 'status':
@@ -202,6 +209,13 @@ export async function runCli(
         break;
       }
       default:
+        if(analysisTools.some(t=>t.command===command)){
+          if(positionals.length) throw Error('Use named flags for analysis commands.');
+          const args=Object.fromEntries(Object.entries(flags).filter(([k])=>k!=='json').map(([k,v])=>
+            [k,['depth','offset','limit','start'].includes(k)&&typeof v==='string'?Number(v):v]));
+          payload=await analyze(command,workspace,args);
+          break;
+        }
         throw new Error(`Unknown command "${command}". Run "codesys-anywhere help" for usage.`);
     }
 

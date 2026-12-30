@@ -7,14 +7,14 @@ import {
   deployCodesysBridgeToWorkspace,
   excludeWorkspaceRuntime,
   launchWindowsCodesysDaemon,
-  normalizeGuid,
+  safeFile, safeSourceRoot, normalizeGuid,
   parseStProjection,
 } from '@codesys-anywhere/core';
 
 export class CodesysAgentToolService {
   constructor(private readonly defaultWorkspaceRoot = process.cwd()) {}
 
-  private resolveWorkspace(workspace?: string): string {
+  public resolveWorkspace(workspace?: string): string {
     return path.resolve(workspace || this.defaultWorkspaceRoot);
   }
 
@@ -188,7 +188,7 @@ export class CodesysAgentToolService {
       );
 
     const relPath = entry ? entry.relPath : targetNorm.replace(/^src\//, '');
-    const absPath = path.join(engine.getSourceRoot(config), relPath);
+    const absPath = safeFile(safeSourceRoot(this.resolveWorkspace(args.workspace),engine.getSourceRoot(config)),relPath);
     if (!fs.existsSync(absPath)) {
       throw new Error(`ST object file not found for target "${args.target}" (checked ${absPath})`);
     }

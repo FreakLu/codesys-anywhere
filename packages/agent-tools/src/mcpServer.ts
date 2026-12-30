@@ -1,3 +1,4 @@
+import { analyze, analysisTools } from './analysis';
 import { Readable, Writable } from 'node:stream';
 import { StObjectKind } from '@codesys-anywhere/core';
 import { CodesysAgentToolService, operationFailed } from './toolService';
@@ -20,6 +21,7 @@ interface JsonRpcResponse {
 }
 
 export const MCP_TOOL_DEFINITIONS = [
+  ...analysisTools.map(({command,...definition})=>definition),
   { name:'codesys_read_messages', description:'Read the current IDE precompile, build and script error/warning store without clearing or rebuilding. Filter by code, page using nextOffset. Check project scope and task reachability before drawing conclusions.',
     inputSchema:{type:'object',properties:{workspace:{type:'string'},code:{type:'string'},offset:{type:'integer',minimum:0}}} },
   { name: 'codesys_diagnose_project', description: 'Read-only project review. Report evidence, coverage gaps and manual checks. Dependencies are direct. Review hints do not prove faults. No sync, compilation or repair.',
@@ -350,6 +352,8 @@ export class CodesysMcpServer {
       throw new Error('Provide a non-empty workspace directory or omit workspace to use the server default.');
     }
     const ws = typeof args.workspace === 'string' ? args.workspace : undefined;
+    const analysis=analysisTools.find(t=>t.name===name);
+    if(analysis) return analyze(analysis.command,ws??this.service.resolveWorkspace(),args);
     switch (name) {
       case 'codesys_read_messages': return this.service.messages(ws,typeof args.code==='string'?args.code:undefined,
         typeof args.offset==='number' && args.offset>=0 ? args.offset : 0);
