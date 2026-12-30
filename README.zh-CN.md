@@ -249,6 +249,37 @@ node codesys-anywhere.cjs inspect tasks --workspace "/work/Controller" --json
 
 **如何确认连对了工程？** 对照 `status` 返回的 `data.workspaceRoot` 和 `data.config.windowsWorkspacePath`。Bridge 在线后再看 `data.heartbeat.projectOpen` 和 `data.heartbeat.openProjectPath`。只看到配置里的工程名，不能说明 IDE 已打开它。首次导出前，`list` 可能为空。
 
+### 从一个变量查起
+
+想知道谁在改一个输出，可以先查变量声明，再看哪些语句给它赋值。下面的示例用的是 `Main.st` 中的 `Enable`，请换成你的变量和相对于源码根目录的文件路径。前四条只读已保存的 ST，最后两条需要在 Windows CODESYS 中打开匹配的工程副本并运行新版 Bridge。
+
+```sh
+node codesys-anywhere.cjs variables --query Enable --workspace "/work/Controller" --json
+node codesys-anywhere.cjs references --variable Enable --scope Main.st --workspace "/work/Controller" --json
+node codesys-anywhere.cjs trace --variable Enable --scope Main.st --direction upstream --depth 3 --workspace "/work/Controller" --json
+node codesys-anywhere.cjs source --file Main.st --start 12 --limit 8 --workspace "/work/Controller" --json
+node codesys-anywhere.cjs libraries --query Motion --workspace "/work/Controller" --json
+node codesys-anywhere.cjs parameters --query Channels --workspace "/work/Controller" --json
+```
+
+MCP 可以直接调用 `codesys_trace_signal`，例如 `{"variable":"Enable","scope":"Main.st","depth":3,"limit":10}`。看 `inputs` 找数值来源，看 `guards` 和 `conditions` 找联锁。用 `downstream` 反查影响范围。同名变量返回 `ambiguous` 时，用文件路径限定范围。新增查询用 `nextOffset` 翻页，默认每页 25 条，最多 100 条。重查时文件和 IDE 快照可能已变。
+
+| 想查什么 | CLI | MCP |
+|---|---|---|
+| 变量、引用、信号链 | `variables` / `references` / `trace` | `codesys_search_variables` / `codesys_find_references` / `codesys_trace_signal` |
+| 局部源码、调用链 | `source` / `calls --entry Main` | `codesys_read_source_range` / `codesys_get_call_chain` |
+| 重复的 AT 地址、库源码中的参数表 | `addresses` / `defaults` | `codesys_analyze_addresses` / `codesys_get_parameter_declarations` |
+| IDE 任务入口、I/O 映射 | `execution` / `io` | `codesys_analyze_execution` / `codesys_trace_io` |
+| IDE 库引用路径及参数 | `libraries` / `parameters` | `codesys_get_library_tree` / `codesys_get_library_parameters` |
+| CAN 调用、收发对比、ST 文件差异 | `can` / `frames --other /work/Rx` / `compare --other /work/Rx` | `codesys_analyze_can` / `codesys_compare_protocols` / `codesys_compare_projects` |
+| 离线采样记录 | `history --file sample.csv` | `codesys_query_history` |
+
+**库参数怎么看？** 更新已有工作区时，先妥善保存修改并退出旧 Bridge，再用新版插件的“部署 Bridge”更新脚本。独立工具可在确认已有配置和目录后用新版 `init --workspace "/work/Controller"` 重新部署内置脚本，保留原有路径设置。随后从 Windows 重启工作区 Bridge。逐层对照 `chain`、版本及 `referenceValue`。接口只提供名称时值为未知。另一个库源码工作区的 `defaults` 仅显示带 `parameterlist` 标记的声明。不能据此确认工程覆盖值或最终编译值。
+
+**结果的边界**　追踪按根变量归并数组和成员，无法完整解析指针、别名、动态下标或外部库。任务顺序来自配置，不能确定本次扫描最后谁写了值。CAN 对比从当前发送端查到另一工作区的接收端，只识别常见命名参数、字面量 ID 和同文件显式位操作。整字节打包、不同总线及厂商函数需要人工核对。
+
+将自备记录放在工作区 `.codesys-anywhere/evidence/`。支持表头为 `time,signal,value` 的简单无引号 CSV，以及 `(1.25) can0 123#00FF` 形式的经典 CAN 日志。文件上限 4 MiB。按文件顺序返回，空值保留为未知，数字时间差沿用原单位。仅在可信客户端查询，返回内容可能包含现场数据。
+
 遇到冲突时先保留双方修改。CLI 的 `resolve` 必须明确指定 `--strategy accept-local` 或 `--strategy accept-remote`，会整份选用对应版本。要逐行合并，请使用 VS Code 的合并编辑器。
 
 ### 连接 MCP 客户端

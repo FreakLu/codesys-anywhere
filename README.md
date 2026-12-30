@@ -249,6 +249,37 @@ After reviewing edits, run `node codesys-anywhere.cjs sync --build --save --work
 
 Preserve both edits before resolving a conflict. CLI `resolve` requires either `--strategy accept-local` or `--strategy accept-remote`. Each replaces the entire object with the selected version. Use the VS Code merge editor for line-by-line review.
 
+### Follow a signal through saved ST
+
+Start with a variable that changed unexpectedly. Find its declaration, check the possible writers and follow the inputs upstream. Replace `Enable` and `Main.st` with your variable and file relative to the source directory. The first four commands work offline. The last two need the updated Bridge and the matching working copy open in Windows CODESYS.
+
+```sh
+node codesys-anywhere.cjs variables --query Enable --workspace "/work/Controller" --json
+node codesys-anywhere.cjs references --variable Enable --scope Main.st --workspace "/work/Controller" --json
+node codesys-anywhere.cjs trace --variable Enable --scope Main.st --direction upstream --depth 3 --workspace "/work/Controller" --json
+node codesys-anywhere.cjs source --file Main.st --start 12 --limit 8 --workspace "/work/Controller" --json
+node codesys-anywhere.cjs libraries --query Motion --workspace "/work/Controller" --json
+node codesys-anywhere.cjs parameters --query Channels --workspace "/work/Controller" --json
+```
+
+With MCP, call `codesys_trace_signal` with `{"variable":"Enable","scope":"Main.st","depth":3,"limit":10}`. Check `inputs` for data and `guards` and `conditions` for interlocks. Use `downstream` to follow effects. For ambiguous names use the source-relative file as scope. Pass `nextOffset` back as `offset` for more results (25 by default, up to 100). Files and snapshots can change between pages.
+
+| Question | CLI | MCP |
+|---|---|---|
+| Declarations, references and signals | `variables` / `references` / `trace` | `codesys_search_variables` / `codesys_find_references` / `codesys_trace_signal` |
+| Source lines and calls | `source` / `calls --entry Main` | `codesys_read_source_range` / `codesys_get_call_chain` |
+| Repeated AT addresses and library source defaults | `addresses` / `defaults` | `codesys_analyze_addresses` / `codesys_get_parameter_declarations` |
+| IDE task entries and I/O | `execution` / `io` | `codesys_analyze_execution` / `codesys_trace_io` |
+| IDE library paths and parameters | `libraries` / `parameters` | `codesys_get_library_tree` / `codesys_get_library_parameters` |
+| CAN calls, protocol review and ST file differences | `can` / `frames --other /work/Rx` / `compare --other /work/Rx` | `codesys_analyze_can` / `codesys_compare_protocols` / `codesys_compare_projects` |
+| Offline samples | `history --file sample.csv` | `codesys_query_history` |
+
+**Checking library parameters** — Preserve edits and exit the old Bridge before upgrading. Run **Deploy Bridge** in the updated extension. Standalone users can verify the configured workspace and rerun `init --workspace "/work/Controller"` without path overrides to refresh bundled scripts. Restart Bridge in Windows. Compare each `chain`, version and `referenceValue`. Some hosts expose only names. Run `defaults` in an exported library workspace to inspect `parameterlist` declarations. Neither source establishes an override or a final compiled value.
+
+**Reading the results** — Static traces group members and indices under their root variable. Pointers, aliases, dynamic indices and external libraries can break a trace. Configured order cannot tell you the last writer in a scan. CAN review compares the current sender with another receiver workspace using common named arguments, literal IDs and explicit bit accesses in the same file. Check bus identity, whole-byte packing and vendor calls manually.
+
+Place your own exports in `.codesys-anywhere/evidence/` inside the workspace. Use unquoted CSV with header `time,signal,value` or classic CAN log lines like `(1.25) can0 123#00FF` up to 4 MiB per file. Rows stay in file order. Blank samples remain unknown and numeric time differences keep their original unit. Use a trusted client for sensitive records.
+
 ### Connect an MCP client
 
 Add this server to a stdio client. Adapt the outer key to your client and replace both paths with absolute paths. Forward slashes also work on Windows. In the extension, **Tools and settings → Copy MCP configuration** prepares the entry for you.

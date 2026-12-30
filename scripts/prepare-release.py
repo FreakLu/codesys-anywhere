@@ -41,9 +41,15 @@ def smoke(folder):
         check((ws / '.codesys-anywhere/bridge' / name).is_file(), name)
     status = subprocess.check_output(args + ['status', '--json'] + target, cwd=folder, timeout=15)
     check(json.loads(status)['data']['bridgeOnline'] is False, 'unexpected live Bridge')
+    source = ws / 'src'
+    source.mkdir(exist_ok=True)
+    (source / 'Sample.st').write_text('PROGRAM Sample\nVAR\nFlag, InputBit: BOOL;\nEND_VAR\nFlag:=InputBit;', encoding='utf8')
+    trace = subprocess.check_output(args + ['trace','--variable','Flag','--json'] + target, cwd=folder, timeout=10)
+    check(json.loads(trace)['data']['items'][0]['inputs']==['InputBit'], 'offline CLI trace')
     requests = [('initialize', {'protocolVersion':'2024-11-05','capabilities':{},
         'clientInfo':{'name':'release-check','version':'1'}}), ('notifications/initialized', {}),
         ('tools/list', {}), ('tools/call', {'name':'codesys_status', 'arguments':{}})]
+    requests.append(('tools/call', {'name':'codesys_trace_signal', 'arguments':{'variable':'Flag'}}))
     stream = ''.join(json.dumps(dict(jsonrpc='2.0',method=m,params=p,
         **({} if m.startswith('notifications/') else {'id':i})))+'\n' for i,(m,p) in enumerate(requests))
     response = subprocess.check_output(args + ['mcp'] + target, input=stream.encode(), cwd=folder, timeout=20)
@@ -52,6 +58,8 @@ def smoke(folder):
     names = {tool['name'] for tool in replies[2]['tools']}
     check({'codesys_status','codesys_inspect_project'} <= names, 'MCP discovery')
     check(json.loads(replies[3]['content'][0]['text'])['bridgeOnline'] is False, 'MCP status')
+    check({'codesys_get_library_parameters','codesys_trace_signal','codesys_get_parameter_declarations'} <= names, 'analysis discovery')
+    check(json.loads(replies[4]['content'][0]['text'])['items'][0]['inputs']==['InputBit'], 'offline MCP trace')
     print('Offline CLI, Bridge deployment and MCP passed:', len(names), 'tools')
 
 
