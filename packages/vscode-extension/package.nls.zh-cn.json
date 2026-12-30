@@ -17,6 +17,8 @@
   "codesysAnywhere.copyMcpConfig": "复制 MCP 配置",
   "codesysAnywhere.showOutput": "查看输出日志",
   "codesysAnywhere.launchDaemon": "启动 Windows CODESYS Bridge",
+  "codesysAnywhere.traceVariable": "变量追踪",
+  "codesysAnywhere.libraryParameters": "库参数",
   "codesysAnywhere.inspect": "查看工程配置",
   "codesysAnywhere.integrity": "检查 ST 一致性",
   "codesysAnywhere.telemetryView": "工程",

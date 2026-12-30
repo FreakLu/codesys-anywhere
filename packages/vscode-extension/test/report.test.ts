@@ -56,3 +56,30 @@ it('keeps placeholder syntax and version gaps without repeating name labels in d
   expect(html).toContain('Direct dependencies · 2');
   expect(html).not.toContain('<li><dl>');
 });
+
+import {analysisHtml,requestFor} from '../src/ui/analysis';
+const query={mode:'upstream',term:'Ready',scope:'Main.st',offset:0};
+const page={capturedAt:'10:00',total:2,nextOffset:1};
+it('limits the check panel to read-only signal and parameter commands',()=>{
+  expect(requestFor(query,false)).toMatchObject({command:'trace',args:{direction:'upstream',scope:'Main.st'}});
+  expect(requestFor({...query,mode:'references'},false).args).not.toHaveProperty('direction');
+  expect(()=>requestFor({...query,mode:'sync'},false)).toThrow();
+  expect(requestFor(query,true)).toMatchObject({command:'parameters',args:{query:'Ready'}});
+});
+it('keeps differing values visible beyond the first page and warns about coverage',()=>{
+  const html=analysisHtml({...query,mode:'parameters'},{...page,coverage:'partial',
+    valueReview:[{key:'Count',values:['8','2']}],
+    items:[{chain:['App','<script>'],parameter:{name:'Count',status:'read',referenceValue:'8'}}]});
+  expect(html).toContain('8 / 2');
+  expect(html).toContain('compiled value is unknown');
+  expect(html).toContain('Incomplete snapshot');
+  expect(html).toContain('App → &lt;script&gt;');
+  expect(html).toContain('data-offset="1"');
+});
+it('shows declaration choices, excludes dirty buffers and escapes ST in trace details',()=>{
+  const html=analysisHtml(query,{...page,resolution:'ambiguous',items:[{file:'A.st',line:2}]},1);
+  expect(html).toContain('data-scope="A.st"');
+  expect(html).toContain('Unsaved editors excluded');
+  expect(analysisHtml(query,{...page,items:[{expression:'<img>',conditions:['x < y']}]})).toContain('x &lt; y');
+  expect(analysisHtml(query,{...page,items:[],resolution:'not-found'})).toContain('Declaration not found');
+});

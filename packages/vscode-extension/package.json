@@ -202,6 +202,16 @@
         "icon": "$(vm-running)"
       },
       {
+        "command": "codesysAnywhere.traceVariable",
+        "title": "%codesysAnywhere.traceVariable%",
+        "category": "CODESYS Anywhere"
+      },
+      {
+        "command": "codesysAnywhere.libraryParameters",
+        "title": "%codesysAnywhere.libraryParameters%",
+        "category": "CODESYS Anywhere"
+      },
+      {
         "command": "codesysAnywhere.inspect",
         "title": "%codesysAnywhere.inspect%",
         "category": "CODESYS Anywhere"

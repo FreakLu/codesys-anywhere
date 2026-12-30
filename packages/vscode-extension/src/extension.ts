@@ -1,3 +1,6 @@
+import {analyze} from '@codesys-anywhere/agent-tools/dist/analysis';
+import {safeFile,safeSourceRoot} from '@codesys-anywhere/core';
+import {analysisHtml,requestFor,Page,Query} from './ui/analysis';
 import {gitHelp} from './gitHelp';
 import {sidebar,sidebarCommands,sidebarCss,sidebarScript} from './sidebar';
 import {newObject} from './newObject';
@@ -701,6 +704,48 @@ export function activate(context: vscode.ExtensionContext): void {
   let inspecting=false;
   // Register Commands
   context.subscriptions.push(
+    ...['traceVariable','libraryParameters'].map(id=>vscode.commands.registerCommand('codesysAnywhere.'+id,()=>{
+      const active=engine;
+      if(!active||!isWorkspaceConfigured())return vscode.window.showWarningMessage(tr('Connect Workspace before verification.'));
+      const library=id==='libraryParameters';
+      const editor=vscode.window.activeTextEditor;
+      const word=editor?.document.getWordRangeAtPosition(editor.selection.active);
+      const term=!library&&editor&&word&&/\.st$/i.test(editor.document.fileName)?editor.document.getText(word):'';
+      const panel=vscode.window.createWebviewPanel('codesysAnywhere.'+id,tr(library?'Library parameters':'Trace variable'),
+        vscode.ViewColumn.Active,{enableScripts:true,localResourceRoots:[]});
+      let busy=false,closed=false,last:Page|undefined;
+      const render=(q:Query)=>{panel.webview.html=analysisHtml(q,last,getDirtyBufferRelPaths().size)};
+      const listener=panel.webview.onDidReceiveMessage(async message=>{
+        if(busy||closed||!message||typeof message!=='object')return;
+        busy=true;
+        try {
+          if(active!==engine)throw Error(tr('Reopen this view for the current workspace.'));
+          if(!library&&Number.isInteger(message.open)){
+            const row=last?.items[message.open];
+            if(!row?.file||!row.line)return;
+            const file=safeFile(safeSourceRoot(active.workspaceRoot,active.getSourceRoot()),row.file);
+            const pos=new vscode.Position(row.line-1,0);
+            await vscode.window.showTextDocument(vscode.Uri.file(file),{viewColumn:vscode.ViewColumn.Beside,selection:new vscode.Range(pos,pos)});
+            return;
+          }
+          const q:Query={mode:library?'parameters':message.mode,term:message.term,scope:library?'':message.scope,offset:message.offset};
+          const {command,args}=requestFor(q,library);
+          const data=await analyze(command,active.workspaceRoot,args);
+          if(closed)return;
+          if(active!==engine)throw Error(tr('Reopen this view for the current workspace.'));
+          last=data as Page;
+          render(q);
+        } catch(err){
+          if(!closed){
+            const reason=library&&/restart the workspace Bridge/i.test(String(err))
+              ?tr('Deploy the updated Bridge and restart it in CODESYS.'):recovery(err);
+            void panel.webview.postMessage({error:tr('Inspection stopped')+' · '+reason});
+          }
+        } finally {busy=false}
+      });
+      panel.onDidDispose(()=>{closed=true;listener.dispose()});
+      render({mode:library?'parameters':'upstream',term,scope:'',offset:0});
+    })),
     ...Object.entries({inspectTasks:'tasks',inspectLibraries:'libraries',inspectDevices:'devices',inspectIO:'io'})
       .map(([id,section])=>vscode.commands.registerCommand('codesysAnywhere.'+id,()=>
         vscode.commands.executeCommand('codesysAnywhere.inspect',section))),

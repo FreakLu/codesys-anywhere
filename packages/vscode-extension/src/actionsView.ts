@@ -13,6 +13,8 @@ export function actionEntries(tools:boolean) {
     ['Advanced','tools'],
   ] : [
     ['Project configuration','list-tree','inspect'],
+    ['Trace variable','references','traceVariable'],
+    ['Library parameters','symbol-parameter','libraryParameters'],
     ['Tasks and calls','symbol-method','inspectTasks'],
     ['Libraries','library','inspectLibraries'],
     ['Devices and connectors','circuit-board','inspectDevices'],
