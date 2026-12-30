@@ -804,7 +804,7 @@ class CodesysBridge(object):
     def _handle_inspect_project(self, params):
         from .inspection import inspect_project
         project = self._require_open_project(params.get("expectedProjectPath"))
-        return inspect_project(project, _obj_name)
+        return inspect_project(project, _obj_name, params.get("libraryDetails") is True)
 
     def _handle_read_objects(self, params):
         expected = params.get("expectedProjectPath")

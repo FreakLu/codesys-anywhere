@@ -50,3 +50,22 @@ class InspectionTest(unittest.TestCase):
         data = inspect_project(project, lambda o: o.name)["sections"]
         self.assertEqual(data["tasks"]["status"], "error")
         self.assertEqual(data["parameters"]["status"], "partial")
+
+    def test_nested_library_evidence_is_bounded(self):
+        project, node = fixture()
+        root = node.references[0]
+        root.parameters = {"Channels": 6, "Password": 12345, "Text": "private"}
+        dep = Obj(name="Nested", namespace="B", is_placeholder=False,
+                  managed_library=Obj(title="Math", company="Test", version="2"),
+                  parameters={"Channels": 3}, get_dependencies=lambda: [root])
+        root.get_dependencies = lambda: [dep]
+        result = inspect_project(project, lambda o: o.name, True)["sections"]["libraries"]
+        first, second, cycle = result["items"]
+        self.assertEqual(first["parameters"][0]["referenceValue"], "6")
+        self.assertEqual(second["chain"], ["L", "Nested"])
+        self.assertEqual(second["parameters"][0]["referenceValue"], "3")
+        self.assertIsNone(second["parameters"][0]["compiledValue"])
+        self.assertTrue(cycle["truncated"])
+        self.assertNotIn("12345", str(result))
+        self.assertNotIn("private", str(result))
+        self.assertEqual(result["status"], "partial")

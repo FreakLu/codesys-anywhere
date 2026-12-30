@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 """Offline, allow-listed ScriptEngine getters only. No expression evaluation."""
 import time
+import re
 
 try:
     text = unicode
@@ -79,6 +80,75 @@ def read_libraries(node, path, section):
         section.items.append(row)
 
 
+def library_details(node, path, section):
+    """Opt-in, bounded traversal. Preserve distinct occurrences under different parents."""
+    refs = section.get(node, "references")
+    if refs is None:
+        refs = section.get(node, "get_libraries")
+
+    def visit(ref, chain, ancestors):
+        if len(section.items) >= 256 or len(chain) >= 8:
+            section.issue("Dependency traversal limit")
+            return
+        row = section.values(ref, "name namespace is_placeholder")
+        label = row.get("name", "?")
+        trail = chain + [label]
+        row.update(path=path, chain=trail, parameters=[], parameterStatus="unavailable")
+        section.items.append(row)
+        placeholder = section.get(ref, "is_placeholder")
+        lib = section.get(ref, "effective_resolution" if placeholder else "managed_library")
+        if lib is not None:
+            row.update(section.values(lib, "title company version"))
+        else:
+            section.issue(label + ": resolution unknown")
+        key = (label, row.get("company"), row.get("version"))
+        if key in ancestors:
+            row["truncated"] = True
+            section.issue(label + ": repeated ancestor")
+            return
+        params = section.get(ref, "parameters")
+        if params is not None:
+            row["parameterStatus"] = "empty"
+            try:
+                for name in params:
+                    if len(row["parameters"]) >= 64:
+                        section.issue(label + ": parameter limit")
+                        row["parameterStatus"] = "partial"
+                        break
+                    entry = dict(name=text(name), referenceValue=None, compiledValue=None,
+                                 defaultValue=None, overrideValue=None, status="unavailable")
+                    row["parameters"].append(entry)
+                    if re.search("password|secret|token|credential|key|passwd|pwd", text(name), re.I):
+                        entry["status"] = "redacted"
+                    else:
+                        # Some hosts expose names only. Never evaluate ST expressions.
+                        try:
+                            raw = text(params[name]).strip()
+                            if re.match(r"^(?:[A-Z]+#)?(?:TRUE|FALSE|[+-]?[0-9]+(?:[.][0-9]+)?|16#[0-9A-F_]+)$", raw, re.I):
+                                entry.update(referenceValue=raw, status="read")
+                            else:
+                                entry["status"] = "redacted"
+                        except Exception:
+                            pass
+                    if entry["status"] != "read":
+                        row["parameterStatus"] = "partial"
+                        section.issue(label + ": parameter values limited")
+                    elif row["parameterStatus"] == "empty":
+                        row["parameterStatus"] = "ok"
+            except Exception:
+                section.issue(label + ": parameter enumeration failed", True)
+                row["parameterStatus"] = "partial" if row["parameters"] else "error"
+        deps = section.get(ref, "get_dependencies")
+        for child in section.seq(deps, "dependencies"):
+            visit(child, trail, ancestors + [key])
+            if len(section.items) >= 256:
+                section.issue("Dependency traversal limit")
+                break
+
+    for ref in section.seq(refs, "references"):
+        visit(ref, [], [])
+
+
 def read_task(node, path, section):
     row = section.values(node, "kind_of_task priority interval interval_unit")
     row["path"] = path
@@ -144,7 +214,7 @@ def read_hardware(node, path, sections):
         io.issue("Incomplete connector or parameter scan")
 
 
-def inspect_project(project, name):
+def inspect_project(project, name, deep=False):
     sections = dict(project=Section("Project > Project Information / Project Settings > Compile options"),
                     libraries=Section("Library Manager > References and placeholder resolution"),
                     tasks=Section("Application > Task Configuration > Task / POU calls"))
@@ -188,6 +258,9 @@ def inspect_project(project, name):
                     except Exception:
                         sec.issue(path + ": failed", True)
                 try:
+                    if deep:
+                        walk(obj, path + "/", depth + 1)
+                        continue
                     flag = sections["devices"].get(obj, "is_device")
                     if flag is not None:
                         for key in hardware:
@@ -208,6 +281,9 @@ def inspect_project(project, name):
                 sections[key].issue(prefix + "children: failed", True)
 
     readers = [("is_libman", "libraries", read_libraries), ("is_task", "tasks", read_task)]
+    if deep:
+        readers = [("is_libman", "libraries", library_details)]
+        sections = {"libraries": sections["libraries"]}
     walk(project, "", 0)
     return dict(source="CODESYS ScriptEngine", capturedAt=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
                 projectPath=project.path, sections=dict((k, v.report()) for k, v in sections.items()))
