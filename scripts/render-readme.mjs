@@ -8,7 +8,8 @@ import {join} from 'node:path';
 import {createRequire} from 'node:module';
 import {pathToFileURL} from 'node:url';
 
-function draw({facets,centerFace,editorPath,rails}) {
+const seconds=23;
+function draw({seconds,facets,centerFace,editorPath,rails}) {
   const canvas=document.createElement('canvas');
   canvas.width=1920; canvas.height=1028;
   const g=canvas.getContext('2d');
@@ -36,11 +37,17 @@ function draw({facets,centerFace,editorPath,rails}) {
     ['10:12','Settings.st',-1],['10:08','Main.st',1],['10:02','Initial export · 3 ST files',-1]
   ];
   function frame(t) {
-    const diff=t>=12, expanded=t>=10, update=t>=8, saved=t>=6;
-    const syncing=t>=3&&t<6||t>=8&&t<10;
-    const pending=t>=2&&t<3;
-    const tone=syncing?'#54d8ec':pending?'#eeb969':green;
-    const phase=t<2?'Connected':t<3?'Save in VS Code':t<6?'Sync saved ST':t<8?'Check project save state':t<10?'Save in CODESYS':t<12?'Expand the latest entry':'Review the read-only diff';
+    // Leave two seconds of green at either side of the loop seam.
+    const pending=t>=2&&t<7, syncing=t>=7&&t<11, conflict=t>=11&&t<15;
+    const locked=t>=15&&t<18, offline=t>=18&&t<21;
+    const diff=t>=21, expanded=diff, update=diff, saved=t>=11;
+    const red='#ff817c';
+    const [tone,label,action,phase]=pending?['#eeb969','PENDING [1]','Build and save','Save in VS Code']
+      :syncing?['#54d8ec','SYNCING','Syncing…','Sync saved ST']
+      :conflict?[red,'CONFLICT [1]','Review conflicts','Review overlapping edits before applying']
+      :locked?['#ff934b','PLC UNKNOWN','Check environment','Writes pause while PLC status is unknown']
+      :offline?[muted,'OFFLINE','Open CODESYS project','Keep editing while Bridge is offline']
+      :[green,'SYNCED','Build and save',diff?'Review the read-only diff':'Connected'];
     rect(0,0,960,514,'#1d1e21');rect(0,0,328,514,'#191a1d');rect(327,0,1,514,border);
     text('CODESYS Anywhere: Project',14,24,fg,15,'Arial',600);
     text('Example.project',14,57,fg,16,'Arial',600);
@@ -50,24 +57,28 @@ function draw({facets,centerFace,editorPath,rails}) {
     text('Sync now',185,82,fg,14);
     path(editorPath,14,99,'#63b4eb',false,1.15,1.1);
     text('VS Code',39,114);
-    rect(111,108,99,1,tone);
+    if(offline){for(let x=111;x<210;x+=9)rect(x,108,5,1,tone);}
+    else rect(111,108,99,1,tone);
     const pulse=(t%5)/3.85;
-    if (pulse<1){
+    if (!offline&&pulse<1){
       const x=210-pulse*99;
       const grad=g.createLinearGradient(x-22,0,x+22,0);
       grad.addColorStop(0,tone+'00');grad.addColorStop(.5,tone);grad.addColorStop(1,tone+'00');
       rect(Math.max(111,x-22),107,Math.min(210,x+22)-Math.max(111,x-22),3,grad);
     }
-    dot(111,108,tone);dot(210,108,tone);
+    dot(111,108,tone);dot(210,108,tone,!offline);
     facets.forEach((d,i)=>path(d,221,97,fg,syncing&&Math.floor(t/.28)%7===i,1,.85));
-    path(centerFace,221,97,tone,true);
+    path(centerFace,221,97,offline?red:tone,true);
     text('CODESYS',250,114,fg,14);
-    const label=syncing?'SYNCING':pending?'PENDING [1]':'SYNCED';
-    path(syncing||pending?'M1 5h13l-3-3m3 9H1l3 3':'M2 8l4 4 8-9',57,126,tone);
-    const x=text(label,79,140,tone);
-    text(' · '+(saved&&t<8?'Project unsaved':'Project saved'),x,140);
+    const symbol=offline?'M2 8a6 6 0 1 0 12 0a6 6 0 1 0-12 0':locked||conflict?'M1 14L8 1l7 13ZM8 6v3m0 2v.5'
+      :syncing||pending?'M1 5h13l-3-3m3 9H1l3 3':'M2 8l4 4 8-9';
+    const detail=offline?' · Save state unknown':' · Project saved';
+    g.font='400 15px Arial';
+    const start=(327-g.measureText(label+detail).width-22)/2;
+    path(symbol,start,126,tone);
+    text(detail,text(label,start+22,140,tone),140);
     rect(14,152,299,29,syncing?'#383f50':'#247799');
-    text(syncing?'Syncing…':'Build and save',syncing?129:113,172,'#ffffff',15);
+    text(action,(327-g.measureText(action).width)/2,172,'#ffffff',15);
     text('Last build · STALE',110,202,'#eeb969',14);
     function heading(name,y,open=false){
       rect(0,y,327,1,border);
@@ -82,7 +93,7 @@ function draw({facets,centerFace,editorPath,rails}) {
     path(centerFace,rightRail-11,275,fg,true,22/24);
     text('Files',58,291,muted,13);text('Lines',218,291,muted,13);text('Time',280,291,muted,13);
     let y=312;
-    for(const [time,file,dir] of rows.slice(t>=10?0:saved?1:2)){
+    for(const [time,file,dir] of rows.slice(diff?0:saved?1:2)){
       if(y+12>452)break;
       if(expanded&&y===312) rect(0,y-12,327,25,'#303d56');
       for(const x of [leftRail,rightRail])rect(x-.5,y-12,1,25,'#526889');
@@ -111,20 +122,20 @@ function draw({facets,centerFace,editorPath,rails}) {
       const y=111+30*i;
       const changed=diff&&(i===3||i===4);
       if(changed)rect(328,y-22,632,30,i===3?'#512e39':'#203e35');
-      if(!diff&&(i===2&&t>=2&&t<8||i===3&&update))rect(328,y-22,632,30,'#273448');
+      if(!diff&&(i===2&&t>=2&&t<11||i===3&&update))rect(328,y-22,632,30,'#273448');
       text(changed?(i===3?'−':'+'):String(i+1-(diff&&i>4?1:0)),353,y,changed?(i===3?'#ff9caa':green):muted,15,mono);
       let left=395;
       for(const part of line.split(/(PROGRAM|END_VAR|VAR|INT|BOOL|UINT|REAL|FALSE|[0-9.]+)/g))
         left=text(part,left,y,/^(PROGRAM|VAR|END_VAR)$/.test(part)?'#c5a4fc':/^(INT|UINT|BOOL|REAL)$/.test(part)?'#63d6ea':/^[0-9.]|FALSE/.test(part)?'#ffb782':fg,17,mono);
     });
     rect(328,422,632,92,'#171b22');rect(328,422,632,1,border);
-    text('SAMPLE PROJECT     /     '+(diff?'03    HISTORY':update?'02    READ BACK':'01    EDIT & SYNC'),354,450,blue,12,'Arial',600);
-    for (let i=0;i<3;i++) rect(354+i*195,501,184,2,i<=(diff?2:update?1:0)?blue:border);
+    text('SAMPLE PROJECT     /     '+(diff?'03    HISTORY':saved?'02    SYNC STATES':'01    EDIT & SYNC'),354,450,blue,12,'Arial',600);
+    for (let i=0;i<3;i++) rect(354+i*195,501,184,2,i<=(diff?2:saved?1:0)?blue:border);
     text(phase,354,482,'#f0f3fa',23,'Arial',600);
     return canvas.toDataURL().split(',')[1];
   }
   const frames=[];
-  for(let i=0;i<150;i++)frames.push(frame(i/10));
+  for(let i=0;i<seconds*10;i++)frames.push(frame(i/10));
   document.body.textContent=frames.join('|');
 }
 
@@ -145,9 +156,11 @@ try {
   if(!editorPath || !centerFace || facets.length!==7 || rails.length!==2)
     throw Error('Update artwork for changed history header or rails');
   const html=join(temp,'frames.html');
-  writeFileSync(html,'<body style="display:none"><script>('+draw+')('+JSON.stringify({facets,centerFace,editorPath,rails})+')</script>');
+  writeFileSync(html,'<body style="display:none"><script>('+draw+')('+JSON.stringify({seconds,facets,centerFace,editorPath,rails})+')</script>');
   const browser=process.env.CHROME_BIN || (process.platform==='darwin'?'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome':'chromium');
   const dom=execFileSync(browser,['--headless','--disable-gpu','--disable-background-networking','--no-first-run','--user-data-dir='+join(temp,'profile'),'--dump-dom',pathToFileURL(html).href],{encoding:'utf8',maxBuffer:180000000});
+  const gifOnly=process.argv.includes('--gif-only');
+  if(!gifOnly){
   // Render the actual inspection template using only public, synthetic data.
   const bundle=buildSync({entryPoints:['packages/vscode-extension/src/ui/inspection.ts'],platform:'node',bundle:true,write:false}).outputFiles[0].text;
   const report={};
@@ -168,11 +181,12 @@ try {
   execFileSync(browser,['--headless','--disable-gpu','--disable-background-networking','--no-first-run',
     '--user-data-dir='+join(temp,'checks'),'--window-size=960,720','--hide-scrollbars',
     '--screenshot='+join(process.cwd(),output,'project-checks.png'),pathToFileURL(html).href]);
+  }
   const frames=dom.match(/<body[^>]*>([A-Za-z0-9+/=|]+)<\/body>/)?.[1].split('|');
-  if(frames?.length!==150)throw Error('Canvas export failed');
+  if(frames?.length!==seconds*10)throw Error('Canvas export failed');
   mkdirSync(output,{recursive:true});
   frames.forEach((png,i)=>writeFileSync(join(temp,i+'.png'),Buffer.from(png,'base64')));
-  for(const [index,name] of [[42,'sync-workbench'],[133,'dual-rail-history']])
+  if(!gifOnly) for(const [index,name] of [[82,'sync-workbench'],[223,'dual-rail-history']])
     writeFileSync(join(output,name+'.png'),Buffer.from(frames[index],'base64'));
   execFileSync('ffmpeg',['-v','error','-y','-framerate','10','-i',join(temp,'%d.png'),'-filter_complex',
     '[0:v]split[a][b];[a]palettegen[p];[b][p]paletteuse=dither=none:diff_mode=rectangle','-loop','0',join(output,'sync-and-review.gif')]);
