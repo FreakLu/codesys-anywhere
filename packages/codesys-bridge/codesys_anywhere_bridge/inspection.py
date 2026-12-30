@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
 """Offline, allow-listed ScriptEngine getters only. No expression evaluation."""
+from collections import deque
 import time
 import re
 
@@ -86,6 +87,16 @@ def library_details(node, path, section):
     if refs is None:
         refs = section.get(node, "get_libraries")
 
+    # A single deep vendor tree must not starve later direct references.
+    pending = deque()
+
+    def enqueue(refs, chain, ancestors):
+        for ref in refs:
+            if len(section.items) + len(pending) >= 256 or len(chain) >= 8:
+                section.issue("Dependency traversal limit")
+                return
+            pending.append((ref, chain, ancestors))
+
     def visit(ref, chain, ancestors):
         if len(section.items) >= 256 or len(chain) >= 8:
             section.issue("Dependency traversal limit")
@@ -138,15 +149,15 @@ def library_details(node, path, section):
             except Exception:
                 section.issue(label + ": parameter enumeration failed", True)
                 row["parameterStatus"] = "partial" if row["parameters"] else "error"
+        if len(section.items) + len(pending) >= 256:
+            section.issue("Dependency traversal limit")
+            return
         deps = section.get(ref, "get_dependencies")
-        for child in section.seq(deps, "dependencies"):
-            visit(child, trail, ancestors + [key])
-            if len(section.items) >= 256:
-                section.issue("Dependency traversal limit")
-                break
+        enqueue(section.seq(deps, "dependencies"), trail, ancestors + [key])
 
-    for ref in section.seq(refs, "references"):
-        visit(ref, [], [])
+    enqueue(section.seq(refs, "references"), [], [])
+    while pending:
+        visit(*pending.popleft())
 
 
 def read_task(node, path, section):

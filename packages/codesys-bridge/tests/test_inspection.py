@@ -69,3 +69,17 @@ class InspectionTest(unittest.TestCase):
         self.assertNotIn("12345", str(result))
         self.assertNotIn("private", str(result))
         self.assertEqual(result["status"], "partial")
+
+    def test_deep_first_reference_cannot_hide_later_parameter(self):
+        project, node = fixture()
+        def make(name, params):
+            return Obj(name=name, namespace=name, is_placeholder=False,
+                       managed_library=Obj(title=name, company="Test", version="1"),
+                       parameters=params, get_dependencies=lambda: [])
+        first = make("Wide", {})
+        first.get_dependencies = lambda: [make(str(n), {}) for n in range(300)]
+        node.references = [first, make("Selectable", {"Ports": 6})]
+        s = inspect_project(project, lambda o: o.name, True)["sections"]["libraries"]
+        self.assertEqual(len(s["items"]), 256)
+        self.assertEqual(s["items"][1]["parameters"][0]["referenceValue"], "6")
+        self.assertIn("Dependency traversal limit", s["issues"])
