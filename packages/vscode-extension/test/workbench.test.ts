@@ -148,7 +148,7 @@ it('offers a reviewed Git exception only for the exact reported repository',()=>
 });
 
 it('distinguishes Git waiting, structural review and interrupted writes without advertising a build',()=>{
-  for(const [reason,action] of [['busy',''],['conflict','workbench.view.scm'],['review','syncNow'],['interrupted','syncNow']] as const){
+  for(const [reason,action] of [['busy',''],['baseline','syncNow'],['conflict','workbench.view.scm'],['review','syncNow'],['interrupted','syncNow']] as const){
     const snap:TelemetryViewSnapshot={...base,state:{...state,syncState:'git_paused',gitPause:{reason}}};
     expect(primaryAction(snap)[0]).toBe(action);
     expect(renderTelemetryHtml(snap)).not.toContain('Build and save');

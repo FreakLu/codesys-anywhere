@@ -1,3 +1,4 @@
+import {saveRuntimeState} from '../src/config/workspaceConfig';
 import {execFileSync} from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -461,6 +462,55 @@ describe('ThreeWaySyncEngine & AutoSyncScheduler', () => {
     await engine.sync({automatic:true});
     expect(current()).toContain('original');
   },20000);
+
+  it('detects unmerged entries on startup and resumes without an ST event',async()=>{
+    const {engine,git,edit,current}=await gitFixture();
+    git('switch','-c','other');
+    edit('// other');
+    git('commit','-am','other');
+    git('switch','trunk');
+    edit('// trunk');
+    git('commit','-am','trunk');
+    expect(()=>git('merge','other')).toThrow();
+    const scheduler=new AutoSyncScheduler(engine);
+    expect(engine.presentationState().gitPause?.reason).toBe('conflict');
+    await scheduler.poll();
+    expect(engine.getState().syncState).toBe('synced');
+    edit('// resolved');
+    git('add','src');
+    expect(engine.presentationState().gitPause?.reason).toBe('busy');
+    await scheduler.poll();
+    expect(current()).toContain('original');
+    git('commit','-m','resolved');
+    await scheduler.poll();
+    expect(current()).toContain('resolved');
+    expect(engine.presentationState().syncState).toBe('synced');
+    scheduler.dispose();
+  },15000);
+
+  it('quarantines legacy baseline markers until a verified manual repair',async()=>{
+    const {engine,transport,edit,ws,file,current}=await gitFixture();
+    const markers='<<<<<<< HEAD\n// A\n=======\n// B\n>>>>>>> other';
+    edit(markers);
+    const raw=fs.readFileSync(file,'utf8');
+    const obj=[...transport.objects.values()][0];
+    obj.implementation=markers;
+    const sha=engine.gitStore.updatePartialBaseline(new Map([['src/App/Main.st',raw]]),
+      {timestamp:new Date().toISOString()});
+    saveRuntimeState(ws,{...engine.getState(),baseCommitSha:sha});
+    expect(engine.presentationState().gitPause?.reason).toBe('markers');
+    edit('// resolved');
+    expect(engine.presentationState().gitPause?.reason).toBe('baseline');
+    await expect(engine.sync({automatic:true})).rejects.toThrow(/GIT_PAUSED\/baseline/);
+    expect(current()).toBe(markers);
+    obj.implementation='// independent edit';
+    await expect(engine.sync()).rejects.toThrow(/GIT_PAUSED\/baseline/);
+    expect(engine.gitStore.getBaselineCommitSha()).toBe(sha);
+    obj.implementation=markers;
+    await engine.sync();
+    expect(current()).toContain('// resolved');
+    expect(engine.presentationState().syncState).toBe('synced');
+  },15000);
 
   it.each([false,true])('resumes after Git resolution, separate IDE edit = %s',async(diverged)=>{
     const {engine,git,edit,base,current,transport,file}=await gitFixture();
