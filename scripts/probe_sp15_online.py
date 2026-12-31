@@ -29,6 +29,48 @@ def describe(contract):
     return result
 
 
+def inspect_identity(report, apps, contract, project, empty_guid):
+    """Compare a single manual simulation login without exposing identifiers."""
+    report["stage"] = "no_active_application"
+    if project is None:
+        return
+    active = project.active_application
+    if active is None:
+        return
+    active_guid = str(active.guid).strip("{}").lower()
+    if not active_guid or active_guid == str(empty_guid):
+        return
+    report["stage"] = "device_unresolved"
+    devices = [node for node in project.get_children(False)
+               if any(str(child.guid).strip("{}").lower() == active_guid
+                      for child in node.get_children(True))]
+    if len(devices) != 1:
+        return
+    # On SP15 this is a method, not a property named simulation_mode.
+    mode = devices[0].get_simulation_mode()
+    report["simulation"] = mode if isinstance(mode, bool) else None
+    if mode is not True:
+        report["stage"] = "simulation_not_confirmed"
+        return
+    if apps.Length != 1:
+        report["stage"] = "no_login" if apps.Length == 0 else "ambiguous_login"
+        return
+
+    report["stage"] = "check_identity"
+    def read(name):
+        return contract.GetProperty(name).GetValue(apps[0], None)
+
+    matches = str(read("ApplicationGuid")).strip("{}").lower() == active_guid
+    report["applicationMatches"] = matches
+    if not matches:
+        report["stage"] = "application_mismatch"
+        return
+    report["loggedIn"] = bool(read("IsLoggedIn"))
+    report["sessionPresent"] = report["loggedIn"] and int(read("ApplicationSessionId")) > 0
+    # A match alone neither proves program equivalence nor authorizes a variable read.
+    report["stage"] = "identity_matched" if report["sessionPresent"] else "session_unconfirmed"
+
+
 def probe(report):
     import clr
     import System
@@ -78,11 +120,12 @@ def probe(report):
     if apps is None:
         return
     report["loginCount"] = int(apps.Length)
-    report["stage"] = "metadata_only"
+    from scriptengine import projects
+    inspect_identity(report, apps, app, projects.primary, System.Guid.Empty)
 
 
 def main():
-    report = {"stage": "requires_sp15_ide", "targetVerified": False}
+    report = {"stage": "requires_sp15_ide", "variableReadAuthorized": False}
     if sys.platform == "cli":
         try:
             probe(report)
