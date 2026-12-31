@@ -87,3 +87,58 @@ export function summarizeSamples(
     events,
   };
 }
+
+function record(value: unknown): value is Record<string, unknown> {
+  return !!value && typeof value === 'object' && !Array.isArray(value);
+}
+
+function milliseconds(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0;
+}
+
+/** Decode only the selected signal. Missing scheduled slots always break continuity,
+ * even if the caller chooses a more permissive wall-time gap threshold. */
+export function summarizeCapture(input: unknown, variable: string, kind: 'number' | 'bool', gapMs: number) {
+  if (!record(input)) throw Error('Invalid capture');
+  const { durationMs, elapsedMs, intervalMs, endReason, missedSlots, frames } = input;
+  if (!milliseconds(durationMs) || !Number.isInteger(durationMs) || durationMs > 60000 ||
+      !milliseconds(intervalMs) || !Number.isInteger(intervalMs) || intervalMs < 1 || intervalMs > durationMs ||
+      !milliseconds(elapsedMs) || elapsedMs > durationMs || !Number.isSafeInteger(missedSlots) ||
+      typeof endReason !== 'string' || !/^[a-zA-Z_]{1,64}$/.test(endReason) ||
+      (endReason === 'complete' && elapsedMs !== durationMs) ||
+      !Array.isArray(frames) || frames.length > 1000 || durationMs > intervalMs * 1000)
+    throw Error('Invalid capture metadata');
+
+  const points: MonitorSample[] = [];
+  let next = 0, previousEnd = 0;
+  const fill = (until: number) => {
+    while (next < until) points.push({ timeMs: next++ * intervalMs, value: null });
+  };
+  for (const frame of frames) {
+    if (!record(frame)) throw Error('Invalid capture frame');
+    const { slot, timeMs, readMs, values } = frame;
+    if (typeof slot !== 'number' || !Number.isInteger(slot) || slot < next ||
+        !milliseconds(timeMs) || !milliseconds(readMs) || timeMs < previousEnd ||
+        Math.floor(timeMs / intervalMs) !== slot || timeMs + readMs > elapsedMs ||
+        timeMs + readMs >= durationMs || !record(values) || !Object.hasOwn(values, variable))
+      throw Error('Invalid capture timing or missing selected signal');
+    const value = values[variable];
+    if (value !== null && typeof value !== 'boolean' && typeof value !== 'number')
+      throw Error('Invalid signal value');
+    fill(slot);
+    points.push({ timeMs, value });
+    next = slot + 1;
+    previousEnd = timeMs + readMs;
+  }
+  fill(Math.ceil(elapsedMs / intervalMs));
+  if (points.length - frames.length !== missedSlots) throw Error('Inconsistent missed slot count');
+  const { summary, events } = summarizeSamples(points, kind, gapMs);
+  return {
+    summary: {
+      ...summary,
+      status: endReason !== 'complete' && summary.valid ? 'partial' : summary.status,
+      capture: { durationMs, elapsedMs, intervalMs, endReason, missedSlots, receivedFrames: frames.length },
+    },
+    events,
+  };
+}

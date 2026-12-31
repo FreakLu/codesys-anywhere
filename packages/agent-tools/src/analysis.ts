@@ -11,6 +11,7 @@ import {
   readEvidenceRows,
   signalSamples,
   summarizeSamples,
+  summarizeCapture,
   traceIndex,
 } from '@codesys-anywhere/core';
 
@@ -98,7 +99,7 @@ const commands = [
   [
     'summarize-samples',
     'summarize_samples',
-    'Summarize one exact signal from offline time,signal,value CSV in .codesys-anywhere/evidence/. ' +
+    'Summarize one exact signal from offline time,signal,value CSV or .capture.json (ms only) in .codesys-anywhere/evidence/. ' +
       'Choose time unit ms or s, kind bool (true/false or 1/0) or number, and maximum gap in ms. ' +
       'Blank values break continuity. Pagination applies only to edge intervals and gaps.',
     'file! variable! kind! unit! gap-ms!',
@@ -192,8 +193,15 @@ export async function analyze(command: string, workspace: string, args: Record<s
     };
   }
   if (command === 'summarize-samples') {
-    if (!/\.csv$/i.test(file)) throw Error('Sample summaries require time,signal,value CSV');
     const kind = args.kind === 'bool' ? 'bool' : 'number';
+    if (/\.capture\.json$/i.test(file)) {
+      if (args.unit !== 'ms') throw Error('Capture time unit must be ms');
+      const folder = safeSourceRoot(workspace, path.join(workspace, '.codesys-anywhere', 'evidence'));
+      const capture = JSON.parse(fs.readFileSync(safeFile(folder, file, /\.capture\.json$/i), 'utf8'));
+      const { summary, events } = summarizeCapture(capture, String(args.variable), kind, Number(args['gap-ms']));
+      return page(events, 'offline capture', { file, variable: args.variable, timeUnit: 'ms', summary });
+    }
+    if (!/\.csv$/i.test(file)) throw Error('Expected time,signal,value CSV or .capture.json');
     const samples = signalSamples(readEvidenceRows(workspace, file), String(args.variable), kind,
       args.unit === 's' ? 's' : 'ms');
     const { summary, events } = summarizeSamples(samples, kind, Number(args['gap-ms']));

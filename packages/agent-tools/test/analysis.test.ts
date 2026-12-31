@@ -126,6 +126,30 @@ it('summarizes one offline CSV signal identically via CLI and MCP without bridgi
   await expect(query('summarize-samples', { ...args, variable: 'XX' })).rejects.toThrow(/line 5/);
   await expect(query('summarize-samples', { ...args, file: '../signal.csv' })).rejects.toThrow();
 });
+it('preserves missed capture slots, cancellation and signal scope in offline summaries', async () => {
+  const dir = path.join(ws, '.codesys-anywhere/evidence');
+  fs.mkdirSync(dir, { recursive: true });
+  const file = 'partial.capture.json';
+  const capture = {
+    durationMs: 1000, elapsedMs: 501, intervalMs: 250, endReason: 'cancelled', missedSlots: 1,
+    frames: [
+      { slot: 0, timeMs: 0, readMs: 10, values: { X: false, Other: 12345 } },
+      { slot: 2, timeMs: 500, readMs: 1, values: { X: true, Other: 54321 } },
+    ],
+  };
+  const args = { file, variable: 'X', kind: 'bool', unit: 'ms', 'gap-ms': 1000 };
+  fs.writeFileSync(path.join(dir, file), JSON.stringify(capture));
+  const result = await query('summarize-samples', args);
+  expect(result.summary).toMatchObject({
+    changes: 0, missing: 1, status: 'partial', capture: { endReason: 'cancelled', receivedFrames: 2 },
+  });
+  expect(result.items).toEqual([{ kind: 'gap', previousValidMs: 0, nextValidMs: 500, missing: 1 }]);
+  expect(JSON.stringify(result)).not.toContain('Other');
+  await expect(query('summarize-samples', { ...args, variable: 'missing' })).rejects.toThrow();
+  capture.frames[1].slot = 9999999;
+  fs.writeFileSync(path.join(dir, file), JSON.stringify(capture));
+  await expect(query('summarize-samples', args)).rejects.toThrow();
+});
 it('retains zero and missing samples separately', async () => {
   fs.mkdirSync(path.join(ws, '.codesys-anywhere/evidence'), { recursive: true });
   fs.writeFileSync(
