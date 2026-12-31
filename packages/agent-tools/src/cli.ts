@@ -239,7 +239,7 @@ export async function runCli(
         if(analysisTools.some(t=>t.command===command)){
           if(positionals.length) throw Error('Use named flags for analysis commands.');
           const args=Object.fromEntries(Object.entries(flags).filter(([k])=>k!=='json').map(([k,v])=>
-            [k,['depth','offset','limit','start'].includes(k)&&typeof v==='string'?Number(v):v]));
+            [k,['depth','offset','limit','start','gap-ms'].includes(k)&&typeof v==='string'?Number(v):v]));
           payload=await analyze(command,workspace,args);
           break;
         }

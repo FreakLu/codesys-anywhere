@@ -102,6 +102,30 @@ it('rejects untrusted paths and non-ST files', async () => {
     await expect(query('variables')).rejects.toThrow();
   }
 });
+it('summarizes one offline CSV signal identically via CLI and MCP without bridging missing values', async () => {
+  const dir = path.join(ws, '.codesys-anywhere/evidence');
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, 'signal.csv'),
+    'time,signal,value\n0,X,0\n0.1,X,TRUE\n0.2,X,\n0.21,XX,private\n0.3,X,0\n');
+  const args = { file: 'signal.csv', variable: 'X', kind: 'bool', unit: 's', 'gap-ms': 150, limit: 1 };
+  const reply: any = await new CodesysMcpServer(ws).handleJsonRpcMessage({
+    id: 4, jsonrpc: '2.0', method: 'tools/call',
+    params: { name: 'codesys_summarize_samples', arguments: args },
+  });
+  const data = JSON.parse(reply.result.content[0].text);
+  let stdout = '';
+  const flags = Object.entries(args).flatMap(([key, value]) => ['--' + key, String(value)]);
+  expect(await runCli(['summarize-samples', '--workspace', ws, ...flags, '--json'], {
+    stdout: (s) => (stdout = s), stderr: () => {},
+  })).toBe(0);
+  expect(JSON.parse(stdout).data.summary).toEqual(data.summary);
+  expect(data.summary).toMatchObject({ valid: 3, gaps: 1, edges: { rising: 1, falling: 0 } });
+  expect(data.items).toEqual([{ kind: 'rising', afterMs: 0, byMs: 100 }]);
+  expect(data.nextOffset).toBe(1);
+  expect(stdout).not.toContain('private');
+  await expect(query('summarize-samples', { ...args, variable: 'XX' })).rejects.toThrow(/line 5/);
+  await expect(query('summarize-samples', { ...args, file: '../signal.csv' })).rejects.toThrow();
+});
 it('retains zero and missing samples separately', async () => {
   fs.mkdirSync(path.join(ws, '.codesys-anywhere/evidence'), { recursive: true });
   fs.writeFileSync(

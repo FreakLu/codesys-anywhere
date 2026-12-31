@@ -8,6 +8,7 @@ import {
   indexSources,
   safeFile,
   safeSourceRoot,
+  summarizeSamples,
   traceIndex,
 } from '@codesys-anywhere/core';
 
@@ -92,6 +93,14 @@ const commands = [
     'Read offline time,signal,value CSV or candump log under workspace .codesys-anywhere/evidence/.',
     'file! query',
   ],
+  [
+    'summarize-samples',
+    'summarize_samples',
+    'Summarize one exact signal from offline time,signal,value CSV in .codesys-anywhere/evidence/. ' +
+      'Choose time unit ms or s, kind bool (true/false or 1/0) or number, and maximum gap in ms. ' +
+      'Blank values break continuity. Pagination applies only to edge intervals and gaps.',
+    'file! variable! kind! unit! gap-ms!',
+  ],
 ] as const;
 const string = { type: 'string', minLength: 1 };
 const fields: Record<string, object> = {
@@ -99,6 +108,9 @@ const fields: Record<string, object> = {
   depth: { type: 'integer', minimum: 1, maximum: 8 },
   start: { type: 'integer', minimum: 1 },
   query: { type: 'string' },
+  kind: { type: 'string', enum: ['bool', 'number'] },
+  unit: { type: 'string', enum: ['ms', 's'] },
+  'gap-ms': { type: 'integer', minimum: 1 },
 };
 export const analysisTools = commands.map(([command, suffix, description, options]) => {
   const keys = options.split(' ');
@@ -170,6 +182,22 @@ function history(workspace: string, file: string) {
   });
 }
 
+function sampleNumber(text: string, row: number) {
+  const value = Number(text);
+  if (!/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/.test(text) ||
+      !Number.isFinite(value) || (Number.isInteger(value) && !Number.isSafeInteger(value)))
+    throw Error('Expected a finite, safely representable number at line ' + row);
+  return value;
+}
+
+function sampleValue(text: string | null, kind: 'bool' | 'number', row: number) {
+  if (text === null) return null;
+  if (kind === 'number') return sampleNumber(text, row);
+  if (/^(true|1)$/i.test(text)) return true;
+  if (/^(false|0)$/i.test(text)) return false;
+  throw Error('Expected true, false, 1 or 0 at line ' + row);
+}
+
 export async function analyze(command: string, workspace: string, args: Record<string, unknown>) {
   const tool = analysisTools.find((t) => t.command === command)!;
   for (const k of tool.inputSchema.required) if (!(k in args)) throw Error('Missing ' + k);
@@ -216,6 +244,22 @@ export async function analyze(command: string, workspace: string, args: Record<s
       items,
       nextOffset: offset + items.length < found.length ? offset + items.length : null,
     };
+  }
+  if (command === 'summarize-samples') {
+    if (!/\.csv$/i.test(file)) throw Error('Sample summaries require time,signal,value CSV');
+    const kind = args.kind === 'bool' ? 'bool' : 'number';
+    const scale = args.unit === 's' ? 1000 : 1;
+    const samples = history(workspace, file)
+      .filter(({ signal }) => signal === args.variable)
+      .map(({ time, value, row }) => ({
+        timeMs: sampleNumber(time.trim(), row) * scale,
+        value: sampleValue(value, kind, row),
+      }));
+    if (!samples.length) throw Error('No matching signal in CSV');
+    const { summary, events } = summarizeSamples(samples, kind, Number(args['gap-ms']));
+    return page(events, 'offline CSV', {
+      file, variable: args.variable, inputTimeUnit: args.unit, timeUnit: 'ms', summary,
+    });
   }
   if (command === 'history')
     return page(history(workspace, file), 'user export', { file, order: 'file order, time as supplied' });
