@@ -8,6 +8,8 @@ import {
   indexSources,
   safeFile,
   safeSourceRoot,
+  readEvidenceRows,
+  signalSamples,
   summarizeSamples,
   traceIndex,
 } from '@codesys-anywhere/core';
@@ -142,62 +144,6 @@ function workspaceIndex(workspace: string) {
   );
 }
 
-function history(workspace: string, file: string) {
-  const folder = safeSourceRoot(workspace, path.join(workspace, '.codesys-anywhere', 'evidence'));
-  const lines = fs
-    .readFileSync(safeFile(folder, file, /\.(csv|log)$/i), 'utf8')
-    .replace(/^\uFEFF/, '')
-    .split(/\r?\n/);
-  const csv = /\.csv$/i.test(file);
-  if (csv && lines.shift()?.trim() !== 'time,signal,value')
-    throw Error('Expected time,signal,value CSV header');
-  const previous = new Map<string, { value: string | null; time: string }>();
-  return lines.flatMap((line, i) => {
-    if (!line.trim()) return [];
-    const row = i + (csv ? 2 : 1);
-    const parts = csv
-      ? line.split(',')
-      : line.match(/^\((\d+(?:\.\d+)?)\)\s+(\S+)\s+([a-f0-9]{3}|[a-f0-9]{8})#((?:[a-f0-9]{2}){0,8})$/i);
-    if (!parts || (csv && (parts.length !== 3 || !parts[0].trim() || !parts[1].trim() || line.includes('"'))))
-      throw Error('Unsupported evidence format at line ' + row);
-    const time = csv ? parts[0] : parts[1],
-      signal = csv ? parts[1] : parts[2] + ':' + parts[3];
-    const value = csv ? parts[2].trim() || null : parts[4];
-    const last = previous.get(signal);
-    previous.set(signal, { value, time });
-    const delta =
-      last && Number.isFinite(Number(time)) && Number.isFinite(Number(last.time))
-        ? Number(time) - Number(last.time)
-        : null;
-    return [
-      {
-        row,
-        time,
-        signal,
-        value,
-        delta,
-        changed: last?.value == null || value == null ? null : last.value !== value,
-      },
-    ];
-  });
-}
-
-function sampleNumber(text: string, row: number) {
-  const value = Number(text);
-  if (!/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/.test(text) ||
-      !Number.isFinite(value) || (Number.isInteger(value) && !Number.isSafeInteger(value)))
-    throw Error('Expected a finite, safely representable number at line ' + row);
-  return value;
-}
-
-function sampleValue(text: string | null, kind: 'bool' | 'number', row: number) {
-  if (text === null) return null;
-  if (kind === 'number') return sampleNumber(text, row);
-  if (/^(true|1)$/i.test(text)) return true;
-  if (/^(false|0)$/i.test(text)) return false;
-  throw Error('Expected true, false, 1 or 0 at line ' + row);
-}
-
 export async function analyze(command: string, workspace: string, args: Record<string, unknown>) {
   const tool = analysisTools.find((t) => t.command === command)!;
   for (const k of tool.inputSchema.required) if (!(k in args)) throw Error('Missing ' + k);
@@ -248,21 +194,15 @@ export async function analyze(command: string, workspace: string, args: Record<s
   if (command === 'summarize-samples') {
     if (!/\.csv$/i.test(file)) throw Error('Sample summaries require time,signal,value CSV');
     const kind = args.kind === 'bool' ? 'bool' : 'number';
-    const scale = args.unit === 's' ? 1000 : 1;
-    const samples = history(workspace, file)
-      .filter(({ signal }) => signal === args.variable)
-      .map(({ time, value, row }) => ({
-        timeMs: sampleNumber(time.trim(), row) * scale,
-        value: sampleValue(value, kind, row),
-      }));
-    if (!samples.length) throw Error('No matching signal in CSV');
+    const samples = signalSamples(readEvidenceRows(workspace, file), String(args.variable), kind,
+      args.unit === 's' ? 's' : 'ms');
     const { summary, events } = summarizeSamples(samples, kind, Number(args['gap-ms']));
     return page(events, 'offline CSV', {
       file, variable: args.variable, inputTimeUnit: args.unit, timeUnit: 'ms', summary,
     });
   }
   if (command === 'history')
-    return page(history(workspace, file), 'user export', { file, order: 'file order, time as supplied' });
+    return page(readEvidenceRows(workspace, file), 'user export', { file, order: 'file order, time as supplied' });
   const engine = new ThreeWaySyncEngine(workspace);
   if (command === 'source') {
     const root = safeSourceRoot(workspace, engine.getSourceRoot());

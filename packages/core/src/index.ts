@@ -17,3 +17,4 @@ export * from './diagnostics/projectDiagnosis';
 export * from './diagnostics/sourceIndex';
 export {GitPaused, type GitPause, type StructureReview} from './git/worktreeGuard';
 export * from './diagnostics/monitorSamples';
+export * from './diagnostics/sampleEvidence';
