@@ -65,10 +65,19 @@ def inspect_identity(report, apps, contract, project, empty_guid):
     if not matches:
         report["stage"] = "application_mismatch"
         return
-    report["loggedIn"] = bool(read("IsLoggedIn"))
-    report["sessionPresent"] = report["loggedIn"] and int(read("ApplicationSessionId")) > 0
-    # A match alone neither proves program equivalence nor authorizes a variable read.
-    report["stage"] = "identity_matched" if report["sessionPresent"] else "session_unconfirmed"
+    report["loggedIn"] = read("IsLoggedIn") is True
+    if not report["loggedIn"]:
+        report["stage"] = "session_unconfirmed"
+        return
+
+    # SP15 simulation can report a negative session ID and empty build IDs
+    # even when a matching application is logged in. Do not infer freshness.
+    sid = int(read("ApplicationSessionId"))
+    report["sessionIdKind"] = "negative" if sid < 0 else "positive" if sid > 0 else "zero"
+    for name in ("CodeId", "DataId"):
+        value = read(name)
+        report[name[0].lower() + name[1:] + "Set"] = value is not None and value != empty_guid
+    report["stage"] = "application_matched"
 
 
 def probe(report):
@@ -125,7 +134,7 @@ def probe(report):
 
 
 def main():
-    report = {"stage": "requires_sp15_ide", "variableReadAuthorized": False}
+    report = {"stage": "requires_sp15_ide", "programVerified": False, "variableReadAuthorized": False}
     if sys.platform == "cli":
         try:
             probe(report)
