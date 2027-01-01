@@ -19,6 +19,7 @@ class SimulationJob(object):
         self.task = None
         self.error = None
         self.closed = False
+        self.delivered = False
         observed = reader.observe()
         self.armed_at = clock()
         self.grant = ReadGrant(observed, NAMES, "capture", self.armed_at, 60000)
@@ -36,39 +37,33 @@ class SimulationJob(object):
         except Exception:
             self.error = "SESSION_RECHECK_FAILED"
 
+    def start_local(self):
+        """Only the IDE entry point can start sampling. Prime inside ScriptEngine."""
+        _require(not self.closed and self.task is None, "GRANT_UNAVAILABLE")
+        self.task = Capture(self.grant, NAMES, 10000, 250, self.clock,
+                            self.reader.observe, self.reader.read)
+        self.tick()
+
     def tick(self):
-        if self.closed:
-            return
-        if self.task is None:
-            if self.clock() - self.armed_at >= 45000:
+        if not self.closed and self.task is not None:
+            self.task.tick()
+            if self.task.reason:
                 self.close()
-            return
-        self.task.tick()
-        if self.task.reason:
-            self.close()
 
     def request(self, action, params):
         if action == "capture_simulation":
-            _require(not self.closed and self.task is None, "GRANT_UNAVAILABLE")
+            _require(self.task is not None and not self.job_id, "GRANT_UNAVAILABLE")
             _require(params == {"arm": self.arm}, "GRANT_SCOPE_MISMATCH")
-            try:
-                observed = self.reader.observe()
-                now = self.clock()
-                _require(now - self.armed_at < 45000, "GRANT_EXPIRED")
-                self.grant.check(observed, NAMES, "capture", now)
-                self.task = Capture(self.grant, NAMES, 10000, 250, self.clock,
-                                    self.reader.observe, self.reader.read)
-                self.job_id = str(uuid.uuid4())
-                return {"jobId": self.job_id}
-            except Exception:
-                self.close()
-                raise
+            _require(0 <= self.clock() - self.armed_at < 45000, "GRANT_EXPIRED")
+            self.job_id = str(uuid.uuid4())
+            return {"jobId": self.job_id}
         _require(action in ("poll_simulation", "cancel_simulation"), "UNKNOWN_ACTION")
         _require(self.task is not None and params == {"jobId": self.job_id}, "UNKNOWN_CAPTURE")
         if action == "cancel_simulation":
             self.close()
         if not self.closed:
-            return {"state": "running"}
+            return {"state": "running", "capture": self.task.preview()}
+        self.delivered = True
         _require(self.task.reason in ("complete", "cancelled", "read_timeout"), self.task.reason)
         _require(not self.error, self.error)
         return {"state": "finished", "capture": self.task.result()}
@@ -89,7 +84,7 @@ class SimulationBridge(CodesysBridge):
             return
         atomic_write_json(self.heartbeat_path, {
             "timestamp": time.time(), "writeCompatible": False,
-            "simulationArm": None if self.job.closed or self.job.task else self.job.arm,
+            "simulationArm": None if self.job.job_id or now - self.job.armed_at >= 45000 else self.job.arm,
         })
         self.next_beat = now + 1000
 
@@ -112,7 +107,7 @@ class SimulationBridge(CodesysBridge):
 
 
 def arm_simulation(folder, projects, system, online):
-    """Call only from the local IDE. Allow 45 s to begin and 15 s to collect."""
+    """Call only from the local IDE. Start one capture and allow 45 s for a client to claim it."""
     import clr
     import System
     clr.AddReference("System.Windows.Forms")
@@ -131,29 +126,34 @@ def arm_simulation(folder, projects, system, online):
     bridge.arm(clock)
     timer = Timer()
     timer.Interval = 50
-    state = {"busy": False, "stop": None}
+    state = {"busy": False, "stop": bridge.job.armed_at + 45000}
 
     def stop():
+        bridge.next_beat = 0
+        bridge.job.arm = None
         timer.Stop()
         bridge.job.close()
         timer.Dispose()
         domain.SetData(slot, None)
+        bridge.write_heartbeat()
 
     def tick(sender, args):
         if state["busy"]:
             return
         state["busy"] = True
         try:
-            if state["stop"] is not None and clock() >= state["stop"]:
+            if clock() >= state["stop"]:
                 stop()
                 return
-            bridge.process_pending_requests(max_requests=1)
             bridge.job.tick()
-            if bridge.job.closed and state["stop"] is None:
-                if bridge.job.task is None:
-                    stop()
-                    return
-                state["stop"] = clock() + 15000
+            bridge.process_pending_requests(max_requests=1)
+            if bridge.job.delivered:
+                stop()
+                return
+            if bridge.job.job_id and not state.get("claimed"):
+                state["claimed"] = True
+                state["stop"] = clock() + 20000
+                bridge.next_beat = 0
         except Exception:
             stop()
             raise
@@ -161,9 +161,10 @@ def arm_simulation(folder, projects, system, online):
             state["busy"] = False
 
     timer.Tick += tick
-    bridge.write_heartbeat()
     domain.SetData(slot, timer)
     try:
+        bridge.job.start_local()
+        bridge.write_heartbeat()
         timer.Start()
     except Exception:
         stop()

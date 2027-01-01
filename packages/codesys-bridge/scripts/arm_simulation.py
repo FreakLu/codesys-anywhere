@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Manually run from the SP15 simulation IDE to authorize one 10 s capture.
+"""Manually run from the SP15 simulation IDE to start one 10 s capture immediately.
 Deploy alongside codesys_anywhere_bridge under .codesys-anywhere/bridge/.
 Never launch from the normal daemon or a queue request.
 """

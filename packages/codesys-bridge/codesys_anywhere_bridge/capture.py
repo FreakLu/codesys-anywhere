@@ -103,10 +103,14 @@ class Capture(object):
 
     def result(self):
         _require(self.reason is not None, "CAPTURE_IN_PROGRESS")
+        return self.preview()
+
+    def preview(self):
+        """Only completed, post-checked batches are visible between ticks."""
         elapsed = min(self._duration, self._previous - self._start)
         slots = int(math.ceil(elapsed / self._interval))
         if self._frames:
             slots = max(slots, self._frames[-1]["slot"] + 1)
         return {"durationMs": self._duration, "elapsedMs": elapsed,
-                "intervalMs": self._interval, "endReason": self.reason,
-                "missedSlots": slots - len(self._frames), "frames": self._frames}
+                "intervalMs": self._interval, "endReason": self.reason or "running",
+                "missedSlots": slots - len(self._frames), "frames": list(self._frames)}

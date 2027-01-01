@@ -27,18 +27,33 @@ class TestSimulation(unittest.TestCase):
         self.released += 1
 
     def start(self):
+        self.job.start_local()
         return self.job.request("capture_simulation", {"arm": self.job.arm})
 
     def test_one_window(self):
         with self.assertRaises(AgentError):
+            self.job.request("capture_simulation", {"arm": self.job.arm})
+        self.job.start_local()
+        with self.assertRaises(AgentError):
             self.job.request("capture_simulation", {"arm": self.job.arm, "names": ["Other.X"]})
-        token = self.start()
+        token = self.job.request("capture_simulation", {"arm": self.job.arm})
+        partial = self.job.request("poll_simulation", token)["capture"]
+        self.assertEqual(partial["endReason"], "running")
         for self.now in range(0, 10100, 50):
             self.job.tick()
         result = self.job.request("poll_simulation", token)["capture"]
         self.assertEqual((len(result["frames"]), result["missedSlots"], self.released), (40, 0, 1))
         with self.assertRaises(AgentError):
-            self.start()
+            self.job.request("capture_simulation", {"arm": self.job.arm})
+        self.assertEqual(len(partial["frames"]), 1)
+
+    def test_late_claim_never_restarts_capture(self):
+        self.job.start_local()
+        self.now = 10000
+        self.job.tick()
+        token = self.job.request("capture_simulation", {"arm": self.job.arm})
+        result = self.job.request("poll_simulation", token)
+        self.assertEqual((result["state"], self.reads), ("finished", 1))
 
     def test_identity_loss_blocks_result(self):
         token = self.start()
@@ -54,8 +69,9 @@ class TestSimulation(unittest.TestCase):
         token = self.start()
         self.job.request("cancel_simulation", token)
         self.job.tick()
-        self.assertEqual((self.reads, self.released), (0, 1))
+        self.assertEqual((self.reads, self.released), (1, 1))
         other = SimulationJob(self, lambda: self.now)
+        other.start_local()
         self.now = 45000
         with self.assertRaises(AgentError):
             other.request("capture_simulation", {"arm": other.arm})
