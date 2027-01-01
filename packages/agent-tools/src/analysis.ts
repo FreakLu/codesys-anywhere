@@ -30,8 +30,10 @@ const commands = [
     'signals!'],
   ['watch-sample', 'watch_sample',
     'Collect 1–30 seconds (default 10) of fresh SP15 simulation data. Supply 1–8 comma-separated names from watch_signals. ' +
-      'Returns aligned rows, nulls for missed slots, statistics and edge intervals. Reuses a shared Watch or releases its own subscription. May request IDE approval.',
-    'signals! seconds'],
+      'Returns aligned rows, nulls for missed slots, statistics and edge intervals. Reuses a shared Watch or releases its own subscription. May request IDE approval. ' +
+      'Only when requested, set evidence to csv to save under .codesys-anywhere/evidence for Open offline sample chart. ' +
+      'Optional scope (saved ST object or file) includes candidate write sites for a single signal.',
+    'signals! seconds evidence scope'],
   [
     'watch-history',
     'watch_history',
@@ -157,6 +159,7 @@ const string = { type: 'string', minLength: 1 };
 const fields: Record<string, object> = {
   'from-ms': { type: 'integer', minimum: 0 },
   'to-ms': { type: 'integer', minimum: 250 },
+  evidence: {type: 'string', enum: ['csv']},
   seconds: { type: 'integer', minimum: 1, maximum: 1800 },
   direction: { type: 'string', enum: ['upstream', 'downstream'] },
   depth: { type: 'integer', minimum: 1, maximum: 8 },
@@ -248,16 +251,7 @@ export async function analyze(command: string, workspace: string, args: Record<s
     )
       throw Error('Invalid ' + k);
   }
-  if (command === 'watch-sample' || command === 'watch-snapshot')
-    return sampleLiveWatch(workspace, String(args.signals).split(',').map(n => n.trim()),
-      command === 'watch-sample' ? Number(args.seconds ?? 10) : undefined);
-  if (command === 'watch-history') {
-    const bounded = 'from-ms' in args || 'to-ms' in args;
-    if (bounded && ('seconds' in args || !('from-ms' in args && 'to-ms' in args)))
-      throw Error('Use seconds or a pair of from-ms and to-ms');
-    if (args.scope && !args.variable) throw Error('Specify a Watch variable for source review');
-    const report = await summarizeLiveWatch(workspace, Number(args.seconds ?? 60), args.variable as string | undefined,
-      bounded ? {fromMs: Number(args['from-ms']), toMs: Number(args['to-ms'])} : undefined);
+  function withWriters<T extends {signals: {name: string}[]}>(report: T) {
     if (!args.scope) return report;
     try {
       const sourceReview = sampleWriters(workspace, report.signals[0].name, String(args.scope));
@@ -266,6 +260,21 @@ export async function analyze(command: string, workspace: string, args: Record<s
       // A Watch-only workspace can lack a saved ST projection. Keep the observations usable.
       return { ...report, sourceReview: { status: 'unavailable', executionVerified: false, writers: [] } };
     }
+  }
+  if (command === 'watch-sample' || command === 'watch-snapshot') {
+    const names = String(args.signals).split(',').map(n => n.trim());
+    if (args.scope && names.length !== 1) throw Error('Choose one signal for source review');
+    return withWriters(await sampleLiveWatch(workspace, names,
+      command === 'watch-sample' ? Number(args.seconds ?? 10) : undefined, args.evidence === 'csv'));
+  }
+  if (command === 'watch-history') {
+    const bounded = 'from-ms' in args || 'to-ms' in args;
+    if (bounded && ('seconds' in args || !('from-ms' in args && 'to-ms' in args)))
+      throw Error('Use seconds or a pair of from-ms and to-ms');
+    if (args.scope && !args.variable) throw Error('Specify a Watch variable for source review');
+    const report = await summarizeLiveWatch(workspace, Number(args.seconds ?? 60), args.variable as string | undefined,
+      bounded ? {fromMs: Number(args['from-ms']), toMs: Number(args['to-ms'])} : undefined);
+    return withWriters(report);
   }
   if (command === 'capture-simulation') return captureSimulation(workspace);
   if (command === 'capture-project')

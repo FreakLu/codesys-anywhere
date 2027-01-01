@@ -340,7 +340,7 @@ export async function summarizeLiveWatch(workspace: string, seconds = 60, variab
 
 /** A short independent sample, or a new interval on an existing shared stream.
  * Never change another client's selection, sharing preference or lease. */
-export async function sampleLiveWatch(workspace: string, names: string[], seconds?: number) {
+export async function sampleLiveWatch(workspace: string, names: string[], seconds?: number, saveCsv = false) {
   if (seconds !== undefined && (!Number.isSafeInteger(seconds) || seconds < 1 || seconds > 30))
     throw Error('Choose 1–30 seconds');
   if (!names.length || names.length > 8 || new Set(names).size !== names.length ||
@@ -398,7 +398,23 @@ export async function sampleLiveWatch(workspace: string, names: string[], second
       const window = await read(seconds!, {fromMs,toMs});
       if (window.truncated) throw Error('Requested Watch interval expired');
       const columns = select(window);
-      return { source, timeOrigin: 'subscription start (ms)', startMs: fromMs, endExclusiveMs: toMs,
+      let file: string | undefined;
+      if (saveCsv) {
+        const meta = subfolder(workspace, '.codesys-anywhere');
+        const evidence = path.join(meta, 'evidence');
+        if (!fs.existsSync(evidence)) fs.mkdirSync(evidence);
+        const folder = subfolder(meta, 'evidence');
+        file = 'watch-' + randomUUID() + '.csv';
+        const lines = ['time,signal,value'];
+        for (let i = 0; i < columns[0].points.length; i++) {
+          for (const {name,points} of columns) {
+            const {timeMs,value} = points[i];
+            lines.push([timeMs,name,value ?? ''].join(','));
+          }
+        }
+        fs.writeFileSync(path.join(folder, file), lines.join('\n') + '\n', {flag:'wx',mode:0o600});
+      }
+      return { ...(file ? {file, timeUnit: 'ms'} : {}), source, timeOrigin: 'subscription start (ms)', startMs: fromMs, endExclusiveMs: toMs,
         intervalMs: window.intervalMs, missedSlots: window.missedSlots, gapMs,
         signals: columns.map(({name,iecType,points,kind}) => {
           const {summary,events} = summarizeSamples(points,kind,gapMs);
