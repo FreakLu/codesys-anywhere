@@ -77,6 +77,36 @@ class ResidentTest(unittest.TestCase):
             self.assertNotIn("private", result["error"])
             self.assertEqual(bridge.watch_issue, result["error"])
 
+    def test_relogin_rebinds_only_missing_paths_on_next_guarded_read(self):
+        class NoMonitoringValueException(Exception):
+            pass
+        reader = SimulationReader.__new__(SimulationReader)
+        reader.handle = None
+        reader._check_session = Mock()
+        reader.system = NS(Array={str: list}, String=str)
+        handle = Mock(is_logged_in=True)
+        reader.borrow_handle(handle)
+        good, stale = "Main.Motor2.Speed", "Main.Sensors[1]"
+        reader.names = (good,)
+        reader.selected = [NS(name=good, kind="DINT")]
+        handle.read_values.side_effect = [["10"], NoMonitoringValueException(), ["11", "17"], ["12", "18"]]
+        self.assertEqual(reader.read(reader.names), {good: 10})
+        reader.names = (good, stale)
+        reader.selected.append(NS(name=stale, kind="DINT"))
+        with self.assertRaisesRegex(AgentError, "WATCH_VALUE_UNAVAILABLE"):
+            reader.read(reader.names)
+        self.assertEqual(handle.read_values.call_count, 2)
+        with self.assertRaisesRegex(AgentError, "GRANT_SCOPE_MISMATCH"):
+            reader.read([good, stale.lower()])
+        self.assertEqual(reader.read(reader.names), {good: 11, stale: 17})
+        self.assertEqual(reader.read(reader.names), {good: 12, stale: 18})
+        self.assertEqual([call.args[0] for call in handle.read_values.call_args_list],
+                         [[good], [good, stale], [good, stale.lower()], [good, stale.lower()]])
+        reader.close()
+        handle.Dispose.assert_not_called()
+        reader.borrow_handle(handle)
+        self.assertEqual(reader._monitor_paths(reader.names), [good, stale])
+
     def test_missing_monitoring_values_retry_without_reusing_samples(self):
         class NoMonitoringValueException(Exception):
             pass

@@ -131,6 +131,8 @@ class SimulationReader(object):
         _require(self.handle is None and handle.is_logged_in is True, "LOGIN_LOST")
         self.handle = handle
         self.borrowed = True
+        self._spellings = {}
+        self._resolved = set()
 
     def open_handle(self):
         self._check_session()
@@ -151,6 +153,34 @@ class SimulationReader(object):
         symbols = {n: "indexed-data" if self.selected is not None and "[" in n else "data" for n in self.names}
         return Observation(identity, True, True, 1, True, symbols)
 
+    def _monitor_paths(self, names):
+        # A borrowed SP15 handle survives logout. Some old expression references
+        # stay invalid while previously unread symbols on the same login work.
+        # Try an equivalent spelling only on a subsequent, fully checked read.
+        # The catalog and grant restrict each name to ASCII IEC identifiers and
+        # literal indices. Keep those exact paths for grants and returned keys.
+        attempts = getattr(self, "_spellings", {})
+        return [self._monitor_path(name, attempts.get(name, 0)) for name in names]
+
+    @staticmethod
+    def _monitor_path(name, attempt):
+        if not attempt:
+            return name
+        alternate = (name.lower(), name.upper(), name.swapcase())[attempt - 1]
+        _require(alternate.lower() == name.lower(), "GRANT_SCOPE_MISMATCH")
+        return alternate
+
+    def _retry_unresolved(self, names):
+        if not getattr(self, "borrowed", False):
+            return
+        resolved = getattr(self, "_resolved", set())
+        for name in names:
+            if name in resolved:
+                continue
+            attempt = self._spellings.get(name, 0)
+            # Fall back to the canonical path after the three bounded alternatives.
+            self._spellings[name] = (attempt + 1) % 4
+
     def read(self, names):
         _require(tuple(names) == self.names, "GRANT_SCOPE_MISMATCH")
         if self.handle is None:
@@ -158,7 +188,8 @@ class SimulationReader(object):
             self.observe()
         _require(self.handle.is_logged_in is True, "LOGIN_LOST")
         try:
-            raw = list(self.handle.read_values(self.system.Array[self.system.String](names)))
+            paths = self._monitor_paths(names)
+            raw = list(self.handle.read_values(self.system.Array[self.system.String](paths)))
         except Exception as err:
             # SP15 can report RUN before monitoring has a value for this login.
             # Match the CLR type, never a translated message or an arbitrary read error.
@@ -168,8 +199,11 @@ class SimulationReader(object):
                         "_3S.CoDeSys.Core.Online.NoMonitoringValueException"))
             if not missing:
                 raise
+            self._retry_unresolved(names)
             _require(False, "WATCH_VALUE_UNAVAILABLE")
         _require(len(raw) == len(names), "INVALID_BATCH")
+        if getattr(self, "borrowed", False):
+            self._resolved.update(names)
         if self.selected is not None:
             return dict((s.name, parse_scalar(v, s.kind)) for s, v in zip(self.selected, raw))
         return dict((name, _scalar(raw[i], i)) for i, name in enumerate(names))
