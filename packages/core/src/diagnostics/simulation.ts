@@ -16,14 +16,17 @@ export interface WatchSignal { name: string; kind: string }
 const fixtureSignals: WatchSignal[] = simulationSignals.map((name, i) =>
   ({ name, kind: ['BOOL', 'DINT', 'REAL', 'BOOL', 'BOOL'][i] }));
 
+function validWatchPath(name:unknown):name is string {
+  return typeof name==='string' && name.length<=256 && /^[A-Za-z_]\w*(?:\.[A-Za-z_]\w*){1,8}$/.test(name);
+}
+
 /** Only accept the exact name/type pairs selected in the IDE, never expressions. */
 export function watchSignals(input: unknown): WatchSignal[] {
   if (!Array.isArray(input) || !input.length || input.length > 8) throw Error('Invalid Watch selection');
   const seen = new Set<string>();
   return input.map(item => {
     const { name, kind } = item ?? {};
-    if (typeof name !== 'string' || name.length > 256 ||
-        !/^[A-Za-z_]\w*(?:\.[A-Za-z_]\w*){1,8}$/.test(name) || seen.has(name.toLowerCase()) ||
+    if (!validWatchPath(name) || seen.has(name.toLowerCase()) ||
         typeof kind !== 'string' || !/^(BOOL|U?[SD]?INT|L?REAL|BYTE|D?WORD)$/.test(kind))
       throw Error('Invalid Watch signal or type');
     seen.add(name.toLowerCase());
@@ -451,7 +454,7 @@ export async function watchTaskResult(workspace: string, task: string, saveCsv =
 
 function validateNames(names: string[]) {
   if (!names.length || names.length > 8 || new Set(names).size !== names.length ||
-      names.some(n => typeof n !== 'string' || n.length > 256 || !/^[A-Za-z_]\w*\.[A-Za-z_]\w*$/.test(n)))
+      names.some(n => !validWatchPath(n)))
     throw Error('Select 1–8 unique qualified scalar names');
 }
 
