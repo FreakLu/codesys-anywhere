@@ -77,6 +77,8 @@ def start_codesys_ui_daemon(workspace_root, projects_api, system_api, online_api
             state["stop_watch"] = stop_watch
             return {"session": session}
 
+        from .simulation_session import SimulationSession
+        agent.simulation_session = SimulationSession(agent, state)
         agent.watch_launcher = prepare_watch
         agent.watch_ticket = str(uuid.uuid4())
     status = agent.write_heartbeat()

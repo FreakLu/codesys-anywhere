@@ -362,6 +362,7 @@ class CodesysBridge(object):
         self.workspace_root = os.path.abspath(workspace_root)
         self.projects = projects_api
         self.use_sp15_manager = False
+        self.simulation_session = None
         self.watch_launcher = None
         self.watch_ticket = None
         self.watch_issue = None
@@ -549,7 +550,8 @@ class CodesysBridge(object):
             "isoTime": iso_now,
             "agentVersion": __version__,
             "protocolVersion": BRIDGE_PROTOCOL_VERSION,
-            "capabilities": list(BRIDGE_CAPABILITIES) + (["simulation_watch_v1"] if self.watch_launcher else []),
+            "capabilities": list(BRIDGE_CAPABILITIES) + (["simulation_watch_v1"] if self.watch_launcher else []) + \
+                            (["simulation_session_v1"] if self.simulation_session else []),
             "watchTicket": self.watch_ticket,
             "watchIssue": self.watch_issue,
             "writeCompatible": self._write_compatible(),
@@ -632,6 +634,9 @@ class CodesysBridge(object):
 
         if self.watch_launcher:
             handlers["prepare_watch"] = self._prepare_watch
+        if self.simulation_session:
+            handlers["simulation_prepare"] = self.simulation_session.prepare
+            handlers["simulation_execute"] = self.simulation_session.execute
         handler = handlers.get(action)
         if handler is None:
             return {

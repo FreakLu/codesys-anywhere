@@ -212,6 +212,21 @@
         "category": "CODESYS Anywhere"
       },
       {
+        "command": "codesysAnywhere.simulationLogin",
+        "title": "%codesysAnywhere.simulationLogin%",
+        "category": "CODESYS Anywhere"
+      },
+      {
+        "command": "codesysAnywhere.simulationDownload",
+        "title": "%codesysAnywhere.simulationDownload%",
+        "category": "CODESYS Anywhere"
+      },
+      {
+        "command": "codesysAnywhere.simulationLogout",
+        "title": "%codesysAnywhere.simulationLogout%",
+        "category": "CODESYS Anywhere"
+      },
+      {
         "command": "codesysAnywhere.endWatchSession",
         "title": "%codesysAnywhere.endWatchSession%",
         "category": "CODESYS Anywhere"

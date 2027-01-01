@@ -5,6 +5,9 @@ type Entry = [string,string,string?,string?];
 
 export function actionEntries(tools:boolean) {
   const entries:Entry[] = tools ? [
+    ['Log in and run simulation','debug-start','simulationLogin'],
+    ['Live Watch','pulse','liveWatch'],
+    ['Log out of simulation','debug-disconnect','simulationLogout'],
     ['Bridge information','plug','bridgeInfo'],
     ['Check and update Bridge','cloud-download','checkUpdateBridge'],
     ['Check Git environment','git-branch','checkGit'],
@@ -26,6 +29,7 @@ export function actionEntries(tools:boolean) {
     ['Environment and compatibility','verified','capabilities'],
   ];
   const advanced:Entry[] = [
+    ['Download and run simulation','cloud-download','simulationDownload'],
     ['Build only','play','build'],['Save project','save','saveProject'],
     ['Launch Bridge…','vm-running','launchDaemon'],
     ['Copy Windows launcher path','copy','copyLauncher'],

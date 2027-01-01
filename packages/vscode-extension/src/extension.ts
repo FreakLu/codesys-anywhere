@@ -7,6 +7,7 @@ import {sidebar,sidebarCommands,sidebarCss,sidebarScript} from './sidebar';
 import {newObject} from './newObject';
 import {identity,digest,draftStatus} from './draft';
 import {actionsView} from './actionsView';
+import { simulationSession } from './simulationSession';
 import { endWatchSession, openLiveWatch } from './liveWatch';
 import { openWatchReplay } from './watchReplay';
 import { openSimulationWatch } from './simulationWatch';
@@ -537,6 +538,12 @@ export function activate(context: vscode.ExtensionContext): void {
   context.subscriptions.push(
     vscode.window.registerTreeDataProvider('codesysAnywhere.tools',actionsView(true)),
     vscode.window.registerTreeDataProvider('codesysAnywhere.checks',actionsView(false)),
+    vscode.commands.registerCommand('codesysAnywhere.simulationLogin', () =>
+      simulationSession(engine, 'connect', getDirtyBufferRelPaths().size > 0, output)),
+    vscode.commands.registerCommand('codesysAnywhere.simulationDownload', () =>
+      simulationSession(engine, 'replace', getDirtyBufferRelPaths().size > 0, output)),
+    vscode.commands.registerCommand('codesysAnywhere.simulationLogout', () =>
+      simulationSession(engine, 'disconnect', getDirtyBufferRelPaths().size > 0, output)),
     vscode.commands.registerCommand('codesysAnywhere.endWatchSession', () => endWatchSession(getWorkspaceRoot())),
     vscode.commands.registerCommand('codesysAnywhere.liveWatch', () => openLiveWatch(getWorkspaceRoot())),
     vscode.commands.registerCommand('codesysAnywhere.addToWatch', () => openLiveWatch(getWorkspaceRoot(), true)),

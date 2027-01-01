@@ -158,6 +158,7 @@ export interface AgentHeartbeat {
 }
 
 export type AgentAction =
+  | 'simulation_prepare' | 'simulation_execute'
   | 'prepare_watch'
   | 'watch_begin' | 'watch_progress' | 'watch_cancel' | 'watch_rows'
   | 'watch_history' | 'watch_share' | 'watch_end'
