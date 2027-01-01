@@ -3,10 +3,11 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { FileQueueTransport } from '../transport/fileQueueTransport';
-import { captureSamples, summarizeCapture } from './monitorSamples';
+import { captureSamples, summarizeCapture, summarizeSamples } from './monitorSamples';
 import { safeSourceRoot } from './sourceIndex';
 
-const signals = ['Main.caSimEnable', 'Main.caSimCounter', 'Main.caSimWave', 'Main.caSimFault', 'Main.caSimOutput'];
+export const simulationSignals = ['Main.caSimEnable', 'Main.caSimCounter', 'Main.caSimWave', 'Main.caSimFault', 'Main.caSimOutput'] as const;
+const signals = simulationSignals;
 const gapMs = 375;
 
 /** Compare only simultaneous observations. Never bridge a missing slot or infer causality. */
@@ -47,12 +48,43 @@ function subfolder(parent: string, name: string) {
   return safeSourceRoot(parent, path.join(parent, name));
 }
 
+/** A fresh, validated view over at most 40 slots. No raw queue objects enter the webview. */
+export function simulationPreview(input: unknown, finished = false) {
+  const series = signals.map((name, index) => {
+    const kind = index === 1 || index === 2 ? 'number' as const : 'bool' as const;
+    const { points, capture } = captureSamples(input, name);
+    if (capture.durationMs !== 10000 || capture.intervalMs !== 250 ||
+        !(finished ? ['complete', 'read_timeout'] : ['running']).includes(capture.endReason))
+      throw Error('Unexpected simulation window');
+    const { summary, events } = summarizeSamples(points, kind, gapMs);
+    const gaps = events.filter(e => e.kind === 'gap').map(e =>
+      [e.previousValidMs ?? 0, e.nextValidMs ?? capture.elapsedMs]);
+    return { name, kind, points, capture, gaps, changes: summary.changes, valid: summary.valid };
+  });
+  return { series, capture: series[0].capture, gapMs };
+}
+
+export type SimulationPreview = ReturnType<typeof simulationPreview>;
+
+export interface SimulationOptions {
+  onPreview?: (value: SimulationPreview) => void;
+  /** Let a user open Watch before manually starting the IDE script. */
+  waitForScriptMs?: number;
+}
+
 /** Separate fixture queue. Only manual IDE execution can arm one fixed window. */
-export async function captureSimulation(workspace: string, signal?: AbortSignal) {
+export async function captureSimulation(workspace: string, signal?: AbortSignal, options: SimulationOptions = {}) {
   const meta = subfolder(workspace, '.codesys-anywhere');
   const fixture = subfolder(meta, 'sp15-check');
   const queue = new FileQueueTransport(fixture);
-  const arm = queue.getHeartbeat()?.simulationArm;
+  const wait = options.waitForScriptMs ?? 0;
+  if (!Number.isSafeInteger(wait) || wait < 0 || wait > 120000) throw Error('Invalid simulation wait');
+  const until = performance.now() + wait;
+  let arm = queue.getHeartbeat(2500)?.simulationArm;
+  while (!arm && performance.now() < until) {
+    await delay(300, undefined, { signal });
+    arm = queue.getHeartbeat(2500)?.simulationArm;
+  }
   if (!arm) throw Error('Run arm_simulation.py once in the SP15 WatchSimulation IDE before sampling.');
   const transport = subfolder(subfolder(fixture, '.codesys-anywhere'), 'transport');
   subfolder(transport, 'requests');
@@ -68,19 +100,23 @@ export async function captureSimulation(workspace: string, signal?: AbortSignal)
   try {
     const deadline = performance.now() + 16000;
     while (performance.now() < deadline) {
-      await delay(350, undefined, { signal });
+      await delay(options.onPreview ? 150 : 350, undefined, { signal });
       const reply = await queue.sendRequest<{ state: string; capture?: unknown }>(
         'poll_simulation', { jobId }, 3000,
       );
       if (!reply.ok) throw Error(reply.code || 'Simulation poll failed');
-      if (reply.data?.state === 'running') continue;
+      signal?.throwIfAborted();
+      if (reply.data?.state === 'running') {
+        options.onPreview?.(simulationPreview(reply.data.capture));
+        continue;
+      }
       if (reply.data?.state !== 'finished') throw Error('Invalid simulation response');
       finished = true;
-      signal?.throwIfAborted();
       const input = reply.data.capture;
       const report = diagnoseSimulation(input);
       const file = 'simulation-' + randomUUID() + '.capture.json';
       fs.writeFileSync(path.join(folder, file), JSON.stringify(input), { flag: 'wx', mode: 0o600 });
+      options.onPreview?.(simulationPreview(input, true));
       return { source: 'SP15 IDE simulation', file, ...report };
     }
     throw Error('Simulation capture timed out');
