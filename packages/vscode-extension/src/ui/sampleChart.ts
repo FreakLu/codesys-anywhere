@@ -13,7 +13,7 @@ interface Series {
 const colors = ['blue', 'orange', 'green', 'purple', 'yellow', 'red', 'teal', 'pink'];
 
 export function sampleChartHtml(file: string, series: Series[], gapMs: number,
-  capture?: { endReason: string; elapsedMs: number; durationMs: number }, live = false, project = false) {
+  capture?: { endReason: string; elapsedMs: number; durationMs: number }, live = false, project = false, replay = false) {
   const nonce = randomBytes(16).toString('hex');
   const labels = (s: string) => esc(tr(s));
   const data = series.map(s => s.points.map(p => [p.timeMs, p.value]));
@@ -51,9 +51,9 @@ export function sampleChartHtml(file: string, series: Series[], gapMs: number,
     ['#3783ce','#dd812e','#259b70','#a871d7','#b69218','#db525c','#149c93','#d16ba5'][i]+')}').join('')}
   ${live ? watchStyle : ''}
   </style></head><body><header>
-  <h1>${live ? labels(project ? 'Project Watch' : 'Simulation Watch') : labels('Offline samples') + ' · ' + esc(file)}</h1>
-  ${live ? watchMarkup(series.map(s => s.name), project) : ''}
-  ${capture ? '<p>' + labels('Capture') + ' · ' + esc(capture.endReason) + ' · ' +
+  <h1>${replay ? labels('Watch replay') : live ? labels(project ? 'Project Watch' : 'Simulation Watch') : labels('Offline samples') + ' · ' + esc(file)}</h1>
+  ${live ? watchMarkup(series.map(s => s.name), project, replay, file) : ''}
+  ${capture && !replay ? '<p>' + labels('Capture') + ' · ' + esc(capture.endReason) + ' · ' +
     capture.elapsedMs + ' / ' + capture.durationMs + ' ms</p>' : ''}
   <p>${labels(live ? '10 s window' : 'Full-file statistics')} · ${labels('Gap threshold')} ${gapMs} ms · ${labels('Shading marks missing data. Click to place A and B on samples.')}</p>
   <nav><button id="out" aria-label="${labels('Zoom out')}">−</button><button id="in" aria-label="${labels('Zoom in')}">+</button>
@@ -65,7 +65,7 @@ export function sampleChartHtml(file: string, series: Series[], gapMs: number,
   <script nonce="${nonce}">
   const data = ${JSON.stringify(data)};
   const gapMs = ${gapMs};
-  const live = ${live};
+  const live = ${live}, replay = ${replay};
   ${chartScript}
   ${live ? 'const ui=' + JSON.stringify({ freeze: tr('Freeze display'), resume: tr('Resume display'),
     range: tr('Range'), mean: tr('Mean'), valid: tr('Valid samples'), frames: tr('Frames'), missed: tr('Missed') }).replace(/</g, '\\u003c') + ';' + watchScript : ''}

@@ -7,6 +7,7 @@ import {sidebar,sidebarCommands,sidebarCss,sidebarScript} from './sidebar';
 import {newObject} from './newObject';
 import {identity,digest,draftStatus} from './draft';
 import {actionsView} from './actionsView';
+import { openWatchReplay } from './watchReplay';
 import { openSimulationWatch } from './simulationWatch';
 import {openSampleChart} from './sampleView';
 import {HistoryView} from './historyView';
@@ -535,6 +536,7 @@ export function activate(context: vscode.ExtensionContext): void {
   context.subscriptions.push(
     vscode.window.registerTreeDataProvider('codesysAnywhere.tools',actionsView(true)),
     vscode.window.registerTreeDataProvider('codesysAnywhere.checks',actionsView(false)),
+    vscode.commands.registerCommand('codesysAnywhere.watchReplay', () => openWatchReplay(getWorkspaceRoot())),
     vscode.commands.registerCommand('codesysAnywhere.projectWatch', () => openSimulationWatch(getWorkspaceRoot(), true)),
     vscode.commands.registerCommand('codesysAnywhere.simulationWatch', () => openSimulationWatch(getWorkspaceRoot())),
     vscode.commands.registerCommand('codesysAnywhere.sampleChart', () => openSampleChart(getWorkspaceRoot())),
