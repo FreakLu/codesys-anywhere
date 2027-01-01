@@ -16,3 +16,17 @@ it('keeps skipped slots visible without inventing fault transitions', () => {
   input.frames[0].values['Main.caSimEnable'] = 1;
   expect(() => simulationPreview(input)).toThrow();
 });
+
+it('maps IDE-selected scalars by name and IEC type, independent of the fixed fixture', () => {
+  const selected = [{ name: 'Pump.Rpm', kind: 'INT' }, { name: 'Data.Trip', kind: 'BOOL' }];
+  const input = { durationMs: 10000, intervalMs: 250, elapsedMs: 320, missedSlots: 0,
+    endReason: 'running', frames: [-12, 42].map((rpm, slot) => ({
+      timeMs: slot * 250, slot, readMs: 20, values: { 'Data.Trip': !!slot, 'Pump.Rpm': rpm },
+    })) };
+  const [rpm, trip] = simulationPreview(input, false, selected).series;
+  expect(rpm).toMatchObject({ min: -12, max: 42, mean: 15, iecType: 'INT' });
+  expect(trip).toMatchObject({ changes: 1, kind: 'bool' });
+  expect(() => simulationPreview(input, false, selected.slice(1))).toThrow();
+  for (const name of ['Pump.Rpm()', 'Pump.Rpm.extra', 'DATA.Trip'])
+    expect(() => simulationPreview(input, false, [{ name, kind: 'INT' }, selected[1]])).toThrow();
+});
