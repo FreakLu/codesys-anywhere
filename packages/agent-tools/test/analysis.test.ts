@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { ThreeWaySyncEngine } from '@codesys-anywhere/core';
+import { FileQueueTransport, ThreeWaySyncEngine } from '@codesys-anywhere/core';
 import { CodesysMcpServer, CodesysAgentToolService, runCli } from '../src';
 import { analyze } from '../src/analysis';
 
@@ -43,6 +43,44 @@ afterEach(() => {
 async function query(command: string, args: Record<string, unknown> = {}): Promise<any> {
   return analyze(command, ws, args);
 }
+it('prepares Watch only for an explicit request and reuses the resulting session', async () => {
+  const transport = new FileQueueTransport(ws);
+  transport.ensureDirectories();
+  const publish = (queue: FileQueueTransport, fields: object) => {
+    fs.writeFileSync(queue.heartbeatFile, JSON.stringify({timestamp: Date.now()/1000, ...fields}));
+  };
+  const daemon = { protocolVersion: 1, capabilities: ['sync_v1','write_guard'],
+    writeCompatible: true, projectOpen: true, projectKind: 'project' };
+  publish(transport, daemon);
+  await expect(query('watch-signals')).rejects.toThrow('interactive SP15');
+  await expect(query('watch-sample', {signals: 'Main.x()', seconds: 1})).rejects.toThrow('qualified');
+  await expect(query('watch-sample', {signals: 'Main.x', seconds: 31})).rejects.toThrow('seconds');
+  expect(fs.readdirSync(transport.requestsDir)).toEqual([]);
+  publish(transport, {...daemon, capabilities: [...daemon.capabilities, 'simulation_watch_v1'], watchTicket: 'once'});
+  const watch = new FileQueueTransport(path.join(ws,'.codesys-anywhere','resident-watch'));
+  const calls: string[] = [];
+  const serve = (queue: FileQueueTransport) => {
+    for (const file of fs.readdirSync(queue.requestsDir).filter(f => f.startsWith('req-'))) {
+      const request = path.join(queue.requestsDir, file);
+      const {id,action,params} = JSON.parse(fs.readFileSync(request,'utf8'));
+      fs.unlinkSync(request);
+      calls.push(action);
+      if (action === 'prepare_watch' && params.ticket === 'once') publish(watch, {watchSession:'approved'});
+      const data = action === 'prepare_watch' ? {session:'approved'} :
+        {signals:[{name:'Main.Output',kind:'BOOL'}]};
+      fs.writeFileSync(path.join(queue.responsesDir,'res-'+id+'.json'), JSON.stringify({id,ok:true,data}));
+    }
+  };
+  watch.ensureDirectories();
+  const timer = setInterval(() => {serve(transport); serve(watch);}, 10);
+  try {
+    await expect(query('watch-history')).rejects.toThrow('No active Watch');
+    expect((await query('watch-signals')).items).toEqual([{name:'Main.Output',kind:'BOOL'}]);
+    expect((await query('watch-signals',{query:'other'})).total).toBe(0);
+    expect(calls).toEqual(['prepare_watch','watch_catalog','watch_catalog']);
+  } finally { clearInterval(timer); }
+});
+
 it('reports only summaries for a selected Watch recording and rejects a Watch-only grant', async () => {
   const meta = path.join(ws, '.codesys-anywhere');
   const evidence = path.join(meta, 'evidence');
