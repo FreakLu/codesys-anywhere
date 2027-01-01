@@ -190,8 +190,7 @@ export async function captureSimulation(workspace: string, signal?: AbortSignal,
   }
 }
 
-/** A session is created and scoped by the IDE. The host can only select catalog entries. */
-export async function liveWatchSession(workspace: string) {
+function residentTransport(workspace: string) {
   const meta = subfolder(workspace, '.codesys-anywhere');
   if (!fs.existsSync(path.join(meta, 'resident-watch'))) throw Error('Run start_watch.py in the SP15 simulation IDE.');
   const folder = subfolder(meta, 'resident-watch');
@@ -201,13 +200,102 @@ export async function liveWatchSession(workspace: string) {
   const transport = subfolder(subfolder(folder, '.codesys-anywhere'), 'transport');
   subfolder(transport, 'requests');
   subfolder(transport, 'responses');
+  return { queue, session };
+}
+
+interface HistoryPage {
+  history: string;
+  start: number;
+  end: number;
+  signals: unknown;
+  rows: unknown[];
+}
+
+/** Pin one selection and one ending slot across pages. Times are relative to subscription. */
+async function historyWindow({queue, session}: ReturnType<typeof residentTransport>, seconds: number,
+  stream?: string, signal?: AbortSignal) {
+  if (!Number.isSafeInteger(seconds) || seconds < 1 || seconds > 1800) throw Error('Invalid history duration');
+  const read = async (cursor: object) => {
+    signal?.throwIfAborted();
+    const result = await queue.sendRequest<HistoryPage>('watch_history', { session, seconds, stream, ...cursor }, 3000);
+    signal?.throwIfAborted();
+    if (!result.ok || !result.data) throw Error(result.code === 'WATCH_HISTORY_PRIVATE'
+      ? 'Enable Share with MCP in the running Live Watch panel.' : result.code || 'Watch history unavailable');
+    return result.data;
+  };
+  let page = await read({});
+  const { history, end } = page;
+  if (typeof history !== 'string' || !history || history.length > 64 ||
+      !Number.isSafeInteger(end) || end < 0 || !Number.isSafeInteger((end + 1) * 250))
+    throw Error('Invalid Watch timeline');
+  const first = Math.max(0, end - seconds * 4 + 1);
+  const signals = watchSignals(page.signals);
+  const series = signals.map(({name, kind: iecType}) => ({
+    name, iecType, kind: iecType === 'BOOL' ? 'bool' as const : 'number' as const,
+    points: [] as {timeMs: number; value: boolean | number | null}[],
+  }));
+  let missedSlots = 0;
+  for (let slot = first; ; ) {
+    if (page.history !== history || page.end !== end || page.start !== slot ||
+        JSON.stringify(watchSignals(page.signals)) !== JSON.stringify(signals) ||
+        !Array.isArray(page.rows) || page.rows.length !== Math.min(600, end-slot+1))
+      throw Error('Inconsistent Watch history');
+    for (const row of page.rows) {
+      if (row !== null && (!Array.isArray(row) || row.length !== signals.length+1 ||
+          !Number.isSafeInteger(row[0]) || Math.floor(row[0] / 250) !== slot))
+        throw Error('Invalid Watch observation');
+      if (row === null) missedSlots++;
+      series.forEach(({points,kind},i) => {
+        const value = row === null ? null : row[i+1];
+        if (row !== null && (kind === 'bool' ? typeof value !== 'boolean' : !Number.isFinite(value)))
+          throw Error('Invalid Watch value');
+        points.push({timeMs: row === null ? slot * 250 : row[0], value});
+      });
+      slot++;
+    }
+    if (slot > end) break;
+    page = await read({ history, end, start: slot });
+  }
+  return { requestedSeconds: seconds, startMs: first*250, endExclusiveMs: (end+1)*250,
+    intervalMs: 250, gapMs, missedSlots, series };
+}
+
+/** Never subscribe, renew the owner's lease, or expose queue/session identifiers to tools. */
+export async function summarizeLiveWatch(workspace: string, seconds = 60, variable?: string) {
+  const { series, ...window } = await historyWindow(residentTransport(workspace), seconds);
+  const selected = series.filter(s => !variable || s.name === variable);
+  if (!selected.length) throw Error('Signal is not in the shared Watch selection');
+  return { source: 'SP15 simulation Live Watch', timeOrigin: 'subscription start (ms)', ...window,
+    signals: selected.map(({name, iecType, points, kind}) => {
+      const {summary, events} = summarizeSamples(points, kind, gapMs);
+      return {name, iecType, ...summary, eventCount: events.length, recentEvents: events.slice(-12)};
+    }) };
+}
+
+/** A session is created and scoped by the IDE. The host can only select catalog entries. */
+export async function liveWatchSession(workspace: string) {
+  const { queue, session } = residentTransport(workspace);
   const reply = await queue.sendRequest<{ signals: unknown }>('watch_catalog', { session }, 3000);
   if (!reply.ok || !Array.isArray(reply.data?.signals)) throw Error(reply.code || 'Watch catalog unavailable');
   const signals = reply.data.signals.map(item => watchSignals([item])[0]);
   const catalog = new Map(signals.map(item => [item.name, item]));
   if (!signals.length || catalog.size !== signals.length) throw Error('Invalid Watch catalog');
+  let active: string | undefined;
   return {
     session, signals,
+    async history(seconds: number, signal?: AbortSignal) {
+      if (!active) throw Error('Watch stopped');
+      return historyWindow({queue, session}, seconds, active, signal);
+    },
+    async share(enabled: boolean) {
+      if (!active) throw Error('Watch stopped');
+      const response = await queue.sendRequest<{shared: boolean}>('watch_share', {session, stream: active, enabled}, 3000);
+      if (!response.ok || response.data?.shared !== enabled) throw Error(response.code || 'Watch sharing failed');
+    },
+    async end() {
+      const response = await queue.sendRequest('watch_end', {session, stream: active}, 3000);
+      if (!response.ok) throw Error(response.code || 'Watch session unavailable');
+    },
     async monitor(names: string[], signal: AbortSignal,
       preview: (value: ReturnType<typeof simulationPreview> & { offset: number }) => void) {
       const selected = watchSignals(names.map(name => catalog.get(name)));
@@ -215,6 +303,7 @@ export async function liveWatchSession(workspace: string) {
       const sub = await queue.sendRequest<{ stream: string }>('watch_subscribe', { session, names }, 3000);
       const stream = sub.data?.stream;
       if (!sub.ok || !stream) throw Error(sub.code || 'Watch subscription unavailable');
+      active = stream;
       let previous = -1;
       try {
         while (!signal.aborted) {
@@ -233,6 +322,7 @@ export async function liveWatchSession(workspace: string) {
           await delay(125, undefined, { signal });
         }
       } finally {
+        active = undefined;
         await queue.sendRequest('watch_release', { session, stream }, 1500).catch(() => undefined);
       }
     },

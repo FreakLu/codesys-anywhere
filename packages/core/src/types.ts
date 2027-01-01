@@ -157,6 +157,7 @@ export interface AgentHeartbeat {
 }
 
 export type AgentAction =
+  | 'watch_history' | 'watch_share' | 'watch_end'
   | 'watch_catalog' | 'watch_subscribe' | 'watch_poll' | 'watch_release'
   | 'capture_simulation'
   | 'poll_simulation'

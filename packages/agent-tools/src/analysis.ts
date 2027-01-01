@@ -3,6 +3,7 @@ import path from 'node:path';
 import {
   captureSimulation,
   summarizeWatchCapture,
+  summarizeLiveWatch,
   compareFrames,
   frameCandidates,
   ThreeWaySyncEngine,
@@ -19,6 +20,14 @@ import {
 } from '@codesys-anywhere/core';
 
 const commands = [
+  [
+    'watch-history',
+    'watch_history',
+    'Summarize the active SP15 simulation Live Watch selection explicitly shared with MCP. ' +
+      'Use the last 1–1800 seconds (default 60), optionally one exact variable. Times relative to subscription. ' +
+      'Includes up to 12 most recent events per signal. Does not start sampling, log in or renew access.',
+    'seconds variable',
+  ],
   [
     'capture-project',
     'capture_project',
@@ -133,6 +142,7 @@ const commands = [
 ] as const;
 const string = { type: 'string', minLength: 1 };
 const fields: Record<string, object> = {
+  seconds: { type: 'integer', minimum: 1, maximum: 1800 },
   direction: { type: 'string', enum: ['upstream', 'downstream'] },
   depth: { type: 'integer', minimum: 1, maximum: 8 },
   start: { type: 'integer', minimum: 1 },
@@ -149,7 +159,7 @@ export const analysisTools = commands.map(([command, suffix, description, option
     limit: { type: 'integer', minimum: 1, maximum: 100 },
     offset: { type: 'integer', minimum: 0 },
   };
-  if (command === 'capture-simulation' || command === 'capture-project' || command === 'read-watch-capture') {
+  if (command === 'watch-history' || command === 'capture-simulation' || command === 'capture-project' || command === 'read-watch-capture') {
     delete properties.limit;
     delete properties.offset;
   }
@@ -222,6 +232,8 @@ export async function analyze(command: string, workspace: string, args: Record<s
     )
       throw Error('Invalid ' + k);
   }
+  if (command === 'watch-history')
+    return summarizeLiveWatch(workspace, Number(args.seconds ?? 60), args.variable as string | undefined);
   if (command === 'capture-simulation') return captureSimulation(workspace);
   if (command === 'capture-project')
     return captureSimulation(workspace, undefined, {
