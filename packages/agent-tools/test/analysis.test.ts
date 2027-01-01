@@ -43,6 +43,31 @@ afterEach(() => {
 async function query(command: string, args: Record<string, unknown> = {}): Promise<any> {
   return analyze(command, ws, args);
 }
+it('reports only summaries for a selected Watch recording and rejects a Watch-only grant', async () => {
+  const meta = path.join(ws, '.codesys-anywhere');
+  const evidence = path.join(meta, 'evidence');
+  const transport = path.join(meta, 'project-watch', '.codesys-anywhere', 'transport');
+  fs.mkdirSync(evidence, { recursive: true });
+  fs.mkdirSync(transport, { recursive: true });
+  const file = 'pump.capture.json';
+  fs.writeFileSync(path.join(evidence, file), JSON.stringify({
+    durationMs: 10000, elapsedMs: 10000, intervalMs: 250, missedSlots: 0, endReason: 'complete',
+    signals: [{ name: 'Pump.Trip', kind: 'BOOL' }],
+    frames: Array.from({ length: 40 }, (_, slot) => ({
+      slot, timeMs: slot * 250, readMs: 10, values: { 'Pump.Trip': slot >= 4 && slot < 8 },
+    })),
+  }));
+  const data = await query('read-watch-capture', { file });
+  expect(data.signals[0]).toMatchObject({ kind: 'BOOL', valid: 40, edges: { rising: 1, falling: 1 } });
+  expect(data).not.toHaveProperty('frames');
+  fs.writeFileSync(path.join(transport, 'agent-heartbeat.json'), JSON.stringify({
+    timestamp: Date.now() / 1000, simulationArm: 'local', simulationConsumer: 'watch',
+  }));
+  await expect(query('capture-project', {})).rejects.toThrow('for Watch');
+  await expect(query('capture-project', { variable: 'Other.X' })).rejects.toThrow('Unknown argument');
+  expect(fs.existsSync(path.join(transport, 'requests'))).toBe(false);
+});
+
 it('disambiguates locals and ignores comments, strings and named arguments', async () => {
   expect((await query('references', { variable: 'Output' })).resolution).toBe('ambiguous');
   const result = await query('references', { variable: 'output', scope: 'Main' });

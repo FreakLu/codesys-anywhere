@@ -135,6 +135,7 @@ export interface EngineRuntimeState {
 
 export interface AgentHeartbeat {
   simulationArm?: string | null;
+  simulationConsumer?: 'agent' | 'watch' | 'fixture';
   pid: number;
   timestamp: number;
   isoTime: string;

@@ -88,10 +88,26 @@ export function simulationPreview(input: unknown, finished = false, selected = f
   return { series, capture: series[0].capture, gapMs };
 }
 
+/** Same bounded report for a claimed project window and explicit saved evidence. */
+export function summarizeWatchCapture(input: unknown) {
+  if (!input || typeof input !== 'object' || !('signals' in input))
+    throw Error('Expected a project Watch recording with IEC signal types');
+  const selected = watchSignals(input.signals);
+  const { capture } = simulationPreview(input, true, selected);
+  if (!capture.receivedFrames) throw Error('Empty project Watch recording');
+  const signals = selected.map(({ name, kind }) => {
+    const { summary, events } = summarizeCapture(input, name, kind === 'BOOL' ? 'bool' : 'number', gapMs);
+    const { capture: _window, kind: valueKind, ...stats } = summary;
+    return { name, kind, valueKind, ...stats, events };
+  });
+  return { capture, gapMs, signals };
+}
+
 export type SimulationPreview = ReturnType<typeof simulationPreview>;
 
 export interface SimulationOptions {
   projectWatch?: boolean;
+  forAgent?: boolean;
   onSignals?: (signals: WatchSignal[]) => void;
   onPreview?: (value: SimulationPreview) => void;
   /** Let a user open Watch before manually starting the IDE script. */
@@ -112,10 +128,21 @@ export async function captureSimulation(workspace: string, signal?: AbortSignal,
   if (!fs.existsSync(path.join(meta, directory))) throw Error('Run ' + script + ' in the simulation IDE.');
   const fixture = subfolder(meta, directory);
   const queue = new FileQueueTransport(fixture);
-  let arm = queue.getHeartbeat(2500)?.simulationArm;
+  const forAgent = !!(project && options.forAgent);
+  const currentArm = () => {
+    const beat = queue.getHeartbeat(2500);
+    if (project && beat?.simulationArm) {
+      if (forAgent && beat.simulationConsumer !== 'agent')
+        throw Error('This selection is for Watch. Select MCP / CLI in watch_project.py for an Agent capture.');
+      if (!forAgent && beat.simulationConsumer === 'agent')
+        throw Error('This selection is reserved for MCP / CLI.');
+    }
+    return beat?.simulationArm;
+  };
+  let arm = currentArm();
   while (!arm && performance.now() < until) {
     await delay(300, undefined, { signal });
-    arm = queue.getHeartbeat(2500)?.simulationArm;
+    arm = currentArm();
   }
   if (!arm) throw Error('Run ' + script + ' in the SP15 simulation IDE before sampling.');
   const transport = subfolder(subfolder(fixture, '.codesys-anywhere'), 'transport');
@@ -125,7 +152,8 @@ export async function captureSimulation(workspace: string, signal?: AbortSignal,
   if (!fs.existsSync(evidence)) fs.mkdirSync(evidence);
   const folder = subfolder(meta, 'evidence');
   signal?.throwIfAborted();
-  const start = await queue.sendRequest<{ jobId: string; signals?: unknown }>('capture_simulation', { arm }, 3000);
+  const start = await queue.sendRequest<{ jobId: string; signals?: unknown }>('capture_simulation',
+    forAgent ? { arm, consumer: 'agent' } : { arm }, 3000);
   const jobId = start.data?.jobId;
   if (!start.ok || !jobId) throw Error(start.code || 'Simulation capture unavailable');
   let finished = false;
@@ -149,9 +177,9 @@ export async function captureSimulation(workspace: string, signal?: AbortSignal,
       const input = reply.data.capture;
       const preview = simulationPreview(input, true, selected);
       if (!preview.capture.receivedFrames) throw Error('Empty simulation window');
-      const report = project ? { capture: preview.capture, gapMs, signals: selected } : diagnoseSimulation(input);
-      const file = 'simulation-' + randomUUID() + '.capture.json';
       const evidenceData = project ? { ...(input as object), signals: selected } : input;
+      const report = project ? summarizeWatchCapture(evidenceData) : diagnoseSimulation(input);
+      const file = 'simulation-' + randomUUID() + '.capture.json';
       fs.writeFileSync(path.join(folder, file), JSON.stringify(evidenceData), { flag: 'wx', mode: 0o600 });
       options.onPreview?.(preview);
       return { source: 'SP15 IDE simulation', file, ...report };

@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {
   captureSimulation,
+  summarizeWatchCapture,
   compareFrames,
   frameCandidates,
   ThreeWaySyncEngine,
@@ -18,6 +19,21 @@ import {
 } from '@codesys-anywhere/core';
 
 const commands = [
+  [
+    'capture-project',
+    'capture_project',
+    'Claim one 10 s SP15 simulation window explicitly assigned to MCP / CLI in watch_project.py. ' +
+      'The user selects the variables in the IDE. Save locally and return signal statistics, edge bounds and gaps. ' +
+      'Optional wait-ms waits for the manual selection. Never logs in or changes the program.',
+    'wait-ms',
+  ],
+  [
+    'read-watch-capture',
+    'read_watch_capture',
+    'Read one saved project Watch .capture.json by relative file name under .codesys-anywhere/evidence. ' +
+      'Report IEC types, numeric summaries, edge intervals and gaps. No connection, no fresh sampling.',
+    'file!',
+  ],
   [
     'capture-simulation',
     'capture_simulation',
@@ -124,6 +140,7 @@ const fields: Record<string, object> = {
   kind: { type: 'string', enum: ['bool', 'number'] },
   unit: { type: 'string', enum: ['ms', 's'] },
   'gap-ms': { type: 'integer', minimum: 1 },
+  'wait-ms': { type: 'integer', minimum: 0, maximum: 30000 },
 };
 export const analysisTools = commands.map(([command, suffix, description, options]) => {
   const keys = options.split(' ').filter(Boolean);
@@ -132,7 +149,7 @@ export const analysisTools = commands.map(([command, suffix, description, option
     limit: { type: 'integer', minimum: 1, maximum: 100 },
     offset: { type: 'integer', minimum: 0 },
   };
-  if (command === 'capture-simulation') {
+  if (command === 'capture-simulation' || command === 'capture-project' || command === 'read-watch-capture') {
     delete properties.limit;
     delete properties.offset;
   }
@@ -206,6 +223,14 @@ export async function analyze(command: string, workspace: string, args: Record<s
       throw Error('Invalid ' + k);
   }
   if (command === 'capture-simulation') return captureSimulation(workspace);
+  if (command === 'capture-project')
+    return captureSimulation(workspace, undefined, {
+      projectWatch: true, forAgent: true, waitForScriptMs: Number(args['wait-ms'] ?? 0),
+    });
+  if (command === 'read-watch-capture') {
+    const file = String(args.file);
+    return { source: 'saved project Watch', file, ...summarizeWatchCapture(readCaptureFile(workspace, file)) };
+  }
   const offset = Number(args.offset ?? 0),
     limit = Number(args.limit ?? 25),
     depth = Number(args.depth ?? 3);
