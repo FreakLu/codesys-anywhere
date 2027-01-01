@@ -61,18 +61,29 @@ export function watchScopes(variables:WatchVariable[], file:string) {
 
 /** Resolve a selected ST member without guessing between instances of the same FB. */
 export function editorCandidates(variables:WatchVariable[], expression:string, file:string) {
-  const word=expression.trim().toLowerCase();
+  if(expression.length>512) return [];
+  // Whitespace is allowed around separators, never within a name or number.
+  const word=expression.trim().toLowerCase().replace(/[ \t]*([.\[\]])[ \t]*/g,'$1');
   if(!/^[a-z_]\w*(?:\[-?\d{1,10}\])?(?:\.[a-z_]\w*(?:\[-?\d{1,10}\])?){0,8}$/.test(word)) return [];
-  const exact=variables.filter(v=>v.name.toLowerCase()===word);
-  if(exact.length) return exact;
-  const matches=variables.filter(v=>v.name.toLowerCase().endsWith('.'+word));
-  const local=matches.filter(v=>v.scopes?.some(s=>s.file===file && v.name.slice(s.prefix.length+1).toLowerCase()===word) ||
-    (!v.scopes && v.sourceFile===file));
-  if(local.length || matches.length) return local.length ? local : matches;
-  // A declaration may denote an array or a complete structure. Offer its readable leaves.
-  if(!file) return [];
-  return variables.filter(v=>v.scopes?.some(s=>{
-    const relative=v.name.slice(s.prefix.length+1).toLowerCase();
-    return s.file===file && (relative.startsWith(word+'[') || relative.startsWith(word+'.'));
-  }));
+  const exact:WatchVariable[]=[], local:WatchVariable[]=[], suffix:WatchVariable[]=[];
+  for(const variable of variables) {
+    const name=variable.name.toLowerCase();
+    if(name===word) {
+      exact.push(variable);
+      continue;
+    }
+    const ends=name.endsWith('.'+word);
+    // A local array or structure can shadow a scalar in another object. Keep
+    // its readable leaves ahead of an unrelated suffix, including in FBs.
+    const inScope=file && (variable.scopes?.some(scope=>{
+      if(scope.file!==file) return false;
+      const relative=name.slice(scope.prefix.length+1);
+      return relative===word || relative.startsWith(word+'[') || relative.startsWith(word+'.');
+    }) || (!variable.scopes && variable.sourceFile===file && ends));
+    if(inScope) local.push(variable);
+    else if(ends) suffix.push(variable);
+  }
+  // A qualified global path and an instance-relative path can spell the same
+  // thing. Offer both instead of guessing which one the engineer intended.
+  return local.length ? local.concat(exact) : exact.length ? exact : suffix;
 }

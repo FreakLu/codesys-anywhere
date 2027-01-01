@@ -33,6 +33,20 @@ it('archives overlapping windows once, retaining 30 minutes and real missing slo
 });
 import { simulationPreview, simulationSignals, watchSignals, searchWatchVariables, editorCandidates } from '../src';
 
+it('resolves spaced indices and keeps a local array ahead of another object’s scalar',()=>{
+  const local={name:'Main.Cells[1].Ready',kind:'BOOL',scopes:[{file:'Main.st',prefix:'Main'}]};
+  const other={name:'Remote.Cells',kind:'BOOL'};
+  expect(editorCandidates([other,local],'Cells','Main.st')).toEqual([local]);
+  expect(editorCandidates([local],'Cells [ 1 ] . Ready','Main.st')).toEqual([local]);
+  expect(editorCandidates([local,other],'Cells','Remote.st')).toEqual([other]);
+  expect(editorCandidates([local],'Ce lls[1].Ready','Main.st')).toEqual([]);
+  expect(editorCandidates([local],'Cells[i].Ready','Main.st')).toEqual([]);
+  const axis={name:'Main.Axis.Speed',kind:'REAL',scopes:[{file:'Main.st',prefix:'Main'}]};
+  const global={name:'Axis.Speed',kind:'REAL'};
+  expect(editorCandidates([global,axis],'Axis.Speed','Main.st')).toEqual([axis,global]);
+  expect(editorCandidates([global,axis],'Axis.Speed','')).toEqual([global]);
+});
+
 it('resolves instance paths and ranks searches without accepting expressions',()=>{
   const vars=['Motor1','Motor2'].map(name=>({name:'Main.'+name+'.Speed',kind:'REAL',sourceFile:'src/Drive.st'}));
   const sensor={name:'Main.Stations[1].Running',kind:'BOOL',scopes:[{file:'Main.st',prefix:'Main'}]};

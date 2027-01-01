@@ -235,7 +235,7 @@ export async function openLiveWatch(workspace: string | null, fromEditor = false
   if (!vscode.workspace.isTrusted) return vscode.window.showWarningMessage(tr('Simulation Watch requires a trusted workspace.'));
   const editor=fromEditor ? vscode.window.activeTextEditor : undefined;
   const range=editor && (editor.selection.isEmpty ? editor.document.getWordRangeAtPosition(
-    editor.selection.active,/[a-zA-Z_]\w*(?:\[-?\d+\])?(?:\.[a-zA-Z_]\w*(?:\[-?\d+\])?)*/) : editor.selection);
+    editor.selection.active,/[a-zA-Z_]\w*(?:[ \t]*\[[ \t]*-?\d+[ \t]*\])?(?:[ \t]*\.[ \t]*[a-zA-Z_]\w*(?:[ \t]*\[[ \t]*-?\d+[ \t]*\])?)*/) : editor.selection);
   const word=range && editor?.document.getText(range).trim();
   const file=editor && path.relative(workspace,editor.document.uri.fsPath).split(path.sep).join('/');
   if(fromEditor && (!word || !file || file.startsWith('..') || path.isAbsolute(file) || !/\.st$/i.test(file)))
@@ -255,8 +255,8 @@ export async function openLiveWatch(workspace: string | null, fromEditor = false
       const matches=editorCandidates(client.signals,word,file);
       if(!matches.length) return vscode.window.showWarningMessage(tr('No readable instance matches this variable.')+' '+word);
       // A unique suffix from a different file can still refer to an unrelated local.
-      const resolved=matches.length===1 && (matches[0].sourceFile===file ||
-        matches[0].name.toLowerCase()===word.toLowerCase());
+      const resolved=matches.length===1 && (matches[0].name.toLowerCase()===word.toLowerCase() ||
+        (matches[0].sourceFile===file && matches[0].name.toLowerCase().endsWith('.'+word.toLowerCase())));
       const selected=resolved ? matches[0].name :
         (await vscode.window.showQuickPick(matches.map(v=>({label:v.name,description:v.kind,detail:v.sourceFile})),
           {title:tr('Choose a runtime instance'),matchOnDetail:true}))?.label;
