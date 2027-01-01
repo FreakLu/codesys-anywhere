@@ -206,6 +206,16 @@
         "icon": "$(vm-running)"
       },
       {
+        "command": "codesysAnywhere.liveWatch",
+        "title": "%codesysAnywhere.liveWatch%",
+        "category": "CODESYS Anywhere"
+      },
+      {
+        "command": "codesysAnywhere.addToWatch",
+        "title": "%codesysAnywhere.addToWatch%",
+        "category": "CODESYS Anywhere"
+      },
+      {
         "command": "codesysAnywhere.watchReplay",
         "title": "%codesysAnywhere.watchReplay%",
         "category": "CODESYS Anywhere"
@@ -288,6 +298,9 @@
       }
     ],
     "menus": {
+      "editor/context": [
+        { "command": "codesysAnywhere.addToWatch", "when": "resourceExtname == .st", "group": "navigation@9" }
+      ],
       "view/title": [
         {
           "command": "codesysAnywhere.createObject",

@@ -1,16 +1,17 @@
 import { esc } from './telemetryRenderer';
 import { tr } from './language';
 
-export function watchMarkup(names: string[], project = false, replay = false, file = '') {
+export function watchMarkup(names: string[], project = false, replay = false, file = '', continuous = false) {
   const t = (label: string) => esc(tr(label));
   return `<div class="watch">
     <div class="toolbar"><strong>SP15 · ${replay ? esc(file) : project ? t('Project Watch') : 'WatchSimulation'}</strong>
       <span class="badge">${t(replay ? 'Offline replay' : 'Read-only simulation')}</span>
       <button id="hold" disabled aria-pressed="false">${t('Freeze display')}</button>
-      <button id="cancel">${t(replay ? 'Replay again' : 'Cancel capture')}</button>
+      ${continuous ? '<button id="edit">' + t('Edit signals') + '</button>' : ''}
+      <button id="cancel">${t(continuous ? 'Stop Watch' : replay ? 'Replay again' : 'Cancel capture')}</button>
     </div>
     <progress max="10000" value="0" aria-label="${t('Capture progress')}"></progress>
-    <p id="status" role="status">${replay ? t('Offline replay') : t(project ? 'Run watch_project.py in the simulation IDE and select variables (up to 2 min).' : 'Waiting for arm_simulation.py in the running simulation (up to 2 min).')}</p>
+    <p id="status" role="status">${continuous ? t('Waiting for samples') : replay ? t('Offline replay') : t(project ? 'Run watch_project.py in the simulation IDE and select variables (up to 2 min).' : 'Waiting for arm_simulation.py in the running simulation (up to 2 min).')}</p>
     <table><thead><tr><th>${t('Plot')}</th><th>${t('Signal')}</th><th>${t('Value')}</th>
       <th>${t('Changes')}</th></tr></thead>
       <tbody>${names.map((name, i) => `<tr class="tone${i}">
@@ -52,6 +53,7 @@ export const watchScript = `
 const api=acquireVsCodeApi();
 const rows=Array.from(document.querySelectorAll('.watch tbody tr'));
 const statusLine=byId('status');
+byId('edit')?.addEventListener('click',()=>api.postMessage({type:'edit'}));
 let pending, frozen=false, frameCount=0, missed=-1;
 const progress=document.querySelector('progress');
 const heads=Array.from(document.querySelectorAll('.head'));
@@ -137,8 +139,10 @@ window.addEventListener('message',({data:m})=>{
       syncHead();
     } else progress.value=c.elapsedMs;
     byId('hold').disabled=false;
-    statusLine.textContent=(replay && c.endReason!=='running'?c.endReason+' · ':'')+c.elapsedMs+' / '+c.durationMs+' ms · '+ui.frames+' '+c.receivedFrames+' · '+ui.missed+' '+c.missedSlots;
-    if(!frozen && (frameCount!==c.receivedFrames || c.missedSlots!==missed || c.endReason!=='running')) {
+    statusLine.textContent=pending.offset!==undefined ?
+      ((pending.offset+c.elapsedMs)/1000).toFixed(1)+' s · '+ui.frames+' '+c.receivedFrames+' · '+ui.missed+' '+c.missedSlots :
+      (replay && c.endReason!=='running'?c.endReason+' · ':'')+c.elapsedMs+' / '+c.durationMs+' ms · '+ui.frames+' '+c.receivedFrames+' · '+ui.missed+' '+c.missedSlots;
+    if(!frozen && (pending.offset!==undefined || frameCount!==c.receivedFrames || c.missedSlots!==missed || c.endReason!=='running')) {
       missed=c.missedSlots;
       drawPreview(pending);
     }

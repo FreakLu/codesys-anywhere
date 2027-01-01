@@ -17,6 +17,8 @@
   "codesysAnywhere.copyMcpConfig": "复制 MCP 配置",
   "codesysAnywhere.showOutput": "查看输出日志",
   "codesysAnywhere.launchDaemon": "启动 Windows CODESYS Bridge",
+  "codesysAnywhere.liveWatch": "启动持续监视",
+  "codesysAnywhere.addToWatch": "添加到监视",
   "codesysAnywhere.watchReplay": "回放工程监视记录",
   "codesysAnywhere.projectWatch": "工程变量监视与曲线（仿真）",
   "codesysAnywhere.simulationWatch": "打开仿真监视与曲线",

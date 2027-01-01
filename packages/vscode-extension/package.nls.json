@@ -17,6 +17,8 @@
   "codesysAnywhere.copyMcpConfig": "Copy AI Agent MCP Configuration",
   "codesysAnywhere.showOutput": "Show Telemetry Output Log",
   "codesysAnywhere.launchDaemon": "Launch Windows CODESYS Bridge (VM / Host)",
+  "codesysAnywhere.liveWatch": "Start Live Watch",
+  "codesysAnywhere.addToWatch": "Add to Watch",
   "codesysAnywhere.watchReplay": "Replay Watch recording",
   "codesysAnywhere.projectWatch": "Watch project variables in simulation",
   "codesysAnywhere.simulationWatch": "Open simulation Watch and curves",

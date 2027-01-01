@@ -1,4 +1,11 @@
 {
+  "Live Watch": "持续监视",
+  "Edit signals": "选择变量",
+  "Matches editor selection": "与编辑器所选变量同名",
+  "Select 1–8 simulation signals": "选择 1–8 个仿真变量",
+  "Watch stopped": "监视已停止",
+  "Stop Watch": "停止监视",
+  "Waiting for samples": "等待采样",
   "Resolve in Source Control": "前往源代码管理解决冲突",
   "REVIEW CHANGES": "待审核",
   "WAITING FOR GIT": "等待 Git",
