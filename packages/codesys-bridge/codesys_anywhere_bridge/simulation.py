@@ -1,0 +1,167 @@
+# -*- coding: utf-8 -*-
+"""A separate, locally armed, single-use queue for the SP15 simulation fixture."""
+import re
+import time
+import uuid
+
+from .bridge_core import AgentError, CodesysBridge, atomic_write_json
+from .capture import Capture
+from .read_grant import ReadGrant, _require
+from .sp15_reader import SimulationReader, NAMES
+
+
+class SimulationJob(object):
+    def __init__(self, reader, clock):
+        self.reader = reader
+        self.clock = clock
+        self.arm = str(uuid.uuid4())
+        self.job_id = None
+        self.task = None
+        self.error = None
+        self.closed = False
+        observed = reader.observe()
+        self.armed_at = clock()
+        self.grant = ReadGrant(observed, NAMES, "capture", self.armed_at, 60000)
+
+    def close(self):
+        if self.closed:
+            return
+        self.closed = True
+        self.grant.revoke()
+        if self.task is not None and not self.task.reason:
+            self.task.cancel()
+        try:
+            self.reader.close()
+            self.reader.observe()
+        except Exception:
+            self.error = "SESSION_RECHECK_FAILED"
+
+    def tick(self):
+        if self.closed:
+            return
+        if self.task is None:
+            if self.clock() - self.armed_at >= 45000:
+                self.close()
+            return
+        self.task.tick()
+        if self.task.reason:
+            self.close()
+
+    def request(self, action, params):
+        if action == "capture_simulation":
+            _require(not self.closed and self.task is None, "GRANT_UNAVAILABLE")
+            _require(params == {"arm": self.arm}, "GRANT_SCOPE_MISMATCH")
+            try:
+                observed = self.reader.observe()
+                now = self.clock()
+                _require(now - self.armed_at < 45000, "GRANT_EXPIRED")
+                self.grant.check(observed, NAMES, "capture", now)
+                self.task = Capture(self.grant, NAMES, 10000, 250, self.clock,
+                                    self.reader.observe, self.reader.read)
+                self.job_id = str(uuid.uuid4())
+                return {"jobId": self.job_id}
+            except Exception:
+                self.close()
+                raise
+        _require(action in ("poll_simulation", "cancel_simulation"), "UNKNOWN_ACTION")
+        _require(self.task is not None and params == {"jobId": self.job_id}, "UNKNOWN_CAPTURE")
+        if action == "cancel_simulation":
+            self.close()
+        if not self.closed:
+            return {"state": "running"}
+        _require(self.task.reason in ("complete", "cancelled", "read_timeout"), self.task.reason)
+        _require(not self.error, self.error)
+        return {"state": "finished", "capture": self.task.result()}
+
+
+class SimulationBridge(CodesysBridge):
+    """No normal project actions, automatic login or project switches on this queue."""
+
+    def arm(self, clock):
+        _require(self._write_compatible() and self.system.ui_present is True, "SP15_UI_REQUIRED")
+        self.job = SimulationJob(SimulationReader(self), clock)
+        self.next_beat = 0
+        self.clock = clock
+
+    def write_heartbeat(self):
+        now = self.clock()
+        if now < self.next_beat:
+            return
+        atomic_write_json(self.heartbeat_path, {
+            "timestamp": time.time(), "writeCompatible": False,
+            "simulationArm": None if self.job.closed or self.job.task else self.job.arm,
+        })
+        self.next_beat = now + 1000
+
+    def dispatch_request(self, req):
+        rid = req.get("id")
+        _require(re.match(r"^[a-zA-Z0-9_-]{1,100}\Z", str(rid)), "INVALID_REQUEST")
+        try:
+            data = self.job.request(req.get("action"), req.get("params"))
+            return {"id": rid, "ok": True, "data": data, "timestamp": int(time.time() * 1000)}
+        except AgentError as err:
+            code = err.code
+        except Exception:
+            self.job.close()
+            code = "CAPTURE_FAILED"
+        return {"id": rid, "ok": False, "code": code, "error": code,
+                "timestamp": int(time.time() * 1000)}
+
+
+def arm_simulation(folder, projects, system, online):
+    """Call only from the local IDE. Allow 45 s to begin and 15 s to collect."""
+    import clr
+    import System
+    clr.AddReference("System.Windows.Forms")
+    from System.Windows.Forms import Timer
+    from System.Diagnostics import Stopwatch
+
+    domain = System.AppDomain.CurrentDomain
+    slot = "codesys-anywhere.simulation.timer"
+    _require(domain.GetData(slot) is None, "SIMULATION_BUSY")
+    watch = Stopwatch.StartNew()
+
+    def clock():
+        return int(watch.ElapsedMilliseconds)
+
+    bridge = SimulationBridge(folder, projects, system, online)
+    bridge.arm(clock)
+    timer = Timer()
+    timer.Interval = 50
+    state = {"busy": False, "stop": None}
+
+    def stop():
+        timer.Stop()
+        bridge.job.close()
+        timer.Dispose()
+        domain.SetData(slot, None)
+
+    def tick(sender, args):
+        if state["busy"]:
+            return
+        state["busy"] = True
+        try:
+            if state["stop"] is not None and clock() >= state["stop"]:
+                stop()
+                return
+            bridge.process_pending_requests(max_requests=1)
+            bridge.job.tick()
+            if bridge.job.closed and state["stop"] is None:
+                if bridge.job.task is None:
+                    stop()
+                    return
+                state["stop"] = clock() + 15000
+        except Exception:
+            stop()
+            raise
+        finally:
+            state["busy"] = False
+
+    timer.Tick += tick
+    bridge.write_heartbeat()
+    domain.SetData(slot, timer)
+    try:
+        timer.Start()
+    except Exception:
+        stop()
+        raise
