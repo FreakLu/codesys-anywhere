@@ -172,6 +172,29 @@ class ResidentTest(unittest.TestCase):
             job.request("watch_inline", client)
         self.assertEqual(job.background.key, task["task"])
 
+    def test_catalog_pages_are_bounded_and_reuse_declaration_guids(self):
+        class Declaration(object):
+            calls = 0
+            @property
+            def guid(self):
+                self.calls += 1
+                return "{ABC}"
+        owner, reader = Declaration(), Reader()
+        reader.catalog = [NS(name="Main.a[%d]" % i, kind="INT", owner=owner, chain=(owner,))
+                          for i in range(2050)]
+        job = ResidentJob(reader, lambda: 0)
+        def page(offset, limit):
+            return job.request("watch_catalog", dict(session=job.arm, offset=offset, limit=limit))
+        first = page(0, 2048)
+        last = page(2048, 2048)
+        self.assertEqual((first["total"], len(first["signals"]), len(last["signals"])), (2050, 2048, 2))
+        self.assertEqual(last["signals"][1], dict(name="Main.a[2049]", kind="INT", ownerGuid="abc", owners=["abc"]))
+        self.assertEqual(owner.calls, 1)
+        for offset, limit in [(-1, 10), (0, 2049), (2050, 1), (True, 1)]:
+            with self.assertRaisesRegex(AgentError, "INVALID_CATALOG_PAGE"):
+                page(offset, limit)
+        self.assertEqual(len(job.request("watch_catalog", dict(session=job.arm))["signals"]), 2050)
+
     def test_background_full_window_without_heartbeat(self):
         now = 0
         job = ResidentJob(Reader(), lambda: now)

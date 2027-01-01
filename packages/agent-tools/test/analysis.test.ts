@@ -175,6 +175,28 @@ it('prepares Watch only for an explicit request and reuses the resulting session
   } finally { clearInterval(timer); }
 });
 
+it('finds variables beyond page one and rejects an inconsistent catalog',async()=>{
+  const watch=new FileQueueTransport(path.join(ws,'.codesys-anywhere','resident-watch'));
+  watch.ensureDirectories();
+  fs.writeFileSync(watch.heartbeatFile, JSON.stringify({timestamp:Date.now()/1000,watchSession:'paged',watchTarget:'simulation'}));
+  let changed=false;
+  const timer=setInterval(()=>{
+    for(const file of fs.readdirSync(watch.requestsDir).filter(f=>f.startsWith('req-'))) {
+      const request=path.join(watch.requestsDir,file);
+      const {id,params:{offset,limit}}=JSON.parse(fs.readFileSync(request,'utf8'));
+      fs.unlinkSync(request);
+      const total=changed && offset ? 2051 : 2050;
+      const signals=Array.from({length:Math.min(limit,total-offset)},(_,i)=>({name:'Main.a['+(offset+i)+']',kind:'INT'}));
+      fs.writeFileSync(path.join(watch.responsesDir,'res-'+id+'.json'),JSON.stringify({id,ok:true,data:{offset,total,signals}}));
+    }
+  },5);
+  try {
+    expect((await query('watch-signals',{query:'a[2049]'})).items).toEqual([{name:'Main.a[2049]',kind:'INT'}]);
+    changed=true;
+    await expect(query('watch-signals')).rejects.toThrow('Inconsistent Watch catalog page');
+  } finally {clearInterval(timer);}
+});
+
 it('diagnoses fixed array members and FB writes without inventing edges across gaps',async()=>{
   put('Main.st','PROGRAM Main\nVAR\n axes: ARRAY[1..2] OF Drive;\nEND_VAR');
   put('Drive.st','FUNCTION_BLOCK Drive\nVAR_OUTPUT\n running : BOOL;\nEND_VAR\nrunning := FALSE;');

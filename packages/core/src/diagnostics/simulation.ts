@@ -641,13 +641,36 @@ export async function sampleLiveWatch(workspace: string, names: string[], second
   }
 }
 
+/** One immutable IDE catalog, paged so large projects don't monopolize the IDE timer. */
+async function watchCatalog(queue:FileQueueTransport, session:string) {
+  const limit=2048;
+  const rows:{ownerGuid?:unknown;owners?:unknown}[]=[];
+  let total:number|undefined;
+  do {
+    const offset=rows.length;
+    const reply=await queue.sendRequest<{signals:unknown;offset?:number;total?:number}>(
+      'watch_catalog',{session,offset,limit},3000);
+    const page=reply.data;
+    if(!reply.ok || !page || !Array.isArray(page.signals) || !page.signals.length)
+      throw Error(reply.code || 'Watch catalog unavailable');
+    // Pre-pagination versions ignore the cursor and return all signals once.
+    if(!offset && page.offset===undefined && page.total===undefined && page.signals.length<=100000)
+      return page.signals as typeof rows;
+    if(page.offset!==offset || !Number.isSafeInteger(page.total) || !page.total || page.total>100000 ||
+        (total!==undefined && page.total!==total) || page.signals.length!==Math.min(limit,page.total-offset))
+      throw Error('Inconsistent Watch catalog page');
+    total=page.total;
+    rows.push(...page.signals);
+  } while(rows.length<total);
+  return rows;
+}
+
 /** A session is created and scoped by the IDE. The host can only select catalog entries. */
 export async function liveWatchSession(workspace: string, prepare = true) {
   const { queue, session, target } = prepare ? await connectWatch(workspace) : residentTransport(workspace);
-  const reply = await queue.sendRequest<{ signals: unknown }>('watch_catalog', { session }, 3000);
-  if (!reply.ok || !Array.isArray(reply.data?.signals)) throw Error(reply.code || 'Watch catalog unavailable');
-  const signals = watchVariables(workspace, reply.data.signals.map(item => watchSignals([item])[0]),
-    reply.data.signals.map(item=>item.ownerGuid),reply.data.signals.map(item=>item.owners));
+  const rows = await watchCatalog(queue,session);
+  const signals = watchVariables(workspace, rows.map(item => watchSignals([item])[0]),
+    rows.map(item=>item.ownerGuid),rows.map(item=>item.owners));
   const catalog = new Map(signals.map(item => [item.name, item]));
   if (!signals.length || catalog.size !== signals.length) throw Error('Invalid Watch catalog');
   let active: string | undefined;

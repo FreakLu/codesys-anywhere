@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Locally enabled SP15 simulation Watch. No project or control operations."""
+"""Read-only Watch for one verified IDE session. No project or control operations."""
 import time
 import uuid
 
@@ -43,7 +43,7 @@ class WatchTask(object):
 
 
 class ResidentJob(object):
-    deadline = None  # Lifetime is bound to the pinned simulation login.
+    deadline = None  # Lifetime is bound to the pinned IDE login.
     task = None
     delivered = False
     job_id = None
@@ -51,6 +51,7 @@ class ResidentJob(object):
     def __init__(self, reader, clock):
         self.reader, self.clock = reader, clock
         self.catalog = dict((i.name, i) for i in reader.catalog)
+        self.owner_guids = {}
         self.arm = str(uuid.uuid4())
         self.armed_at = clock()
         self.next_check = self.armed_at
@@ -235,6 +236,31 @@ class ResidentJob(object):
                         signals=[dict(name=n, kind=self.catalog[n].kind) for n in job.names])
         return report
 
+    def catalog_page(self, params):
+        # The reader retains these objects until the session ends. Many array
+        # elements and FB instances reference the same declaration objects.
+        def guid(owner):
+            if owner is None:
+                return ""
+            key = id(owner)
+            if key not in self.owner_guids:
+                self.owner_guids[key] = str(owner.guid).strip("{}").lower()
+            return self.owner_guids[key]
+
+        items = self.reader.catalog
+        total = len(items)
+        if "offset" in params or "limit" in params:
+            offset, limit = params.get("offset"), params.get("limit")
+            _require(type(offset) is int and type(limit) is int and 0 <= offset < total
+                     and 1 <= limit <= 2048, "INVALID_CATALOG_PAGE")
+            items = items[offset:offset + limit]
+            result = dict(offset=offset, total=total)
+        else:
+            result = {}  # Legacy clients request the entire catalog.
+        result["signals"] = [dict(name=i.name, kind=i.kind, ownerGuid=guid(getattr(i, "owner", None)),
+                                  owners=[guid(o) for o in getattr(i, "chain", ())]) for i in items]
+        return result
+
     def selection(self, params):
         names = params.get("names")
         _require(isinstance(names, list) and 1 <= len(names) <= 8 and
@@ -269,10 +295,7 @@ class ResidentJob(object):
             return {}
         if action == "watch_catalog":
             self.reader.check_session()
-            return dict(signals=[dict(name=i.name, kind=i.kind,
-                                      ownerGuid=str(getattr(getattr(i, "owner", None), "guid", "")).strip("{}").lower(),
-                                      owners=[str(o.guid).strip("{}").lower() for o in getattr(i, "chain", ())])
-                                 for i in self.reader.catalog])
+            return self.catalog_page(params)
         if action == "watch_inline":
             # One visible editor batch. Never replace a Watch or an Agent subscription.
             _require(not self.stream, "WATCH_BUSY")
