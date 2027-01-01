@@ -150,6 +150,23 @@ it('preserves missed capture slots, cancellation and signal scope in offline sum
   fs.writeFileSync(path.join(dir, file), JSON.stringify(capture));
   await expect(query('summarize-samples', args)).rejects.toThrow();
 });
+it('adds only requested saved-ST writer locations without claiming the sampled code ran', async () => {
+  const dir = path.join(ws, '.codesys-anywhere/evidence');
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, 'output.csv'), 'time,signal,value\n0,Main.Output,0\n200,Main.Output,1\n');
+  const args = { file: 'output.csv', variable: 'Main.Output', kind: 'bool', unit: 'ms', 'gap-ms': 250 };
+  const plain = await query('summarize-samples', args);
+  expect(plain.sourceReview).toBeUndefined();
+  const linked = await query('summarize-samples', { ...args, scope: 'Main' });
+  expect(linked.summary).toEqual(plain.summary);
+  expect(linked.sourceReview).toMatchObject({
+    executionVerified: false, status: 'static-candidates', total: 2,
+    writers: [{ file: 'Main.st', line: 9 }, { file: 'Main.st', line: 12 }],
+  });
+  expect(JSON.stringify(linked)).not.toContain('Signals.Request');
+  const other = await query('summarize-samples', { ...args, scope: 'Aux' });
+  expect(other.sourceReview).toEqual({ status: 'not-found', writers: [] });
+});
 it('retains zero and missing samples separately', async () => {
   fs.mkdirSync(path.join(ws, '.codesys-anywhere/evidence'), { recursive: true });
   fs.writeFileSync(

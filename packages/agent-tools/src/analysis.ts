@@ -102,8 +102,9 @@ const commands = [
     'summarize_samples',
     'Summarize one exact signal from offline time,signal,value CSV or .capture.json (ms only) in .codesys-anywhere/evidence/. ' +
       'Choose time unit ms or s, kind bool (true/false or 1/0) or number, and maximum gap in ms. ' +
-      'Blank values break continuity. Pagination applies only to edge intervals and gaps.',
-    'file! variable! kind! unit! gap-ms!',
+      'Blank values break continuity. Pagination applies only to edge intervals and gaps. ' +
+      'Optional scope (saved ST object or file) adds possible writer locations, never proof of execution.',
+    'file! variable! kind! unit! gap-ms! scope',
   ],
 ] as const;
 const string = { type: 'string', minLength: 1 };
@@ -144,6 +145,32 @@ function workspaceIndex(workspace: string) {
     root,
     new Map(Object.values(map.objectsByGuid).map((o) => [o.relPath.replace(/\\/g, '/'), o.name])),
   );
+}
+
+// An optional source cross-check is separate from the timed evidence. Never infer
+// an instance binding from a partial path or return source text with the summary.
+function sampleWriters(workspace: string, variable: string, scope: string) {
+  const parts = variable.split('.');
+  if (parts.length > 2 || parts.some(p => !p || /[\[\]]/.test(p)))
+    return { status: 'unsupported-path', writers: [] };
+  const units = workspaceIndex(workspace);
+  const roots = units.flatMap(u => u.declarations).filter(d =>
+    (d.file === scope || d.object.toUpperCase() === scope.toUpperCase()) &&
+    (parts.length === 1 || d.object.toUpperCase() === parts[0].toUpperCase()) &&
+    d.name.toUpperCase() === parts[parts.length - 1].toUpperCase());
+  if (roots.length !== 1)
+    return { status: roots.length ? 'ambiguous' : 'not-found', writers: [] };
+  const root = roots[0];
+  const traced = traceIndex(units, root.object + '.' + root.name, root.file, 'references', 1);
+  const writers = traced.items.filter(hit => 'access' in hit && hit.access === 'write');
+  return {
+    status: traced.status,
+    source: 'saved ST',
+    executionVerified: false,
+    total: writers.length,
+    writers: writers.slice(0, 12).map(hit => ({ file: hit.file, line: hit.line })),
+    truncated: writers.length > 12,
+  };
 }
 
 export async function analyze(command: string, workspace: string, args: Record<string, unknown>) {
@@ -194,19 +221,21 @@ export async function analyze(command: string, workspace: string, args: Record<s
     };
   }
   if (command === 'summarize-samples') {
+    const review = () => args.scope ?
+      { sourceReview: sampleWriters(workspace, String(args.variable), String(args.scope)) } : {};
     const kind = args.kind === 'bool' ? 'bool' : 'number';
     if (/\.capture\.json$/i.test(file)) {
       if (args.unit !== 'ms') throw Error('Capture time unit must be ms');
       const capture = readCaptureFile(workspace, file);
       const { summary, events } = summarizeCapture(capture, String(args.variable), kind, Number(args['gap-ms']));
-      return page(events, 'offline capture', { file, variable: args.variable, timeUnit: 'ms', summary });
+      return page(events, 'offline capture', { file, variable: args.variable, timeUnit: 'ms', summary, ...review() });
     }
     if (!/\.csv$/i.test(file)) throw Error('Expected time,signal,value CSV or .capture.json');
     const samples = signalSamples(readEvidenceRows(workspace, file), String(args.variable), kind,
       args.unit === 's' ? 's' : 'ms');
     const { summary, events } = summarizeSamples(samples, kind, Number(args['gap-ms']));
     return page(events, 'offline CSV', {
-      file, variable: args.variable, inputTimeUnit: args.unit, timeUnit: 'ms', summary,
+      file, variable: args.variable, inputTimeUnit: args.unit, timeUnit: 'ms', summary, ...review(),
     });
   }
   if (command === 'history')
