@@ -37,6 +37,7 @@ class SimulationReader(object):
         self.generation = str(uuid.uuid4())
         self.query, self.contract = _bind_sp15_applications()
         self.device_type = self.contract.Assembly.GetType("_3S.CoDeSys.Core.Online.IOnlineDevice15")
+        self.for_agent = False
         self.selected = None
         self.names = NAMES
         self.program = EXPECTED[1]
@@ -66,7 +67,7 @@ class SimulationReader(object):
         self._check_session()
         items = discover(self.app)
         _require(items, "NO_SIMPLE_SIGNALS")
-        selected = pick_signals(items, project.path, self.app.get_name(),
+        selected, self.for_agent = pick_signals(items, project.path, self.app.get_name(),
                                 os.path.dirname(os.path.dirname(self.bridge.workspace_root)))
         _require(selected, "SELECTION_CANCELLED")
         self._check_session()

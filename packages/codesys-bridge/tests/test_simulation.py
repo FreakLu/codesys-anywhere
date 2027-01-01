@@ -12,6 +12,7 @@ from codesys_anywhere_bridge.sp15_reader import NAMES, _scalar
 class TestSimulation(unittest.TestCase):
     names = NAMES
     selected = None
+    for_agent = False
 
     def setUp(self):
         self.now = self.released = self.reads = 0
@@ -57,6 +58,17 @@ class TestSimulation(unittest.TestCase):
         token = self.job.request("capture_simulation", {"arm": self.job.arm})
         result = self.job.request("poll_simulation", token)
         self.assertEqual((result["state"], self.reads), ("finished", 1))
+
+    def test_only_manual_agent_selection_can_be_claimed_by_agent(self):
+        self.job.start_local()
+        with self.assertRaises(AgentError):
+            self.job.request("capture_simulation", {"arm": self.job.arm, "consumer": "agent"})
+        self.for_agent = True
+        agent = SimulationJob(self, lambda: self.now)
+        agent.start_local()
+        with self.assertRaises(AgentError):
+            agent.request("capture_simulation", {"arm": agent.arm})
+        self.assertIn("jobId", agent.request("capture_simulation", {"arm": agent.arm, "consumer": "agent"}))
 
     def test_identity_loss_blocks_result(self):
         token = self.start()

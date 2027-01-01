@@ -14,6 +14,7 @@ class SimulationJob(object):
     def __init__(self, reader, clock):
         self.reader = reader
         self.names = reader.names
+        self.consumer = "agent" if reader.for_agent else "watch" if reader.selected is not None else "fixture"
         self.clock = clock
         self.arm = str(uuid.uuid4())
         self.job_id = None
@@ -54,7 +55,10 @@ class SimulationJob(object):
     def request(self, action, params):
         if action == "capture_simulation":
             _require(self.task is not None and not self.job_id, "GRANT_UNAVAILABLE")
-            _require(params == {"arm": self.arm}, "GRANT_SCOPE_MISMATCH")
+            expected = {"arm": self.arm}
+            if self.consumer == "agent":
+                expected["consumer"] = self.consumer
+            _require(params == expected, "GRANT_SCOPE_MISMATCH")
             _require(0 <= self.clock() - self.armed_at < 45000, "GRANT_EXPIRED")
             self.job_id = str(uuid.uuid4())
             response = {"jobId": self.job_id}
@@ -88,6 +92,7 @@ class SimulationBridge(CodesysBridge):
             return
         atomic_write_json(self.heartbeat_path, {
             "timestamp": time.time(), "writeCompatible": False,
+            "simulationConsumer": self.job.consumer,
             "simulationArm": None if self.job.job_id or now - self.job.armed_at >= 45000 else self.job.arm,
         })
         self.next_beat = now + 1000

@@ -6,7 +6,7 @@ def pick_signals(items, project, application, destination):
     import clr
     clr.AddReference("System.Drawing")
     from System.Drawing import Size
-    from System.Windows.Forms import (Button, CheckedListBox, DialogResult, DockStyle,
+    from System.Windows.Forms import (Button, CheckBox, CheckedListBox, DialogResult, DockStyle,
                                       Form, FormStartPosition, Label, TextBox, MessageBox, MessageBoxButtons)
     form = Form()
     form.Text = u"CODESYS Anywhere · 仿真变量监视"
@@ -26,6 +26,10 @@ def pick_signals(items, project, application, destination):
     box.Dock = DockStyle.Fill
     box.CheckOnClick = True
     box.HorizontalScrollbar = True
+    agent = CheckBox()
+    agent.Text = u"交给 MCP / CLI 领取并返回所选变量统计（默认由 VS Code Watch 领取）"
+    agent.Dock = DockStyle.Bottom
+    agent.Height = 30
     button = Button()
     button.Dock = DockStyle.Bottom
     button.Height = 36
@@ -66,7 +70,7 @@ def pick_signals(items, project, application, destination):
         button.Enabled = bool(selected)
         button.Text = u"开始只读采样  (%d/8)" % len(selected)
 
-    for control in (box, button, search, header):
+    for control in (box, agent, button, search, header):
         form.Controls.Add(control)
     search.TextChanged += refresh
     box.ItemCheck += changed
@@ -74,9 +78,10 @@ def pick_signals(items, project, application, destination):
         refresh(None, None)
         if form.ShowDialog() == DialogResult.OK:
             prompt = project + u"\n" + application + u"\n\n" + u"\n".join(sorted(selected))
-            prompt += u"\n\n允许只读采样 10 秒并保存至工作区？\n" + destination
+            prompt += u"\n\n" + (u"MCP / CLI · 允许返回变量名、统计与变化时段" if agent.Checked else u"VS Code Watch")
+            prompt += u"\n允许只读采样 10 秒并保存至工作区？\n" + destination
             if MessageBox.Show(prompt, form.Text, MessageBoxButtons.YesNo) == DialogResult.Yes:
-                return [item for item in items if item.name in selected]
-        return []
+                return [item for item in items if item.name in selected], bool(agent.Checked)
+        return [], False
     finally:
         form.Dispose()
