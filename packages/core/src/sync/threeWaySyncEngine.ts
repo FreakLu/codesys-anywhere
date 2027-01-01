@@ -95,6 +95,9 @@ function removeEmptyParentDirs(filePath: string, stopAtDir: string): void {
   }
 }
 
+/** The bound project opened, but the existing ST baseline must stay untouched. */
+export class ReadOnlyReconnectError extends Error {}
+
 export class ThreeWaySyncEngine {
   public readonly gitStore: GitBaselineStore;
   public readonly echoGuard: WriteEchoGuard;
@@ -577,10 +580,11 @@ export class ThreeWaySyncEngine {
 
     this.assertProject(windowsProjectPath, res.data.openProjectPath);
     // Reconnecting must preserve offline edits, even when the bridge has restarted.
-    if (resume && this.transport.getHeartbeat()?.writeCompatible !== true) {
-      throw new Error('Opened in read-only mode. Inspect configuration or check ST integrity. Automatic sync is disabled.');
-    }
     if (resume) {
+      const heartbeat=this.transport.getHeartbeat();
+      if (heartbeat?.writeCompatible===false)
+        throw new ReadOnlyReconnectError('Opened in read-only mode. Inspect configuration or check ST integrity. Automatic sync is disabled.');
+      if (heartbeat?.writeCompatible!==true) throw new Error('Unable to confirm Bridge compatibility after opening the project.');
       const syncSummary = await this.syncCycle({ saveProject: false, buildAfterSync: false });
       return { openResult: res.data, syncSummary };
     }

@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { AgentHeartbeat, BridgeStatusReport, inspectBridgeStatus } from '@codesys-anywhere/core';
+import { AgentHeartbeat, BridgeStatusReport, evaluateHeartbeatProtocol, inspectBridgeStatus } from '@codesys-anywhere/core';
 
 export const BRIDGE_DISK_STAT_INTERVAL_MS = 10_000;
 
@@ -19,6 +19,16 @@ export function nextProjectWait(wait:ProjectWait|undefined, hb:AgentHeartbeat|nu
   const prev=wait?.candidate;
   if(prev && prev.pid===hb.pid && prev.path===hb.openProjectPath && hb.timestamp>prev.timestamp) return undefined;
   return {since,candidate:{pid:hb.pid,timestamp:hb.timestamp,path:hb.openProjectPath}};
+}
+
+/** A confirmed read-only attachment never implies a sync or a successful PLC login. */
+export function confirmsReadOnlyProject(before:AgentHeartbeat|null, current:AgentHeartbeat|undefined,
+  matches:(file:string)=>boolean) {
+  return !!before && !!current && before.projectOpen && current.projectOpen &&
+    Number.isSafeInteger(before.pid) && before.pid===current.pid &&
+    before.openProjectPath===current.openProjectPath && matches(current.openProjectPath) &&
+    evaluateHeartbeatProtocol(before).protocolCompatible && evaluateHeartbeatProtocol(current).protocolCompatible &&
+    (current.plcOnline===true || current.writeCompatible===false);
 }
 
 export function confirmsSession(before:AgentHeartbeat, hb:AgentHeartbeat|null, logout:boolean):boolean {

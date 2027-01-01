@@ -437,6 +437,8 @@
   "Connected to ": "已连接 ",
   ". Edit the ST files in src.": "。请在 src 中编辑 ST。",
   "Connect stopped. ": "连接中止。",
+  "Connected in read-only mode. ST files have not been synchronized.": "已只读连接，本次未同步 ST 文件。",
+  "Connected in read-only mode. Automatic sync is disabled.": "已只读连接，自动同步已禁用。",
   "Save local edits before switching projects.": "切换前请先保存本地修改。",
   "Syncing, checking and saving working copy...": "正在同步、检查并保存工作副本…",
   "Build failed. Changes are in CODESYS memory, working copy not saved.": "编译失败。更改仍在 CODESYS 内存中，工作副本未保存。",

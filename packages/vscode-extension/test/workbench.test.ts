@@ -255,7 +255,20 @@ it('blocks writes and falls back to Check environment when Bridge protocol is in
   expect(html).toMatch(/data-command="syncNow"[^>]*disabled/);
 });
 
-import {createBridgeRefreshTrackerState, evaluateBridgeRefresh, nextProjectWait, confirmsSession} from '../src/bridgeRefresh';
+import {createBridgeRefreshTrackerState, evaluateBridgeRefresh, nextProjectWait, confirmsSession, confirmsReadOnlyProject} from '../src/bridgeRefresh';
+
+it('confirms a read-only reconnect only for the same IDE and workspace project',()=>{
+  const current={...heartbeat,pid:4,plcOnline:true};
+  const matches=(file:string)=>file===config.projectFile;
+  expect(confirmsReadOnlyProject(current,current,matches)).toBe(true);
+  const older={...current,plcOnline:false,writeCompatible:false};
+  expect(confirmsReadOnlyProject(older,older,matches)).toBe(true);
+  for(const change of [{pid:7},{openProjectPath:'other.project'},{projectOpen:false},
+    {plcOnline:false},{protocolVersion:999}])
+    expect(confirmsReadOnlyProject(current,{...current,...change},matches)).toBe(false);
+  expect(confirmsReadOnlyProject(current,current,()=>false)).toBe(false);
+  expect(confirmsReadOnlyProject(current,undefined,matches)).toBe(false);
+});
 
 it('waits through an empty IDE and library heartbeat gaps, but expires on a real disconnect',()=>{
   const started={since:1000};

@@ -2,7 +2,7 @@ import {analyze} from '@codesys-anywhere/agent-tools/dist/analysis';
 import {safeFile,safeSourceRoot} from '@codesys-anywhere/core';
 import {analysisHtml,requestFor,Page,Query} from './ui/analysis';
 import {gitHelp} from './gitHelp';
-import {createBridgeRefreshTrackerState, evaluateBridgeRefresh, nextProjectWait, ProjectWait} from './bridgeRefresh';
+import {createBridgeRefreshTrackerState, evaluateBridgeRefresh, confirmsReadOnlyProject, nextProjectWait, ProjectWait} from './bridgeRefresh';
 import {sidebar,sidebarCommands,sidebarCss,sidebarScript} from './sidebar';
 import {newObject} from './newObject';
 import {identity,digest,draftStatus} from './draft';
@@ -23,7 +23,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import * as vscode from 'vscode';
 import {
-  AutoSyncScheduler, GitPaused,
+  AutoSyncScheduler, GitPaused, type AgentHeartbeat, ReadOnlyReconnectError,
   previewStComments, type StCommentPreview,
   BridgeStatusReport,
   BridgeUpgradeError,
@@ -1481,14 +1481,33 @@ export function activate(context: vscode.ExtensionContext): void {
         if (current !== engine || getDirtyBufferRelPaths().size) throw new Error(tr('Editor changed. Reconnect.'));
         const result = await vscode.window.withProgress({
           location: vscode.ProgressLocation.Notification, title: tr('Connecting to ') + target,
-        }, () => current.openAndInitializeProject(target));
+        }, async () => {
+          // Reuse an operator's open session. open_project would reject an
+          // online IDE and must never be used to switch it or force a logout.
+          if (current.transport.getHeartbeat()?.plcOnline!==true) {
+            try { return await current.openAndInitializeProject(target); }
+            catch (error) { if (!(error instanceof ReadOnlyReconnectError)) throw error; }
+          }
+          const before=current.transport.getHeartbeat();
+          const status=await current.transport.sendRequest<AgentHeartbeat>('get_status',{},10000);
+          if (current!==engine || current.getConfig().projectFile!==target || !status.ok ||
+              !confirmsReadOnlyProject(before,status.data,file=>current.sameProject(target,file)))
+            throw new Error(tr('Check the open project in Windows.'));
+          return undefined;
+        });
+        if (!result) {
+          void vscode.window.showInformationMessage(tr('Connected in read-only mode. ST files have not been synchronized.'));
+          return;
+        }
         if (result.syncSummary.status==='conflict') {
           void vscode.window.showWarningMessage(tr('Review conflicts before continuing.'));
           return;
         }
         if (result.syncSummary.status !== 'synced') throw new Error(result.syncSummary.message || result.syncSummary.status);
         refreshAllUi();
-        void vscode.window.showInformationMessage(tr('Connected to ') + target + tr('. Edit the ST files in src.'));
+        void vscode.window.showInformationMessage(current.transport.getHeartbeat()?.writeCompatible===false
+          ? tr('Connected in read-only mode. Automatic sync is disabled.')
+          : tr('Connected to ') + target + tr('. Edit the ST files in src.'));
       } catch (err) {
         projectWait=undefined;
         void vscode.window.showErrorMessage(tr('Connect stopped. ') + recovery(err));
