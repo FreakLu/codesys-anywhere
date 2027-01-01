@@ -91,8 +91,8 @@ async function reviewHistory(client: WatchClient, workspace: string, signal: Abo
 
 function watchError(error: unknown) {
   const code = error instanceof Error ? error.message : String(error);
-  if (code === 'WATCH_VALUE_UNAVAILABLE') return tr('SP15 still has no monitoring value after 2 s. Use Choose variables to retry or change the selection.');
-  if (code === 'AGENT_TIMEOUT') return tr('Watch did not receive a reply. Check the simulation status and reopen Live Watch.');
+  if (code === 'WATCH_VALUE_UNAVAILABLE') return tr('CODESYS still has no monitoring value after 2 s. Use Choose variables to retry or change the selection.');
+  if (code === 'AGENT_TIMEOUT') return tr('Watch did not receive a reply. Check the target status and reopen Live Watch.');
   return String(error);
 }
 
@@ -146,7 +146,7 @@ async function prepareLiveWatch(workspace: string) {
     }
     if (error.code === 'SIMULATION_REQUIRED') throw Error(tr('A verified RUN session is required to monitor variables.'));
     if (error.code === 'WATCH_UNSUPPORTED') {
-      const choice = await vscode.window.showWarningMessage(tr('Live Watch needs the updated interactive SP15 Bridge.'), check);
+      const choice = await vscode.window.showWarningMessage(tr('Live Watch needs the updated interactive Bridge.'), check);
       if (choice === check) await vscode.commands.executeCommand('codesysAnywhere.checkUpdateBridge', 'watch');
       return;
     }
@@ -163,14 +163,14 @@ async function prepareLiveWatch(workspace: string) {
     }
     return vscode.window.withProgress({
       location: vscode.ProgressLocation.Notification, cancellable: true,
-      title: tr('Waiting for you to open the saved simulation and log in to RUN in CODESYS…'),
+      title: tr('Waiting for you to open the saved project and verify RUN in CODESYS…'),
     }, async (_progress, token) => {
       const bridge = new FileQueueTransport(workspace);
       const until = performance.now() + 120000;
       while (!token.isCancellationRequested && performance.now() < until) {
         const beat = bridge.getHeartbeat();
         if (!beat || !beat.capabilities?.some(c=>c==='simulation_watch_v1'||c==='online_watch_v1'))
-          throw Error(tr('Live Watch needs the updated interactive SP15 Bridge.'));
+          throw Error(tr('Live Watch needs the updated interactive Bridge.'));
         if (beat.projectOpen && beat.plcOnline === true && beat.projectDirty === false) {
           try { return await connect(); }
           catch (cause) {
@@ -181,7 +181,7 @@ async function prepareLiveWatch(workspace: string) {
         }
         await new Promise(resolve => setTimeout(resolve, 1000));
       }
-      if (!token.isCancellationRequested) throw Error(tr('Check that the simulation is running and its project is saved.'));
+      if (!token.isCancellationRequested) throw Error(tr('Check that the target is running and its project is saved.'));
     });
   }
 }
@@ -217,7 +217,7 @@ function pickVariables(workspace:string, catalog:WatchVariable[], previous:strin
       if(exact) names.add(exact.name);
       else if(!names.size && picker.activeItems[0]) names.add(picker.activeItems[0].label);
       if(!names.size || names.size>8) {
-        void vscode.window.showWarningMessage(tr('Select 1–8 simulation signals'));
+        void vscode.window.showWarningMessage(tr('Select 1–8 variables'));
         return;
       }
       resolve([...names]);
@@ -264,7 +264,7 @@ export async function openLiveWatch(workspace: string | null, fromEditor = false
       requested=[...new Set([...previous,selected])];
     } else requested=await pickVariables(workspace,client.signals,previous);
     if(!requested) return;
-    if(!requested.length || requested.length>8) return vscode.window.showWarningMessage(tr('Select 1–8 simulation signals'));
+    if(!requested.length || requested.length>8) return vscode.window.showWarningMessage(tr('Select 1–8 variables'));
     const names=requested;
     const choice=names.map(name=>client.signals.find(v=>v.name===name)!);
     if (current && running && previous.length === names.length && names.every(n => previous.includes(n))) {
@@ -282,7 +282,7 @@ export async function openLiveWatch(workspace: string | null, fromEditor = false
     const controller = new AbortController();
     const project=loadWorkspaceConfig(workspace).projectFile;
     const autoSave=()=>vscode.workspace.getConfiguration('codesysAnywhere').get<boolean>('autoSaveWatchRecordings',true);
-    let recorder=autoSave() ? new WatchRecorder(choice,project) : undefined;
+    let recorder=autoSave() ? new WatchRecorder(choice,project,client.target) : undefined;
     let finalized=false;
     const finishRecording=()=>{
       if(finalized) return;
@@ -372,7 +372,7 @@ export async function openLiveWatch(workspace: string | null, fromEditor = false
         settings = vscode.workspace.onDidChangeConfiguration(change => {
           if (change.affectsConfiguration('codesysAnywhere.shareWatchHistory')) void syncSharing();
           if (change.affectsConfiguration('codesysAnywhere.autoSaveWatchRecordings'))
-            recorder=autoSave() ? new WatchRecorder(choice,project) : undefined;
+            recorder=autoSave() ? new WatchRecorder(choice,project,client.target) : undefined;
         });
         return syncSharing();
       },(offset,capture)=>recorder?.append(offset,capture))
@@ -383,7 +383,7 @@ export async function openLiveWatch(workspace: string | null, fromEditor = false
     });
     panel.webview.html = sampleChartHtml('', choice.map(s => ({
       name: s.name, kind: s.kind === 'BOOL' ? 'bool' : 'number', points: [],
-    })), 375, undefined, true, true, false, true);
+    })), 375, undefined, true, true, false, true, false, client.target);
   } catch (error) {
     void vscode.window.showErrorMessage(watchError(error));
   } finally {

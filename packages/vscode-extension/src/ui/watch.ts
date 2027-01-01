@@ -1,11 +1,11 @@
 import { esc } from './telemetryRenderer';
 import { tr } from './language';
 
-export function watchMarkup(names: string[], project = false, replay = false, file = '', continuous = false) {
+export function watchMarkup(names: string[], project = false, replay = false, file = '', continuous = false, target?: 'device'|'simulation') {
   const t = (label: string) => esc(tr(label));
   return `<div class="watch">
-    <div class="toolbar"><strong>SP15 · ${replay ? esc(file) : project ? t('Project Watch') : 'WatchSimulation'}</strong>
-      <span class="badge">${t(replay ? 'Offline replay' : 'Read-only simulation')}</span>
+    <div class="toolbar"><strong>${target==='device' ? 'PLC · ' : target==='simulation' ? t('Simulation')+' · ' : replay || continuous ? '' : 'SP15 · '}${replay ? esc(file) : project ? t('Project Watch') : 'WatchSimulation'}</strong>
+      <span class="badge">${t(replay ? 'Offline replay' : target==='device' ? 'Read-only PLC' : 'Read-only simulation')}</span>
       <button id="hold" disabled aria-pressed="false">${t(replay ? 'Pause replay' : 'Freeze display')}</button>
       ${continuous ? `<button id="history" disabled>${t('History')}</button>
         <button id="edit">${t('Choose variables')}</button>

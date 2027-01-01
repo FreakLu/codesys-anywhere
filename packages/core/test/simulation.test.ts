@@ -12,7 +12,7 @@ it('anchors hints at ST tokens, excluding comments, strings and named parameters
 
 it('archives overlapping windows once, retaining 30 minutes and real missing slots',()=>{
   const signals=[{name:'Main.Pump.Speed',kind:'REAL'}];
-  const rec=new WatchRecorder(signals);
+  const rec=new WatchRecorder(signals,undefined,'device');
   const append=(offset:number,slot:number)=>rec.append(offset,{elapsedMs:slot*250+8,
     frames:[{slot,timeMs:slot*250+2,readMs:6,values:{'Main.Pump.Speed':42}}]});
   append(0,0);append(0,1);append(250,0);append(1800000,0);
@@ -22,6 +22,8 @@ it('archives overlapping windows once, retaining 30 minutes and real missing slo
   const report=simulationPreview(expandRecording(saved),true,signals);
   expect(report.capture.missedSlots).toBe(7198);
   const replay=recordingPlayback(expandRecording(saved));
+  expect(replay.target).toBe('device');
+  expect(recordingPlayback(expandRecording({...saved,target:undefined})).target).toBeUndefined();
   expect(replay.at(0).capture.receivedFrames).toBe(0);
   expect(replay.at(8).capture.receivedFrames).toBe(1);
   expect(replay.at(1799760).series[0].points.length).toBeLessThanOrEqual(40);

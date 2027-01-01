@@ -116,7 +116,7 @@ export class InlineWatch implements vscode.Disposable {
       const detail=new vscode.MarkdownString().appendCodeblock(unique.map(v=>
         v.name+' · '+v.kind+' = '+String(values[v.name]??'—')).join('\n'),'text');
       if(unique.some(v=>values[v.name]===undefined))
-        detail.appendText('\n'+tr('SP15 has not returned a fresh value. Retrying automatically.'));
+        detail.appendText('\n'+tr('CODESYS has not returned a fresh value. Retrying automatically.'));
       const target=items.find(i=>i.ref.role==='write')??items[0];
       const declaration=items.length===1 && target.ref.role==='declaration' && target.ref.declarationEnd!==undefined;
       if(mode==='compact' || (mode==='smart' && declaration)) {

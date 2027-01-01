@@ -13,7 +13,8 @@ interface Series {
 const colors = ['blue', 'orange', 'green', 'purple', 'yellow', 'red', 'teal', 'pink'];
 
 export function sampleChartHtml(file: string, series: Series[], gapMs: number,
-  capture?: { endReason: string; elapsedMs: number; durationMs: number }, live = false, project = false, replay = false, continuous = false, history = false) {
+  capture?: { endReason: string; elapsedMs: number; durationMs: number }, live = false, project = false, replay = false, continuous = false, history = false,
+  target?: 'device'|'simulation') {
   const nonce = randomBytes(16).toString('hex');
   const labels = (s: string) => esc(tr(s));
   const data = series.map(s => s.points.map(p => [p.timeMs, p.value]));
@@ -62,7 +63,7 @@ export function sampleChartHtml(file: string, series: Series[], gapMs: number,
   </style></head><body><header>
   <h1>${history ? labels('Watch history') : continuous ? labels('Live Watch') : replay ? labels('Watch replay') : live ? labels(project ? 'Project Watch' : 'Simulation Watch') : labels('Offline samples') + ' · ' + esc(file)}</h1>
   ${history ? '<div class="legend"><span>' + labels('Time since Watch started') + ' · ' + esc(file) + '</span><button id="findEvent">' + labels('Find event') + '</button><button id="export">' + labels('Export CSV') + '</button></div>' : ''}
-  ${live ? watchMarkup(series.map(s => s.name), project, replay, file, continuous) : ''}
+  ${live ? watchMarkup(series.map(s => s.name), project, replay, file, continuous, target) : ''}
   ${capture && !replay ? '<p>' + labels('Capture') + ' · ' + esc(capture.endReason) + ' · ' +
     capture.elapsedMs + ' / ' + capture.durationMs + ' ms</p>' : ''}
   <p>${labels(history ? 'Snapshot statistics' : replay ? 'Recording timeline' : live ? '10 s window' : 'Full-file statistics')} · ${labels('Gap threshold')} ${gapMs} ms · ${labels(continuous ? 'Dashed lines mark delayed samples. Shading marks missing data.' : 'Shading marks missing data.')}</p>

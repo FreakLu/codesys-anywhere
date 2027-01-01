@@ -96,6 +96,13 @@ export function simulationPreview(input: unknown, finished = false, selected = f
   return { series, capture: series[0].capture, gapMs };
 }
 
+export function recordingTarget(input:unknown) {
+  if(input && typeof input==='object' && 'target' in input &&
+    (input.target==='simulation' || input.target==='device')) return input.target;
+  // Legacy files do not carry a target. Do not infer one from the open IDE.
+  return undefined;
+}
+
 /** Same bounded report for a claimed project window and explicit saved evidence. */
 export function summarizeWatchCapture(input: unknown) {
   if (!input || typeof input !== 'object' || !('signals' in input))
@@ -108,7 +115,7 @@ export function summarizeWatchCapture(input: unknown) {
     const { capture: _window, kind: valueKind, ...stats } = summary;
     return { name, kind, valueKind, ...stats, events };
   });
-  return { capture, gapMs, signals };
+  return { target:recordingTarget(input), capture, gapMs, signals };
 }
 
 export type SimulationPreview = ReturnType<typeof simulationPreview>;
@@ -281,7 +288,7 @@ async function connectWatch(workspace: string) {
   if (!evaluateHeartbeatProtocol(beat).protocolCompatible ||
       !beat.capabilities?.some(c=>c==='simulation_watch_v1'||c==='online_watch_v1') || !beat.watchTicket)
     throw new WatchConnectionError('WATCH_UNSUPPORTED',
-      'Use the updated interactive SP15 Bridge. A headless or older Bridge cannot prepare Live Watch.');
+      'Use the updated interactive Bridge. A headless or older Bridge cannot prepare Live Watch.');
   if (!beat.projectOpen || beat.projectKind !== 'project')
     throw new WatchConnectionError('NO_PROJECT_OPEN', 'Open the saved project in the connected IDE.');
   checkQueue(workspace);
@@ -295,11 +302,11 @@ async function connectWatch(workspace: string) {
     if (code === 'WATCH_INITIALIZATION_FAILED' || code === 'INTERNAL_ERROR') {
       const detail = code === 'WATCH_INITIALIZATION_FAILED' && typeof reply.error === 'string' &&
         /^(?:[a-z_]+\.py|runtime):\d+ [A-Za-z0-9_]+$/.test(reply.error) ? reply.error : code;
-      throw new WatchConnectionError(code, 'The SP15 Bridge could not initialize Live Watch (' + detail + ').');
+      throw new WatchConnectionError(code, 'The Bridge could not initialize Live Watch (' + detail + ').');
     }
     const reasons: Record<string, string> = {
       SELECTION_CANCELLED: 'Watch access declined in CODESYS.',
-      PROJECT_CHANGED: 'The current project has changed. Check the saved simulation project.',
+      PROJECT_CHANGED: 'The current project has changed. Check the saved project.',
       SIMULATION_REQUIRED: 'Use the interactive Bridge for this target and verify its capabilities.',
       LOCAL_APPROVAL_REQUIRED: 'Request read access and confirm the target in CODESYS.',
       ONLINE_TARGET_CHANGED: 'The target changed. Reload the Bridge and check the active device.',

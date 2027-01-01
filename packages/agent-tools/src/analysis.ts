@@ -301,7 +301,7 @@ export async function analyze(command: string, workspace: string, args: Record<s
       const file=String(args.file);
       const saved=summarizeWatchCapture(readCaptureFile(workspace,file));
       const signals=saved.signals.map(({events,...s})=>({...s,eventCount:events.length,recentEvents:events.slice(-12)}));
-      return {source:'saved Watch',file,capture:saved.capture,signals,diagnosis:review(signals)};
+      return {source:'saved Watch',file,target:saved.target,capture:saved.capture,signals,diagnosis:review(signals)};
     }
     if(args.task) {
       const result=await watchTaskResult(workspace,String(args.task));

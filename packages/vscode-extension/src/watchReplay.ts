@@ -1,7 +1,7 @@
 import * as vscode from 'vscode';
 import fs from 'node:fs';
 import path from 'node:path';
-import { readCaptureFile, recordingFolder, safeFile, recordingPlayback, captureSignalNames, watchSignals } from '@codesys-anywhere/core';
+import { readCaptureFile, recordingFolder, safeFile, recordingTarget, recordingPlayback, captureSignalNames, watchSignals } from '@codesys-anywhere/core';
 import { sampleChartHtml } from './ui/sampleChart';
 import { tr } from './ui/language';
 
@@ -49,7 +49,8 @@ async function recordings(workspace:string, state:vscode.Memento) {
       const label=state.get<string>(titleKey(file)) || project || file;
       const seconds=Math.floor(duration/1000);
       const durationText=seconds<60 ? (duration/1000)+' s' : Math.floor(seconds/60)+' min '+seconds%60+' s';
-      const description=[last===file?'$(history) '+tr('Last opened'):'',new Date(time).toLocaleString(),durationText].filter(Boolean).join(' · ');
+      const target=recordingTarget(header);
+      const description=[target==='device' ? 'PLC' : target==='simulation' ? tr('Simulation') : '',last===file?'$(history) '+tr('Last opened'):'',new Date(time).toLocaleString(),durationText].filter(Boolean).join(' · ');
       items.push({file,time,stamp,label,description,buttons,detail:[project!==label?project:'',names.length+' '+tr('variables'),
         names.join(', ')].filter(Boolean).join(' · ')});
     } catch { /* One invalid or concurrently removed file must not block other recordings. */ }
@@ -178,7 +179,7 @@ export async function openWatchReplay(workspace: string | null,state:vscode.Meme
     });
     panel.onDidDispose(() => { clearTimeout(timer); listener.dispose(); });
     panel.webview.html = sampleChartHtml(label+' · '+new Date(time).toLocaleString(), replay.full.series.map(({ name, kind }) =>
-      ({ name, kind, points: [] })), replay.full.gapMs, replay.full.capture, true, true, true);
+      ({ name, kind, points: [] })), replay.full.gapMs, replay.full.capture, true, true, true, false, false, replay.target);
   } catch (e) {
     void vscode.window.showErrorMessage(title + ' · ' + (e instanceof Error ? e.message : String(e)));
   }

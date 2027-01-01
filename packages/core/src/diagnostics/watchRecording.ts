@@ -3,7 +3,7 @@ import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { loadWorkspaceConfig } from '../config/workspaceConfig';
 import { safeSourceRoot } from './sourceIndex';
-import { WatchSignal, watchSignals, simulationPreview } from './simulation';
+import { WatchSignal, watchSignals, recordingTarget, simulationPreview } from './simulation';
 
 type Row = [number, number, ...(boolean | number)[]];
 const slots = 7200;
@@ -23,7 +23,8 @@ export class WatchRecorder {
   private end=0;
   private origin?:number;
 
-  constructor(signals:WatchSignal[], private readonly project?:string) { this.signals=watchSignals(signals); }
+  constructor(signals:WatchSignal[], private readonly project?:string,
+    private readonly target?:'device'|'simulation') { this.signals=watchSignals(signals); }
 
   append(offset:number, capture:unknown) {
     const window=capture as {elapsedMs:number;frames:{slot:number;timeMs:number;readMs:number;values:Record<string,number|boolean>}[]};
@@ -47,7 +48,7 @@ export class WatchRecorder {
     const first=Math.max(0,this.end-slots);
     const offset=first*period;
     const rows=Array.from(this.ring.values(),([time,read,...values])=>[time-offset,read,...values]);
-    return {format:'watch-v1',project,recordedAt:new Date(this.origin+offset).toISOString(),
+    return {format:'watch-v1',project,target:this.target,recordedAt:new Date(this.origin+offset).toISOString(),
       offset,signals:this.signals,durationMs:this.end*period-offset,rows};
   }
 
@@ -81,7 +82,7 @@ export function recordingPlayback(input:unknown) {
     return lo;
   }
   return {
-    full,
+    full, target:recordingTarget(input),
     next(ms:number) {
       const frame=frames[firstAfter(ms)];
       return frame ? frame.timeMs+frame.readMs : elapsedMs;
@@ -120,7 +121,7 @@ export function expandRecording(input:unknown):unknown {
     }));
     return {slot:Math.floor(row[0]/period),timeMs:row[0],readMs:row[1],values};
   });
-  return {format:'watch-v1',project:data.project,recordedAt:data.recordedAt,offset:data.offset,
+  return {format:'watch-v1',target:recordingTarget(data),project:data.project,recordedAt:data.recordedAt,offset:data.offset,
     durationMs:duration,intervalMs:period,elapsedMs:duration,endReason:'complete',
     missedSlots:duration/period-frames.length,frames,signals};
 }
