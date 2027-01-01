@@ -1,5 +1,6 @@
 {
   "Dashed lines mark delayed samples. Shading marks missing data. Click to place A and B on samples.": "虚线表示采样延迟，阴影表示数据缺失。点击采样点放置 A、B 游标。",
+  "Move selected cursor": "移动所选游标",
   "Watch history": "监视历史",
   "Review recent samples while monitoring continues": "选择回看时长，后台继续采样",
   "Loading Watch history…": "正在读取监视历史…",

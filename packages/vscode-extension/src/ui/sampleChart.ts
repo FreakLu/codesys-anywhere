@@ -62,7 +62,7 @@ export function sampleChartHtml(file: string, series: Series[], gapMs: number,
     capture.elapsedMs + ' / ' + capture.durationMs + ' ms</p>' : ''}
   <p>${labels(history ? 'Snapshot statistics' : live ? '10 s window' : 'Full-file statistics')} · ${labels('Gap threshold')} ${gapMs} ms · ${labels(continuous ? 'Dashed lines mark delayed samples. Shading marks missing data. Click to place A and B on samples.' : 'Shading marks missing data. Click to place A and B on samples.')}</p>
   <nav><button id="out" aria-label="${labels('Zoom out')}">−</button><button id="in" aria-label="${labels('Zoom in')}">+</button>
-  <button id="all">${labels('Fit all')}</button><input id="pan" type="range" min="0" max="10000" value="0" aria-label="${labels('Pan')}">
+  <button id="all">${labels('Fit all')}</button><input id="pan" type="range" min="0" max="10000" value="0" aria-label="${labels('Move selected cursor')}" data-cursor="${labels('Move selected cursor')}" data-pan="${labels('Pan')}">
   <button id="a" aria-pressed="true">A</button><button id="b" aria-pressed="false">B</button>
   <button id="prev" aria-label="${labels('Previous sample')}">‹</button><button id="next" aria-label="${labels('Next sample')}">›</button>
   <span id="hover"></span><span id="times" aria-live="polite"></span></nav><div class="ticks"></div></header>
@@ -98,6 +98,7 @@ function select(i) {
   active=i;
   byId('a').setAttribute('aria-pressed',String(i===0));
   byId('b').setAttribute('aria-pressed',String(i===1));
+  render();
 }
 let paintQueued=false;
 function render(){
@@ -109,9 +110,14 @@ function paint() {
   paintQueued=false;
   left=Math.max(start,Math.min(left,start+full-width));
   byId('prev').disabled=byId('next').disabled=!times.length;
-  byId('pan').disabled=byId('out').disabled=width===full;
+  const slider=byId('pan');
+  byId('out').disabled=width===full;
+  slider.disabled=width===full && times.length<2;
+  slider.title=width===full ? slider.dataset.cursor+' '+(active?'B':'A') : slider.dataset.pan;
+  slider.setAttribute('aria-label',slider.title);
   byId('in').disabled=width<=full/1024 || start===end;
-  byId('pan').value=width===full ? 0 : 10000*(left-start)/(full-width);
+  slider.value=width===full ? 10000*(marks[active]-start)/full : 10000*(left-start)/(full-width);
+  slider.setAttribute('aria-valuetext',fmt(width===full?marks[active]:left));
   byId('times').textContent='A '+fmt(marks[0])+'   B '+fmt(marks[1])+'   Δ '+fmt(Math.abs(marks[1]-marks[0]));
   const foreground=getComputedStyle(document.body).color;
   const ticks=document.querySelector('.ticks');
@@ -267,7 +273,26 @@ for(const track of tracks) {
     render();
   };
 }
-byId('pan').oninput=e=>{left=start+(full-width)*e.target.value/10000;render()};
+byId('pan').oninput=e=>{
+  const fraction=e.target.value/10000;
+  if(width!==full) left=start+(full-width)*fraction;
+  else if(times.length) {
+    const target=start+full*fraction;
+    let lo=0, hi=times.length-1;
+    while(lo<hi){
+      const mid=(lo+hi)>>>1;
+      if(times[mid]<target) lo=mid+1; else hi=mid;
+    }
+    if(active===1) follow=false;
+    marks[active]=times[lo>0 && target-times[lo-1]<times[lo]-target ? lo-1 : lo];
+  }
+  render();
+};
+byId('pan').onkeydown=e=>{
+  if(width!==full || !['ArrowLeft','ArrowRight','ArrowDown','ArrowUp'].includes(e.key)) return;
+  e.preventDefault();
+  step(e.key==='ArrowLeft'||e.key==='ArrowDown'?-1:1);
+};
 byId('a').onclick=()=>select(0);
 byId('b').onclick=()=>select(1);
 byId('prev').onclick=()=>step(-1);
