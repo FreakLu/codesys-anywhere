@@ -1,14 +1,39 @@
 import * as vscode from 'vscode';
 import path from 'node:path';
-import {liveWatchSession, watchReferences, watchScopes} from '@codesys-anywhere/core';
+import {liveWatchSession, watchReferences, watchScopes, WatchReference, WatchVariable} from '@codesys-anywhere/core';
 import {liveEditorFrame} from './liveWatch';
 import {tr} from './ui/language';
 
+type Mode='smart'|'full'|'compact';
+type Reading={ref:WatchReference;variable:WatchVariable};
+type View={rows:Map<number,Reading[]>;values:Record<string,number|boolean>;mode:Mode;alignment:Map<number,number>};
+
+function displayValue(value:number|boolean) {
+  if(typeof value==='boolean') return value?'TRUE':'FALSE';
+  if(Number.isInteger(value) && String(value).length<=11) return String(value);
+  const rounded=Number(value.toFixed(4));
+  const compact=(rounded===0 && value!==0) || Math.abs(value)>=1e7 ? value.toExponential(3) : String(rounded);
+  return Number(compact)===value ? compact : '≈'+compact;
+}
+
+function column(text:string,tabSize:number) {
+  let width=0;
+  for(const c of text) width+=c==='\t' ? tabSize-width%tabSize : 1;
+  return width;
+}
+
+function layout(doc:vscode.TextDocument):Mode {
+  if(vscode.workspace.getConfiguration('editor',doc).get('inlayHints.enabled')==='off') return 'compact';
+  return vscode.workspace.getConfiguration('codesysAnywhere',doc).get<Mode>('inlineWatchMode','smart');
+}
+
 /** Only decorate a saved, active ST buffer while the verified simulation is running. */
 export class InlineWatch implements vscode.Disposable {
-  private readonly decoration=vscode.window.createTextEditorDecorationType({
-    after:{margin:'0 0 0 1.5em',color:new vscode.ThemeColor('editorCodeLens.foreground')},
-  });
+  private readonly decoration=vscode.window.createTextEditorDecorationType({});
+  private readonly changed=new vscode.EventEmitter<void>();
+  private hints:vscode.InlayHint[]=[];
+  private view?:View;
+  private widths=new Map<string,number>();
   private readonly status=vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Right,101);
   private readonly subscriptions:vscode.Disposable[]=[];
   private readonly timer:ReturnType<typeof setInterval>;
@@ -25,9 +50,16 @@ export class InlineWatch implements vscode.Disposable {
     this.status.command='codesysAnywhere.inlineInstance';
     this.status.tooltip=tr('Choose inline Watch instance');
     const refresh=()=>{this.clear();void this.tick();};
-    this.subscriptions.push(vscode.window.onDidChangeActiveTextEditor(refresh),
+    this.subscriptions.push(vscode.languages.registerInlayHintsProvider({scheme:'file',pattern:'**/*.[sS][tT]'},{
+      onDidChangeInlayHints:this.changed.event,
+      provideInlayHints:(doc,range)=>doc===this.editor?.document && !doc.isDirty
+        ? this.hints.filter(h=>range.contains(h.position)) : [],
+    }),vscode.window.onDidChangeTextEditorSelection(e=>{
+      if(e.textEditor===this.editor && this.view?.mode==='smart') this.render();
+    }),vscode.window.onDidChangeActiveTextEditor(refresh),
       vscode.workspace.onDidChangeTextDocument(e=>{if(e.document===this.editor?.document) this.clear();}),
-      vscode.workspace.onDidChangeConfiguration(e=>{if(e.affectsConfiguration('codesysAnywhere.inlineWatch')) refresh();}));
+      vscode.workspace.onDidChangeConfiguration(e=>{if(e.affectsConfiguration('codesysAnywhere.inlineWatch') ||
+        e.affectsConfiguration('codesysAnywhere.inlineWatchMode') || e.affectsConfiguration('editor.inlayHints.enabled')) refresh();}));
     this.timer=setInterval(()=>void this.tick(),1000);
   }
 
@@ -43,7 +75,10 @@ export class InlineWatch implements vscode.Disposable {
   private clear() {
     this.epoch++;
     this.editor?.setDecorations(this.decoration,[]);
-    this.editor=this.cache=undefined;
+    this.editor=this.cache=this.view=undefined;
+    this.widths.clear();
+    this.hints=[];
+    this.changed.fire();
     this.status.hide();
   }
 
@@ -56,6 +91,50 @@ export class InlineWatch implements vscode.Disposable {
       this.clear();
       void this.tick();
     }
+  }
+
+  private render() {
+    const editor=this.editor;
+    if(!editor || !this.view || editor.document.isDirty) return;
+    const {rows,values,mode,alignment}=this.view;
+    const marks:vscode.DecorationOptions[]=[],hints:vscode.InlayHint[]=[];
+    for(const [line,items] of rows) {
+      const row=editor.document.lineAt(line-1);
+      const unique=[...new Map(items.map(i=>[i.variable.name,i.variable])).values()];
+      const detail=new vscode.MarkdownString().appendCodeblock(unique.map(v=>
+        v.name+' · '+v.kind+' = '+String(values[v.name])).join('\n'),'text');
+      const target=items.find(i=>i.ref.role==='write')??items[0];
+      const declaration=items.length===1 && target.ref.role==='declaration' && target.ref.declarationEnd!==undefined;
+      if(mode==='compact' || (mode==='smart' && declaration)) {
+        const pos=mode==='compact' ? row.text.length : target.ref.declarationEnd!;
+        const count=unique.length;
+        const main=displayValue(values[target.variable.name]);
+        const text=count===1 ? main : target.ref.role==='write' ? main+'  +'+(count-1) : '×'+count;
+        const gap=mode==='smart' ? alignment.get(line)??2 : 2;
+        marks.push({range:new vscode.Range(line-1,0,line-1,pos),hoverMessage:detail,
+          renderOptions:{after:{contentText:'\u00a0'+text+'\u00a0',margin:'0 0 0 '+gap+'ch',
+            color:new vscode.ThemeColor('editorInlayHint.foreground'),backgroundColor:new vscode.ThemeColor('editorInlayHint.background')}}});
+        continue;
+      }
+      const expand=mode==='full' || editor.selection.active.line===line-1;
+      for(const {ref,variable:v} of items) {
+        if(!expand && ref.role==='read') {
+          marks.push({range:new vscode.Range(line-1,ref.start,line-1,ref.end),hoverMessage:detail});
+          continue;
+        }
+        const text=displayValue(values[v.name]);
+        // Reserve a few digits, then grow only when needed during this session.
+        const width=Math.max(this.widths.get(v.name)??(v.kind==='BOOL'?5:v.kind.endsWith('REAL')?7:4),text.length);
+        this.widths.set(v.name,width);
+        const hint=new vscode.InlayHint(new vscode.Position(line-1,ref.end),text.padStart(width,'\u2007'));
+        hint.paddingLeft=true;
+        hint.tooltip=detail;
+        hints.push(hint);
+      }
+    }
+    editor.setDecorations(this.decoration,marks);
+    this.hints=hints;
+    this.changed.fire();
   }
 
   private async tick() {
@@ -89,33 +168,41 @@ export class InlineWatch implements vscode.Disposable {
       if(!prefix) return;
       const local=scopes.get(prefix);
       if(!local) return;
+      const mode=layout(doc);
+      const active=editor.selection.active.line+1;
       const visible=refs.filter(ref=>editor.visibleRanges.some(r=>ref.line-1>=r.start.line && ref.line-1<=r.end.line));
-      visible.sort((a,b)=>Math.abs(a.line-1-editor.selection.active.line)-Math.abs(b.line-1-editor.selection.active.line));
+      const priority=(ref:WatchReference)=>ref.line===active ? 0 : mode==='smart' && ref.role==='read' ? 2 : 1;
+      visible.sort((a,b)=>priority(a)-priority(b)||Math.abs(a.line-active)-Math.abs(b.line-active));
       const frame=liveEditorFrame();
-      const lines=new Map<number,Set<string>>();
-      const requested=new Set<string>();
+      const rows=new Map<number,Reading[]>(), requested=new Set<string>();
       for(const ref of visible) {
-        const v=local.get(ref.name.toLowerCase());
-        if(!v || (frame && !Object.hasOwn(frame.values,v.name)) || (!requested.has(v.name) && requested.size>=8)) continue;
-        requested.add(v.name);
-        if(!lines.has(ref.line)) lines.set(ref.line,new Set());
-        lines.get(ref.line)!.add(v.name);
-      }
-      if(!requested.size || (frame && Date.now()-frame.time>1500)) {
-        editor.setDecorations(this.decoration,[]);
-        return;
+        const variable=local.get(ref.name.toLowerCase());
+        if(!variable || (frame && !Object.hasOwn(frame.values,variable.name)) ||
+           (!requested.has(variable.name) && requested.size>=8)) continue;
+        requested.add(variable.name);
+        if(!rows.has(ref.line)) rows.set(ref.line,[]);
+        rows.get(ref.line)!.push({ref,variable});
       }
       if(frame && frame.session!==client.session) throw Error('WATCH_SESSION_EXPIRED');
-      const values=frame ? frame.values : await client.inlineValues([...requested]);
-      if(stale()) return;
-      const marks:vscode.DecorationOptions[]=[];
-      for(const [line,names] of lines) {
-        const detail=[...names].map(n=>n+' · '+local.get(n.slice(prefix.length+1).toLowerCase())!.kind+' = '+values[n]);
-        const text=[...names].slice(0,3).map(n=>n.slice(prefix.length+1)+' = '+values[n]).join('   ');
-        marks.push({range:doc.lineAt(line-1).range,hoverMessage:new vscode.MarkdownString().appendCodeblock(detail.join('\n'),'text'),
-          renderOptions:{after:{contentText:text+(names.size>3?' …':'')}}});
+      const alignment=new Map<number,number>();
+      if(mode==='smart') {
+        const tabSize=Number(editor.options.tabSize)||4;
+        const blocks=new Map<number,number>();
+        const columns=new Map<number,number>();
+        for(const r of refs) if(r.declarationEnd!==undefined && r.block!==undefined && local.has(r.name.toLowerCase())) {
+          const width=column(doc.lineAt(r.line-1).text.slice(0,r.declarationEnd),tabSize);
+          if(width>48) continue;
+          columns.set(r.line,width);
+          blocks.set(r.block,Math.max(blocks.get(r.block)??0,width));
+        }
+        for(const r of refs) if(r.block!==undefined && columns.has(r.line))
+          alignment.set(r.line,2+blocks.get(r.block)!-columns.get(r.line)!);
       }
-      editor.setDecorations(this.decoration,marks);
+      if(!requested.size || (frame && Date.now()-frame.time>1500)) rows.clear();
+      const values=!rows.size ? {} : frame ? frame.values : await client.inlineValues([...requested]);
+      if(stale()) return;
+      this.view={rows,values,mode,alignment};
+      this.render();
     } catch(error) {
       if(epoch===this.epoch) {
         this.clear();
@@ -130,6 +217,6 @@ export class InlineWatch implements vscode.Disposable {
   dispose() {
     clearInterval(this.timer);
     this.enable(false);
-    for(const item of [...this.subscriptions,this.decoration,this.status]) item.dispose();
+    for(const item of [...this.subscriptions,this.changed,this.decoration,this.status]) item.dispose();
   }
 }

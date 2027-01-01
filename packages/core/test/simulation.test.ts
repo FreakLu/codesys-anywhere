@@ -1,5 +1,14 @@
 import { expect, it } from 'vitest';
-import { WatchRecorder, expandRecording, recordingPlayback } from '../src';
+import { WatchRecorder, expandRecording, recordingPlayback, watchReferences } from '../src';
+
+it('anchors hints at ST tokens, excluding comments, strings and named parameters',()=>{
+  const rows=['PROGRAM Main','VAR','  x,y : INT; // x','END_VAR',
+    "(* 中文 🟢 x *) x := x + Sensors[ 1 ].Speed;","Call(Input := y, Name := 'x');"];
+  const refs=watchReferences(rows.join('\r\n'));
+  expect(refs.map(r=>[rows[r.line-1].slice(r.start,r.end),r.role])).toEqual([
+    ['x','declaration'],['y','declaration'],['x','write'],['x','read'],['Sensors[ 1 ].Speed','read'],['y','read']]);
+  expect(refs[0].declarationEnd).toBe(rows[2].indexOf(';')+1);
+});
 
 it('archives overlapping windows once, retaining 30 minutes and real missing slots',()=>{
   const signals=[{name:'Main.Pump.Speed',kind:'REAL'}];

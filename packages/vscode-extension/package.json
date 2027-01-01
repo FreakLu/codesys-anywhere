@@ -409,6 +409,18 @@
     "configuration": {
       "title": "CODESYS Anywhere",
       "properties": {
+        "codesysAnywhere.inlineWatchMode": {
+          "type": "string",
+          "default": "smart",
+          "scope": "window",
+          "enum": ["smart", "full", "compact"],
+          "enumDescriptions": [
+            "%codesysAnywhere.inlineWatchMode.smart%",
+            "%codesysAnywhere.inlineWatchMode.full%",
+            "%codesysAnywhere.inlineWatchMode.compact%"
+          ],
+          "description": "%codesysAnywhere.inlineWatchMode.description%"
+        },
         "codesysAnywhere.inlineWatch": {
           "type": "boolean",
           "default": true,

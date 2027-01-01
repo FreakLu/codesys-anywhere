@@ -33,7 +33,12 @@ export function safeSourceRoot(workspace: string, source: string) {
   return fs.realpathSync(source);
 }
 
-type Token = { v: string; k: string; line: number };
+type Token = { v: string; k: string; line: number; column: number };
+export type WatchReference = {
+  name:string; line:number; start:number; end:number;
+  role:'declaration'|'read'|'write';
+  declarationEnd?:number; block?:number;
+};
 type Location = { file: string; object: string; line: number };
 type Declaration = Location & {
   name: string;
@@ -112,7 +117,7 @@ function lex(lines: string[], issues: string[]) {
       if (pair === '//') break;
       if (c === '{') {
         if (/^\{\s*attribute\s+['"]parameterlist['"]\s*\}/i.test(s.slice(i)))
-          tokens.push({ v: '{parameterlist}', k: '{parameterlist}', line: n + 1 });
+          tokens.push({ v: '{parameterlist}', k: '{parameterlist}', line: n + 1, column:i });
         pragma = true;
         i++;
         continue;
@@ -129,7 +134,7 @@ function lex(lines: string[], issues: string[]) {
       word.lastIndex = i;
       const v = word.exec(s)?.[0] ?? c;
       if (tokens.length >= 200000) throw Error('ST file exceeds 200000 tokens');
-      tokens.push({ v, k: upper(v), line: n + 1 });
+      tokens.push({ v, k: upper(v), line: n + 1, column:i });
       i += v.length;
     }
   });
@@ -137,7 +142,7 @@ function lex(lines: string[], issues: string[]) {
   return tokens;
 }
 
-function parse(file: string, text: string, object: string, hash: string): Unit {
+function parse(file: string, text: string, object: string, hash: string, refs?:WatchReference[]): Unit {
   const lines = text.split(/\r\n?|\n/);
   const issues: string[] = [],
     declarations: Declaration[] = [],
@@ -147,7 +152,15 @@ function parse(file: string, text: string, object: string, hash: string): Unit {
   let section = '',
     statement: Token[] = [],
     parameterList = false;
-  function flush() {
+  let block=0;
+  // Token offsets use UTF-16, like VS Code. Never look up a name by substring.
+  function record(name:string,role:Hit['access']|'declaration',first:Token,last:Token,semicolon?:Token) {
+    if(!refs || role==='call') return;
+    refs.push({name,role,line:last.line,start:first.line===last.line ? first.column : last.column,
+      end:last.column+last.v.length,...(role==='declaration' ? {block,
+        declarationEnd:semicolon?.line===last.line ? semicolon.column+1 : undefined} : {})});
+  }
+  function flush(semicolon?:Token) {
     const a = statement;
     statement = [];
     if (!a.length) return;
@@ -160,7 +173,8 @@ function parse(file: string, text: string, object: string, hash: string): Unit {
       const type = join(a.slice(colon + 1, eq < 0 ? undefined : eq)).slice(0, 500);
       const initial = eq < 0 ? '' : join(a.slice(eq + 1)).slice(0, 500);
       for (const t of a.slice(0, at < 0 ? colon : at)) {
-        if (identifier.test(t.v))
+        if (identifier.test(t.v)) {
+          record(t.v,'declaration',t,t,semicolon);
           declarations.push({
             ...loc(t),
             name: t.v,
@@ -170,6 +184,7 @@ function parse(file: string, text: string, object: string, hash: string): Unit {
             initial,
             address: at < 0 ? '' : a[at + 1]?.v,
           });
+        }
       }
       return;
     }
@@ -224,6 +239,7 @@ function parse(file: string, text: string, object: string, hash: string): Unit {
             const next = index[j + 1]?.v;
             if (next === ':=' || next === '=>') continue;
             const access = next === '(' ? 'call' : 'read';
+            record(ref,access,token,index[j]);
             hits.push({ ...loc(token), name: ref, access, conditions, guards, precedingBranches, inputs: [], expression });
             if (access === 'read') reads.push(ref);
           }
@@ -234,6 +250,7 @@ function parse(file: string, text: string, object: string, hash: string): Unit {
       const next = a[i + 1]?.v;
       if (level > 0 && (next === ':=' || next === '=>')) continue;
       const access = next === '(' ? 'call' : next === ':=' || a[first - 1]?.v === '=>' ? 'write' : 'read';
+      record(name,access,t,a[i]);
       const hit: Hit = {
         ...loc(t),
         name,
@@ -267,6 +284,7 @@ function parse(file: string, text: string, object: string, hash: string): Unit {
     ) {
       statement = [];
       section = key;
+      block++;
       while (['RETAIN', 'PERSISTENT', 'NON_RETAIN', 'CONSTANT'].includes(tokens[i + 1]?.k))
         section += ' ' + tokens[++i].k;
     } else if (key === 'END_VAR' || key === 'END_STRUCT') {
@@ -274,7 +292,7 @@ function parse(file: string, text: string, object: string, hash: string): Unit {
       section = '';
       parameterList = false;
     } else if (t.v === ';') {
-      flush();
+      flush(t);
     } else if (section) statement.push(t);
     else if (
       [
@@ -339,9 +357,9 @@ function parse(file: string, text: string, object: string, hash: string): Unit {
 
 /** Resolve only the selected editor buffer, without scanning other project files. */
 export function watchReferences(text:string) {
-  const unit=parse('',text,'','');
-  return [...unit.declarations,...unit.hits.filter(hit=>hit.access!=='call')]
-    .map(({name,line})=>({name,line}));
+  const refs:WatchReference[]=[];
+  parse('',text,'','',refs);
+  return refs;
 }
 
 export function variableLine(text:string, name:string) {
