@@ -20,6 +20,7 @@ import json
 import os
 import re
 import shutil
+import sys
 import time
 import traceback
 
@@ -363,6 +364,7 @@ class CodesysBridge(object):
         self.use_sp15_manager = False
         self.watch_launcher = None
         self.watch_ticket = None
+        self.watch_issue = None
         self._login_count = None
         self.system = system_api
         self.online = online_api
@@ -549,6 +551,7 @@ class CodesysBridge(object):
             "protocolVersion": BRIDGE_PROTOCOL_VERSION,
             "capabilities": list(BRIDGE_CAPABILITIES) + (["simulation_watch_v1"] if self.watch_launcher else []),
             "watchTicket": self.watch_ticket,
+            "watchIssue": self.watch_issue,
             "writeCompatible": self._write_compatible(),
             "codesysVersion": codesys_ver,
             "xmlFormat": self._detect_xml_format(project),
@@ -675,8 +678,27 @@ class CodesysBridge(object):
             raise AgentError("WATCH_REQUEST_EXPIRED", "Refresh the Bridge status and retry.")
         import uuid
         self.watch_ticket = str(uuid.uuid4())
-        self._require_open_project()
-        return self.watch_launcher()
+        return self._launch_watch()
+
+    def _launch_watch(self):
+        self.watch_issue = None
+        try:
+            self._require_open_project()
+            return self.watch_launcher()
+        except AgentError as err:
+            self.watch_issue = err.code
+            raise
+        except Exception as err:
+            # Never publish project paths, variable values or the raw exception.
+            tb = sys.exc_info()[2]
+            while tb.tb_next is not None:
+                tb = tb.tb_next
+            source = os.path.basename(tb.tb_frame.f_code.co_filename)
+            if source not in ("daemon_runner.py", "bridge_core.py", "simulation.py",
+                              "resident.py", "sp15_reader.py", "watch_symbols.py"):
+                source = "runtime"
+            self.watch_issue = "%s:%d %s" % (source, tb.tb_lineno, type(err).__name__)
+            raise AgentError("WATCH_INITIALIZATION_FAILED", self.watch_issue)
 
     def _require_offline(self):
         online = self.is_plc_online()

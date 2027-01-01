@@ -23,14 +23,14 @@ import {
 
 const commands = [
   ['watch-signals', 'watch_signals',
-    'List available simulation scalar names and IEC types. Can prompt for local approval through the running interactive SP15 Bridge. Does not log in.',
+    'List available simulation scalar names and IEC types. Requires a running SP15 simulation in the connected IDE. Does not log in.',
     'query'],
   ['watch-snapshot', 'watch_snapshot',
-    'Read a fresh simultaneous SP15 simulation batch. Supply 1–8 comma-separated names from watch_signals. Reuses a shared Watch when active. May request IDE approval.',
+    'Read a fresh simultaneous SP15 simulation batch. Supply 1–8 comma-separated names from watch_signals. Reuses a shared Watch when active.',
     'signals!'],
   ['watch-sample', 'watch_sample',
     'Collect 1–30 seconds (default 10) of fresh SP15 simulation data. Supply 1–8 comma-separated names from watch_signals. ' +
-      'Returns aligned rows, nulls for missed slots, statistics and edge intervals. Reuses a shared Watch or releases its own subscription. May request IDE approval. ' +
+      'Returns aligned rows, nulls for missed slots, statistics and edge intervals. Reuses a shared Watch or releases its own subscription. ' +
       'Only when requested, set evidence to csv to save under .codesys-anywhere/evidence for Open offline sample chart. ' +
       'Optional scope (saved ST object or file) includes candidate write sites for a single signal.',
     'signals! seconds evidence scope'],

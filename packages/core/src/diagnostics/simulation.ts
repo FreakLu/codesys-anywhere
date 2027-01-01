@@ -240,9 +240,23 @@ async function connectWatch(workspace: string) {
       const concurrent = currentWatch(workspace);
       if (concurrent) return concurrent;
     }
-    throw new WatchConnectionError(reply.code || 'WATCH_UNAVAILABLE',
-      reply.code === 'SELECTION_CANCELLED' ? 'Watch access declined in CODESYS.' :
-      'Check the saved, logged-in RUN simulation in CODESYS. ' + (reply.code || 'Watch unavailable'));
+    const code = reply.code || 'WATCH_UNAVAILABLE';
+    if (code === 'WATCH_INITIALIZATION_FAILED' || code === 'INTERNAL_ERROR') {
+      const detail = code === 'WATCH_INITIALIZATION_FAILED' && typeof reply.error === 'string' &&
+        /^(?:[a-z_]+\.py|runtime):\d+ [A-Za-z0-9_]+$/.test(reply.error) ? reply.error : code;
+      throw new WatchConnectionError(code, 'The SP15 Bridge could not initialize Live Watch (' + detail + ').');
+    }
+    const reasons: Record<string, string> = {
+      SELECTION_CANCELLED: 'Watch access declined in CODESYS.',
+      PROJECT_CHANGED: 'The current project has changed. Check the saved simulation project.',
+      SIMULATION_REQUIRED: 'Live Watch is only available in simulation mode.',
+      LOGIN_NOT_UNIQUE: 'Live Watch needs exactly one logged-in simulation.',
+      PROGRAM_NOT_RUNNING_OR_STALE: 'The simulation must be in RUN and match the saved application.',
+      MONITOR_SUSPENDED: 'Monitoring updates are suspended in CODESYS.',
+      NO_SIMPLE_SIGNALS: 'No supported scalar signals were found in the active application.',
+      SIMULATION_BUSY: 'A simulation capture is already active in this IDE.',
+    };
+    throw new WatchConnectionError(code, reasons[code] || 'Live Watch unavailable (' + code + ').');
   }
   for (let i = 0; i < 20; i++) {
     const ready = currentWatch(workspace);

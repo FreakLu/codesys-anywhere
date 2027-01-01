@@ -163,11 +163,7 @@ class ResidentBridge(SimulationBridge):
     def arm(self, clock, project_watch=False):
         _require(self._write_compatible() and self.system.ui_present is True, "SP15_UI_REQUIRED")
         self.clock, self.next_beat = clock, 0
-        from System.Windows.Forms import MessageBox, MessageBoxButtons, DialogResult
         reader = SimulationReader(self, resident=True)
-        prompt = u"Allow local workspace clients to monitor any of %d scalar signals during this simulation login?\n%s\n%s\nLast 30 minutes kept in memory. Logout ends access." % (len(reader.catalog), reader.path, self.workspace_root)
-        _require(MessageBox.Show(prompt, "Live Watch", MessageBoxButtons.YesNo) == DialogResult.Yes,
-                 "SELECTION_CANCELLED")
         reader.check_session()
         self.job = ResidentJob(reader, clock)
 

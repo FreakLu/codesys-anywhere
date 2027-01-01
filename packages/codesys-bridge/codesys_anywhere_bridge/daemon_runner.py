@@ -11,7 +11,7 @@ import signal
 import sys
 import time
 
-from .bridge_core import CodesysBridge
+from .bridge_core import AgentError, CodesysBridge
 
 
 APPDOMAIN_SLOT = "codesys-anywhere.daemon.state"
@@ -79,7 +79,17 @@ def start_codesys_ui_daemon(workspace_root, projects_api, system_api, online_api
 
         agent.watch_launcher = prepare_watch
         agent.watch_ticket = str(uuid.uuid4())
-    agent.write_heartbeat()
+    status = agent.write_heartbeat()
+    # SP15 can require the initial online handle to be created inside ScriptEngine.
+    # Validate the simulation before opening it. No values are read until subscribed.
+    if (agent.watch_launcher and status["projectKind"] == "project" and
+            status["plcOnline"] is True and status["projectDirty"] is False):
+        try:
+            agent._launch_watch()
+        except AgentError:
+            # An unavailable simulation must not prevent ordinary Bridge operations.
+            # The next explicit request can retry after login or a project change.
+            pass
 
     gen = int(state.get("generation", 0)) + 1
     state["generation"] = gen

@@ -25,7 +25,7 @@
   "Matches editor selection": "与编辑器所选变量同名",
   "Select 1–8 simulation signals": "选择 1–8 个仿真变量",
   "Stop Watch": "停止监视",
-  "Preparing Live Watch · confirm access in CODESYS if prompted": "正在准备持续监视 · 如 CODESYS 提示，请确认本次访问",
+  "Preparing Live Watch…": "正在准备持续监视…",
   "Start interactive Bridge": "启动交互式 Bridge",
   "Check Bridge": "检查 Bridge",
   "No Bridge is connected. Starting one opens a new IDE. To use an existing IDE, load the workspace Bridge there once.": "当前工作区没有连接 Bridge。启动会打开新的 IDE。如要使用已打开的 IDE，请在其中加载一次本工作区的 Bridge。",

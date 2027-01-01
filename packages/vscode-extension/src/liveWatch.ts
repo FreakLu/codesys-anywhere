@@ -95,7 +95,7 @@ let current: vscode.WebviewPanel | undefined;
 let remembered = { session: '', names: [] as string[] };
 let released = Promise.resolve();
 
-// Closing the tab releases its subscription. Only this explicit command revokes IDE access.
+// Closing the tab releases its subscription. This command also closes the current reader.
 export async function endWatchSession(workspace: string | null) {
   if (choosing) return;
   if (!workspace) return vscode.window.showInformationMessage(tr('Open a single workspace folder per window.'));
@@ -117,7 +117,7 @@ export async function endWatchSession(workspace: string | null) {
 async function prepareLiveWatch(workspace: string) {
   const connect = () => vscode.window.withProgress({
     location: vscode.ProgressLocation.Window,
-    title: tr('Preparing Live Watch · confirm access in CODESYS if prompted'),
+    title: tr('Preparing Live Watch…'),
   }, () => liveWatchSession(workspace));
   const check = tr('Check Bridge');
   try {

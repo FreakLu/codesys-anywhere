@@ -6,7 +6,8 @@ import tempfile
 from collections import namedtuple
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from codesys_anywhere_bridge.resident import ResidentJob
+from unittest.mock import patch
+from codesys_anywhere_bridge.resident import ResidentBridge, ResidentJob
 from codesys_anywhere_bridge.bridge_core import AgentError, CodesysBridge
 from codesys_anywhere_bridge.read_grant import Identity, Observation
 
@@ -45,6 +46,34 @@ class ResidentTest(unittest.TestCase):
             self.assertEqual(request(ticket="first")["data"], {"session": "local"})
             self.assertEqual(request(ticket="first")["code"], "WATCH_REQUEST_EXPIRED")
             self.assertEqual(bridge.dispatch_request({"action": "login"})["code"], "FORBIDDEN_BY_SAFETY_FIREWALL")
+
+    def test_resident_needs_no_dialog_and_rechecks_session(self):
+        with tempfile.TemporaryDirectory() as root:
+            system = type("System", (), {"ui_present": True, "version": "3.5.15.0"})
+            bridge = ResidentBridge(root, None, system)
+            with patch("codesys_anywhere_bridge.resident.SimulationReader") as make_reader:
+                reader = make_reader.return_value
+                reader.catalog = Reader.catalog
+                bridge.arm(lambda: 0)
+                make_reader.assert_called_once_with(bridge, resident=True)
+                reader.check_session.assert_called_once_with()
+                reader.read.assert_not_called()
+                reader.check_session.side_effect = AgentError("SIMULATION_REQUIRED", "refused")
+                with self.assertRaises(AgentError):
+                    bridge.arm(lambda: 0)
+
+    def test_launch_failure_keeps_reason_without_private_details(self):
+        with tempfile.TemporaryDirectory() as root:
+            bridge = CodesysBridge(root, type("Projects", (), {"primary": object()}), None)
+            def fail():
+                raise ValueError("private project path")
+            bridge.watch_launcher = fail
+            bridge.watch_ticket = "once"
+            result = bridge.dispatch_request({"action": "prepare_watch", "params": {"ticket": "once"}})
+            self.assertEqual(result["code"], "WATCH_INITIALIZATION_FAILED")
+            self.assertIn("ValueError", result["error"])
+            self.assertNotIn("private", result["error"])
+            self.assertEqual(bridge.watch_issue, result["error"])
 
     def test_rollover_and_private_history(self):
         now = 0
