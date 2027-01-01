@@ -101,6 +101,18 @@ describe('Bridge version detection, atomic upgrade, rollback, and legacy workspa
     return dir;
   }
 
+  it('distinguishes missing preview files and a stale in-memory Bridge even at the same version', () => {
+    const ws = makeTempWorkspace();
+    const installed = upgradeCodesysBridge(ws);
+    const legacy = writeHeartbeat(ws, {agentVersion: installed.deployedVersion,
+      capabilities: ['sync_v1', 'write_guard', 'simulation_session_v1']});
+    fs.unlinkSync(path.join(path.dirname(installed.daemonScriptPath),'codesys_anywhere_bridge','online_access.py'));
+    expect(inspectBridgeStatus(ws).deployedComplete).toBe(false);
+    expect(upgradeCodesysBridge(ws, {heartbeat:legacy}).reloadRequired).toBe(true);
+    expect(inspectBridgeStatus(ws).state).toBe('restart_required');
+    expect(inspectBridgeStatus(ws, {heartbeat:{...legacy, onlineAccess:null}}).state).toBe('up_to_date');
+  });
+
   it('first-time Bridge deployment transitions from not_deployed -> deployed_offline and verifies files', () => {
     const ws = makeTempWorkspace();
     const before = inspectBridgeStatus(ws, { clientVersion: '0.8.0' });

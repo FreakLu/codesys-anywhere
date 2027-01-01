@@ -177,6 +177,19 @@ export function checkDeployedProtocol(protocol?: number): void {
   }
 }
 
+function requiredBridgeFiles(version?: string): string[] {
+  // Early 0.9.0 previews used the final version number before adding these modules.
+  // Keep older, independently usable deployments on their original file contract.
+  const required: string[] = [...REQUIRED_BRIDGE_FILES];
+  if (version === '0.9.0') {
+    for (const module of ['online_access', 'simulation_session', 'sp15_reader', 'resident', 'read_grant',
+      'simulation', 'watch_symbols', 'watch_picker', 'capture']) {
+      required.push('codesys_anywhere_bridge/' + module + '.py');
+    }
+  }
+  return required;
+}
+
 export function inspectDeployedBridge(workspaceRoot: string): DeployedBridgeMetadata {
   const targetBridgeDir = path.join(workspaceRoot, METADATA_DIR_NAME, 'bridge');
   const stat = fs.lstatSync(targetBridgeDir, { throwIfNoEntry: false });
@@ -199,8 +212,11 @@ export function inspectDeployedBridge(workspaceRoot: string): DeployedBridgeMeta
     };
   }
 
+  const meta = readPythonVersionMetadata(
+    path.join(targetBridgeDir, 'codesys_anywhere_bridge', '__init__.py')
+  );
   const missingFiles: string[] = [];
-  for (const rel of REQUIRED_BRIDGE_FILES) {
+  for (const rel of requiredBridgeFiles(meta.version)) {
     const abs = path.join(targetBridgeDir, ...rel.split('/'));
     const fstat = fs.lstatSync(abs, { throwIfNoEntry: false });
     if (!fstat || !fstat.isFile() || fstat.size === 0) {
@@ -208,9 +224,6 @@ export function inspectDeployedBridge(workspaceRoot: string): DeployedBridgeMeta
     }
   }
 
-  const meta = readPythonVersionMetadata(
-    path.join(targetBridgeDir, 'codesys_anywhere_bridge', '__init__.py')
-  );
   return {
     exists: true,
     complete: missingFiles.length === 0 && Boolean(meta.version),
@@ -380,6 +393,12 @@ export function inspectBridgeStatus(
     upgradeAvailable = Boolean(bundledVersion);
     nextStep =
       'Workspace Bridge files are missing or incomplete on disk. Deploy Bridge to restore workspace scripts.';
+  } else if (deployed.version === '0.9.0' && runningVersion === deployed.version &&
+      hb.capabilities?.includes('simulation_session_v1') && !('onlineAccess' in hb)) {
+    // Current builds always publish onlineAccess, including null for an unsupported target.
+    state = 'restart_required';
+    reloadRequired = true;
+    nextStep = 'The IDE is still using a preview Bridge. Reload the deployed Bridge script in CODESYS.';
   } else if (cmpDeployedToRunning !== null && cmpDeployedToRunning > 0) {
     state = 'restart_required';
     reloadRequired = true;
@@ -477,7 +496,7 @@ function verifyDeployedTree(
   expectedVersion: string,
   expectedHashes: Map<string, string>
 ): void {
-  for (const reqRel of REQUIRED_BRIDGE_FILES) {
+  for (const reqRel of requiredBridgeFiles(expectedVersion)) {
     const abs = path.join(dir, ...reqRel.split('/'));
     const stat = fs.lstatSync(abs, { throwIfNoEntry: false });
     if (!stat || !stat.isFile() || stat.size === 0) {
@@ -867,7 +886,7 @@ export function upgradeCodesysBridge(
     const runningAfter = statusAfter.runningVersion;
     const runningUpdated = Boolean(
       runningAfter &&
-        statusAfter.protocolCompatible &&
+        statusAfter.protocolCompatible && !statusAfter.reloadRequired &&
         (compareSemver(runningAfter, bundledVersion) ?? -1) >= 0
     );
     const reloadRequired = Boolean(hb !== null && !runningUpdated);
