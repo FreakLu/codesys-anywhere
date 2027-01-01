@@ -4,6 +4,8 @@ import {
   captureSimulation,
   summarizeWatchCapture,
   summarizeLiveWatch,
+  liveWatchSession,
+  sampleLiveWatch,
   compareFrames,
   frameCandidates,
   ThreeWaySyncEngine,
@@ -20,6 +22,16 @@ import {
 } from '@codesys-anywhere/core';
 
 const commands = [
+  ['watch-signals', 'watch_signals',
+    'List available simulation scalar names and IEC types. Can prompt for local approval through the running interactive SP15 Bridge. Does not log in.',
+    'query'],
+  ['watch-snapshot', 'watch_snapshot',
+    'Read a fresh simultaneous SP15 simulation batch. Supply 1–8 comma-separated names from watch_signals. Reuses a shared Watch when active. May request IDE approval.',
+    'signals!'],
+  ['watch-sample', 'watch_sample',
+    'Collect 1–30 seconds (default 10) of fresh SP15 simulation data. Supply 1–8 comma-separated names from watch_signals. ' +
+      'Returns aligned rows, nulls for missed slots, statistics and edge intervals. Reuses a shared Watch or releases its own subscription. May request IDE approval.',
+    'signals! seconds'],
   [
     'watch-history',
     'watch_history',
@@ -162,13 +174,14 @@ export const analysisTools = commands.map(([command, suffix, description, option
     limit: { type: 'integer', minimum: 1, maximum: 100 },
     offset: { type: 'integer', minimum: 0 },
   };
-  if (command === 'watch-history' || command === 'capture-simulation' || command === 'capture-project' || command === 'read-watch-capture') {
+  if (command === 'watch-sample' || command === 'watch-snapshot' || command === 'watch-history' || command === 'capture-simulation' || command === 'capture-project' || command === 'read-watch-capture') {
     delete properties.limit;
     delete properties.offset;
   }
   for (const key of keys) {
     const k = key.replace('!', '');
-    properties[k] = fields[k] || string;
+    properties[k] = command === 'watch-sample' && k === 'seconds'
+      ? {type:'integer', minimum:1, maximum:30} : fields[k] || string;
   }
   const required = keys.filter((k) => k.endsWith('!')).map((k) => k.slice(0, -1));
   return {
@@ -235,6 +248,9 @@ export async function analyze(command: string, workspace: string, args: Record<s
     )
       throw Error('Invalid ' + k);
   }
+  if (command === 'watch-sample' || command === 'watch-snapshot')
+    return sampleLiveWatch(workspace, String(args.signals).split(',').map(n => n.trim()),
+      command === 'watch-sample' ? Number(args.seconds ?? 10) : undefined);
   if (command === 'watch-history') {
     const bounded = 'from-ms' in args || 'to-ms' in args;
     if (bounded && ('seconds' in args || !('from-ms' in args && 'to-ms' in args)))
@@ -287,6 +303,8 @@ export async function analyze(command: string, workspace: string, args: Record<s
       nextOffset: offset + items.length < found.length ? offset + items.length : null,
     };
   }
+  if (command === 'watch-signals')
+    return page((await liveWatchSession(workspace)).signals, 'SP15 simulation scalar declarations');
   if (command === 'summarize-samples') {
     const review = () => args.scope ?
       { sourceReview: sampleWriters(workspace, String(args.variable), String(args.scope)) } : {};

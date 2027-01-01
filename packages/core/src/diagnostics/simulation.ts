@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
+import { evaluateHeartbeatProtocol } from '../config/bridgeProtocol';
 import { FileQueueTransport } from '../transport/fileQueueTransport';
 import { captureSamples, summarizeCapture, summarizeSamples } from './monitorSamples';
 import { safeSourceRoot } from './sourceIndex';
@@ -190,17 +191,65 @@ export async function captureSimulation(workspace: string, signal?: AbortSignal,
   }
 }
 
-function residentTransport(workspace: string) {
+export class WatchConnectionError extends Error {
+  constructor(readonly code: string, message: string) { super(message); }
+}
+
+function checkQueue(root: string) {
+  const transport = subfolder(subfolder(root, '.codesys-anywhere'), 'transport');
+  subfolder(transport, 'requests');
+  subfolder(transport, 'responses');
+}
+
+function currentWatch(workspace: string) {
+  if (!fs.existsSync(path.join(workspace, '.codesys-anywhere'))) return;
   const meta = subfolder(workspace, '.codesys-anywhere');
-  if (!fs.existsSync(path.join(meta, 'resident-watch'))) throw Error('Run start_watch.py in the SP15 simulation IDE.');
+  if (!fs.existsSync(path.join(meta, 'resident-watch'))) return;
   const folder = subfolder(meta, 'resident-watch');
   const queue = new FileQueueTransport(folder);
   const session = queue.getHeartbeat(3000)?.watchSession;
-  if (!session) throw Error('Run start_watch.py in the SP15 simulation IDE.');
-  const transport = subfolder(subfolder(folder, '.codesys-anywhere'), 'transport');
-  subfolder(transport, 'requests');
-  subfolder(transport, 'responses');
+  if (typeof session !== 'string' || !session) return;
+  checkQueue(folder);
   return { queue, session };
+}
+
+function residentTransport(workspace: string) {
+  const active = currentWatch(workspace);
+  if (!active) throw new WatchConnectionError('WATCH_OFFLINE', 'No active Watch session in this workspace.');
+  return active;
+}
+
+/** Use only a running interactive Bridge. A second IDE cannot inherit the first IDE's login. */
+async function connectWatch(workspace: string) {
+  const active = currentWatch(workspace);
+  if (active) return active;
+  const daemon = new FileQueueTransport(workspace);
+  const beat = daemon.getHeartbeat();
+  if (!beat) throw new WatchConnectionError('BRIDGE_OFFLINE',
+    'No interactive Bridge in this workspace. Start the Bridge in the IDE running your simulation.');
+  if (!evaluateHeartbeatProtocol(beat).protocolCompatible ||
+      !beat.capabilities?.includes('simulation_watch_v1') || !beat.watchTicket)
+    throw new WatchConnectionError('WATCH_UNSUPPORTED',
+      'Use the updated interactive SP15 Bridge. A headless or older Bridge cannot prepare Live Watch.');
+  if (!beat.projectOpen || beat.projectKind !== 'project')
+    throw new WatchConnectionError('NO_PROJECT_OPEN', 'Open the simulation project in the connected IDE.');
+  checkQueue(workspace);
+  const reply = await daemon.sendRequest<{session: string}>('prepare_watch', {ticket: beat.watchTicket}, 60000);
+  if (!reply.ok || !reply.data?.session) {
+    if (reply.code === 'SIMULATION_BUSY' || reply.code === 'WATCH_REQUEST_EXPIRED') {
+      const concurrent = currentWatch(workspace);
+      if (concurrent) return concurrent;
+    }
+    throw new WatchConnectionError(reply.code || 'WATCH_UNAVAILABLE',
+      reply.code === 'SELECTION_CANCELLED' ? 'Watch access declined in CODESYS.' :
+      'Check the saved, logged-in RUN simulation in CODESYS. ' + (reply.code || 'Watch unavailable'));
+  }
+  for (let i = 0; i < 20; i++) {
+    const ready = currentWatch(workspace);
+    if (ready?.session === reply.data.session) return ready;
+    await delay(100);
+  }
+  throw new WatchConnectionError('WATCH_OFFLINE', 'The Watch heartbeat did not match the requested session.');
 }
 
 interface HistoryPage {
@@ -216,7 +265,7 @@ export interface WatchRange { fromMs: number; toMs: number }
 
 /** Pin one selection and one ending slot across pages. Times are relative to subscription. */
 async function historyWindow({queue, session}: ReturnType<typeof residentTransport>, seconds: number,
-  stream?: string, signal?: AbortSignal, range?: WatchRange) {
+  stream?: string, signal?: AbortSignal, range?: WatchRange, identity?: {id?: string}) {
   if (range && (!Number.isSafeInteger(range.fromMs) || !Number.isSafeInteger(range.toMs) ||
       range.fromMs < 0 || range.toMs <= range.fromMs || range.fromMs % 250 || range.toMs % 250))
     throw Error('Expected fromMs < toMs on 250 ms slot boundaries');
@@ -237,6 +286,10 @@ async function historyWindow({queue, session}: ReturnType<typeof residentTranspo
   if (typeof history !== 'string' || !history || history.length > 64 ||
       !Number.isSafeInteger(latest) || latest < end || end < 0 || !Number.isSafeInteger((latest + 1) * 250))
     throw Error('Invalid Watch timeline');
+  if (identity) {
+    if (identity.id && identity.id !== history) throw Error('Watch selection changed during sampling');
+    identity.id = history;
+  }
   const first = range ? Math.max(range.fromMs / 250, latest - 7199) : Math.max(0, end - seconds * 4 + 1);
   if (first > end) throw Error('WATCH_HISTORY_EXPIRED');
   if (range) page = await read({history, start: first, end});
@@ -285,9 +338,84 @@ export async function summarizeLiveWatch(workspace: string, seconds = 60, variab
     }) };
 }
 
+/** A short independent sample, or a new interval on an existing shared stream.
+ * Never change another client's selection, sharing preference or lease. */
+export async function sampleLiveWatch(workspace: string, names: string[], seconds?: number) {
+  if (seconds !== undefined && (!Number.isSafeInteger(seconds) || seconds < 1 || seconds > 30))
+    throw Error('Choose 1–30 seconds');
+  if (!names.length || names.length > 8 || new Set(names).size !== names.length ||
+      names.some(n => n.length > 256 || !/^[A-Za-z_]\w*\.[A-Za-z_]\w*$/.test(n)))
+    throw Error('Select 1–8 unique qualified scalar names');
+  const client = await liveWatchSession(workspace);
+  const transport = residentTransport(workspace);
+  if (client.session !== transport.session) throw Error('Watch session changed');
+  const signals = watchSignals(names.map(n => client.signals.find(s => s.name === n)));
+  const {queue, session} = transport;
+  const sub = await queue.sendRequest<{stream: string}>('watch_subscribe', {session, names}, 3000);
+  const stream = sub.ok ? sub.data?.stream : undefined;
+  if (!stream && sub.code !== 'WATCH_BUSY') throw Error(sub.code || 'Watch subscription failed');
+  const source = stream ? 'SP15 simulation · independent' : 'SP15 simulation · shared Watch';
+  const identity: {id?: string} = {};
+  const read = (span: number, range?: WatchRange) =>
+    historyWindow(transport, span, stream, undefined, range, identity);
+  const select = (window: Awaited<ReturnType<typeof read>>) => signals.map(({name,kind}) => {
+    const found = window.series.find(s => s.name === name && s.iecType === kind);
+    if (!found) throw Error('Watch busy. Add the requested signals in VS Code or close the Live Watch tab.');
+    return found;
+  });
+  try {
+    let fromMs = 0;
+    if (!stream) {
+      const existing = await read(1);
+      select(existing);
+      fromMs = existing.endExclusiveMs;
+    }
+    const duration = seconds ? seconds * 1000 : 250;
+    const toMs = fromMs + duration;
+    const deadline = performance.now() + duration + 4000;
+    let wait = seconds ? Math.min(1000, duration) : 100;
+    while (performance.now() < deadline) {
+      await delay(wait);
+      if (stream) {
+        const poll = await queue.sendRequest('watch_poll', {session, stream}, 2500);
+        if (!poll.ok) throw Error(poll.code || 'Watch disconnected');
+      }
+      let latest;
+      try { latest = await read(1); }
+      catch (error) {
+        if (error instanceof Error && error.message === 'WATCH_HISTORY_EMPTY') { wait = 150; continue; }
+        throw error;
+      }
+      const rows = select(latest);
+      if (!seconds && latest.endExclusiveMs > fromMs) {
+        return {source, timeOrigin: 'subscription start (ms)', timeMs: rows[0].points.at(-1)!.timeMs,
+          signals: rows.map(({name,iecType,points}) => ({name,iecType,value:points.at(-1)!.value}))};
+      }
+      if (latest.endExclusiveMs < toMs) {
+        wait = Math.min(1000, Math.max(100, toMs - latest.endExclusiveMs));
+        continue;
+      }
+      const window = await read(seconds!, {fromMs,toMs});
+      if (window.truncated) throw Error('Requested Watch interval expired');
+      const columns = select(window);
+      return { source, timeOrigin: 'subscription start (ms)', startMs: fromMs, endExclusiveMs: toMs,
+        intervalMs: window.intervalMs, missedSlots: window.missedSlots, gapMs,
+        signals: columns.map(({name,iecType,points,kind}) => {
+          const {summary,events} = summarizeSamples(points,kind,gapMs);
+          return {name,iecType,...summary,eventCount:events.length,recentEvents:events.slice(-12)};
+        }),
+        columns: ['timeMs', ...names],
+        rows: columns[0].points.map((p,i) => [p.timeMs,...columns.map(s => s.points[i].value)]) };
+    }
+    throw Error('Watch sampling timed out');
+  } finally {
+    if (stream) await queue.sendRequest('watch_release', {session, stream}, 1500).catch(() => undefined);
+  }
+}
+
 /** A session is created and scoped by the IDE. The host can only select catalog entries. */
-export async function liveWatchSession(workspace: string) {
-  const { queue, session } = residentTransport(workspace);
+export async function liveWatchSession(workspace: string, prepare = true) {
+  const { queue, session } = prepare ? await connectWatch(workspace) : residentTransport(workspace);
   const reply = await queue.sendRequest<{ signals: unknown }>('watch_catalog', { session }, 3000);
   if (!reply.ok || !Array.isArray(reply.data?.signals)) throw Error(reply.code || 'Watch catalog unavailable');
   const signals = reply.data.signals.map(item => watchSignals([item])[0]);
@@ -316,7 +444,8 @@ export async function liveWatchSession(workspace: string) {
       signal.throwIfAborted();
       const sub = await queue.sendRequest<{ stream: string }>('watch_subscribe', { session, names }, 3000);
       const stream = sub.data?.stream;
-      if (!sub.ok || !stream) throw Error(sub.code || 'Watch subscription unavailable');
+      if (!sub.ok || !stream) throw new WatchConnectionError(sub.code || 'WATCH_UNAVAILABLE',
+        sub.code === 'WATCH_BUSY' ? 'A Watch subscription is already active.' : sub.code || 'Watch subscription unavailable');
       active = stream;
       let previous = -1;
       try {
