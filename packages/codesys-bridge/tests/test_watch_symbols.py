@@ -43,6 +43,27 @@ class TestWatchSymbols(unittest.TestCase):
         source = "{attribute 'qualified_only'}\nVAR_GLOBAL speed: REAL; END_VAR"
         self.assertEqual(fields("Values", gvl, source), [("Values.speed", "REAL")])
 
+    def test_typed_literals_and_retained_variables_are_discovered_without_evaluation(self):
+        from types import SimpleNamespace as Obj
+        source = """PROGRAM Main
+        VAR PERSISTENT RETAIN
+          counter : UDINT := UDINT#12_345;
+          mask : WORD := WORD#16#A5_00;
+          scale : REAL := -1.5E+2;
+          axes : ARRAY[-1..1] OF INT := [INT#1, -2, 3];
+          expression : REAL := Other.value * 2;
+          indirect : INT := ReadSpeed();
+          invalid : UINT := DINT#-1;
+          bad : ARRAY[1..2] OF INT := [1, Get()];
+          over : ARRAY[0..0] OF INT := [1,2];
+        END_VAR
+        VAR RETAIN PERSISTENT count2 : INT; END_VAR"""
+        main = Obj(type=POU, guid="main", get_name=lambda: "Main", get_children=lambda deep: [],
+                   textual_declaration=Obj(text=source))
+        names = [s.name for s in discover(Obj(get_children=lambda deep: [main]))]
+        self.assertEqual(names, ["Main.axes[-1]", "Main.axes[0]", "Main.axes[1]", "Main.count2",
+                                 "Main.counter", "Main.mask", "Main.scale"])
+
     def test_reject_uncertain_source(self):
         for text in ["PROPERTY Pump : INT", "FUNCTION_BLOCK Pump", "PROGRAM Other",
                      "PROGRAM Pump {IF FALSE}", "PROGRAM Pump (*"]:

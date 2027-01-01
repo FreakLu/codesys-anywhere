@@ -3,7 +3,7 @@
 import re
 from collections import namedtuple
 
-from .bridge_core import TYPE_GUID_TO_KIND
+from .bridge_core import AgentError, TYPE_GUID_TO_KIND
 from .read_grant import _require, _text
 from .xml_compat import normalize_guid, ZERO_GUID
 
@@ -18,7 +18,7 @@ _BLOCK = re.compile(r"\s*(VAR(?:_GLOBAL|_INPUT|_OUTPUT|_IN_OUT|_TEMP|_EXTERNAL|_
                     r"(.*?)\bEND_VAR\b\s*;?", re.I | re.S)
 _FIELD = re.compile(r"^\s*(" + _IDENT + r"(?:\s*,\s*" + _IDENT + r")*)\s*:\s*"
                     r"(?:ARRAY\s*\[\s*(-?\d{1,10})\s*\.\.\s*(-?\d{1,10})\s*\]\s*OF\s+)?(" +
-                    _IDENT + r")\s*(?::=\s*(?:TRUE|FALSE|[-+]?\d+(?:\.\d+)?))?\s*\Z", re.I)
+                    _IDENT + r")\s*\Z", re.I)
 _STRUCT = re.compile(r"^TYPE\s+(" + _IDENT + r")\s*:\s*STRUCT\b(.*?)\bEND_STRUCT\s*;?\s*END_TYPE\s*;?\Z", re.I | re.S)
 _TOKEN = re.compile(r"""//[^\r\n]*|\(\*.*?\*\)|'(?:\$[\s\S]|[^'$])*'|"(?:\$[\s\S]|[^"$])*"|['"]|\(\*""", re.S)
 
@@ -38,9 +38,31 @@ def _clean(text):
     return clean.strip()
 
 
+def _literal_initializer(initial, kind, bounds):
+    # Only recognize constants. The initializer is never sent to read_values.
+    if not _scalar(kind):
+        return False
+    if bounds is None:
+        values = [initial]
+    else:
+        if not (initial.startswith("[") and initial.endswith("]")):
+            return False
+        size = bounds[1] - bounds[0] + 1
+        values = initial[1:-1].split(",", size)
+        if len(values) > size:
+            return False
+    try:
+        for value in values:
+            parse_scalar(value, kind)
+    except AgentError:
+        return False
+    return True
+
+
 def _members(body):
     for statement in body.split(";")[:-1]:
-        field = _FIELD.match(statement)
+        declaration, assigned, initial = statement.partition(":=")
+        field = _FIELD.match(declaration)
         if not field:
             continue
         bounds = None
@@ -50,8 +72,11 @@ def _members(body):
             if not (-2147483648 <= lo <= hi <= 2147483647 and hi-lo < 4096):
                 continue
             bounds = (lo, hi)
+        kind = field.group(4).upper()
+        if assigned and not _literal_initializer(initial.strip(), kind, bounds):
+            continue
         for name in field.group(1).split(","):
-            yield name.strip(), field.group(4).upper(), bounds
+            yield name.strip(), kind, bounds
 
 
 def _declarations(owner, type_id, text):
@@ -85,7 +110,8 @@ def _declarations(owner, type_id, text):
         offset = block.end()
         if block.group(1).upper() not in allowed:
             continue
-        body = re.sub(r"^\s*(?:RETAIN|PERSISTENT|NON_RETAIN|CONSTANT)\b", "", block.group(2), flags=re.I)
+        body = re.sub(r"^\s*(?:RETAIN(?:\s+PERSISTENT)?|PERSISTENT(?:\s+RETAIN)?|NON_RETAIN|CONSTANT)\b",
+                      "", block.group(2), flags=re.I)
         found.extend(_members(body))
     return category, found
 
