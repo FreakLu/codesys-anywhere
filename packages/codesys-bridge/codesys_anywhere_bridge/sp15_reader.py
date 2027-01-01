@@ -28,7 +28,7 @@ def _scalar(raw, index):
 
 
 class SimulationReader(object):
-    def __init__(self, bridge, project_watch=False):
+    def __init__(self, bridge, project_watch=False, resident=False):
         import System
         self.system = System
         self.bridge = bridge
@@ -41,7 +41,7 @@ class SimulationReader(object):
         self.selected = None
         self.names = NAMES
         self.program = EXPECTED[1]
-        if project_watch:
+        if project_watch or resident:
             path = bridge._require_open_project().path
             _require(path and os.path.isabs(path) and path.lower().endswith(".project"), "PROJECT_REQUIRED")
             self.path = os.path.normcase(os.path.abspath(path))
@@ -54,6 +54,11 @@ class SimulationReader(object):
                    if any(normalize_guid(c.guid) == self.active for c in d.get_children(True))]
         _require(len(devices) == 1, "AMBIGUOUS_DEVICE")
         self.device = devices[0]
+        if resident:
+            self.check_session()
+            self.catalog = discover(self.app)
+            _require(self.catalog, "NO_SIMPLE_SIGNALS")
+            return
         if project_watch:
             self._choose(project)
             return
@@ -70,6 +75,9 @@ class SimulationReader(object):
         selected, self.for_agent = pick_signals(items, project.path, self.app.get_name(),
                                 os.path.dirname(os.path.dirname(self.bridge.workspace_root)))
         _require(selected, "SELECTION_CANCELLED")
+        self.bind(selected)
+
+    def bind(self, selected):
         self._check_session()
         current = dict((i.name, (i.kind, normalize_guid(i.owner.guid))) for i in discover(self.app))
         _require(all(current.get(i.name) == (i.kind, normalize_guid(i.owner.guid))
@@ -111,6 +119,15 @@ class SimulationReader(object):
             self.native, self.stamp = current, stamp
         _require(self.system.Object.ReferenceEquals(self.native, current) and stamp == self.stamp,
                  "IDENTITY_CHANGED")
+
+    def check_session(self):
+        self._check_session()
+
+    def open_handle(self):
+        self._check_session()
+        if self.handle is None:
+            self.handle = self.bridge.online.create_online_application(self.app)
+        _require(self.handle.is_logged_in is True, "LOGIN_LOST")
 
     def observe(self):
         self._check_session()

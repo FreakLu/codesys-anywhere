@@ -115,7 +115,7 @@ class SimulationBridge(CodesysBridge):
                 "timestamp": int(time.time() * 1000)}
 
 
-def arm_simulation(folder, projects, system, online, project_watch=False):
+def arm_simulation(folder, projects, system, online, project_watch=False, bridge_type=SimulationBridge):
     """Call only from the local IDE. Start one capture and allow 45 s for a client to claim it."""
     import clr
     import System
@@ -131,11 +131,11 @@ def arm_simulation(folder, projects, system, online, project_watch=False):
     def clock():
         return int(watch.ElapsedMilliseconds)
 
-    bridge = SimulationBridge(folder, projects, system, online)
+    bridge = bridge_type(folder, projects, system, online)
     bridge.arm(clock, project_watch)
     timer = Timer()
     timer.Interval = 50
-    state = {"busy": False, "stop": bridge.job.armed_at + 45000}
+    state = {"busy": False, "stop": getattr(bridge.job, "deadline", bridge.job.armed_at + 45000)}
 
     def stop():
         bridge.next_beat = 0
@@ -155,7 +155,8 @@ def arm_simulation(folder, projects, system, online, project_watch=False):
                 stop()
                 return
             bridge.job.tick()
-            bridge.process_pending_requests(max_requests=1)
+            if not bridge.job.delivered:
+                bridge.process_pending_requests(max_requests=1)
             if bridge.job.delivered:
                 stop()
                 return
