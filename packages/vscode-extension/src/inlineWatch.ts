@@ -101,7 +101,8 @@ export class InlineWatch implements vscode.Disposable {
     const minimum=variable.kind==='BOOL'?5:variable.kind.endsWith('REAL')?12:4;
     const width=Math.max(this.widths.get(variable.name)??minimum,text.length);
     this.widths.set(variable.name,width);
-    return text.padEnd(width,'\u2007');
+    const left=Math.floor((width-text.length)/2);
+    return ('\u2007'.repeat(left)+text).padEnd(width,'\u2007');
   }
 
   private render() {
