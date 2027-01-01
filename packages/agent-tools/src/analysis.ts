@@ -23,7 +23,7 @@ const commands = [
   [
     'watch-history',
     'watch_history',
-    'Summarize the active SP15 simulation Live Watch selection explicitly shared with MCP. ' +
+    'Summarize the active SP15 simulation Live Watch selection when VS Code user setting codesysAnywhere.shareWatchHistory allows it. ' +
       'Use the last 1–1800 seconds (default 60), optionally one exact variable. Times relative to subscription. ' +
       'Includes up to 12 most recent events per signal. Does not start sampling, log in or renew access.',
     'seconds variable',

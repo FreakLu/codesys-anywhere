@@ -102,12 +102,8 @@ export async function openLiveWatch(workspace: string | null, fromEditor = false
       controller.abort();
       if (current === panel) current = undefined;
     });
-    panel.onDidChangeViewState(() => {
-      if (last) send(last);
-      if (panel.visible && !changing) updateSharing();
-    });
-    let shared = false, changing = false, loading = false, ended = false;
-    const updateSharing = () => void panel.webview.postMessage({type: 'sharing', shared});
+    panel.onDidChangeViewState(() => { if (last) send(last); });
+    let loading = false, ended = false;
     const report = (error: unknown) => {
       if (current === panel && !controller.signal.aborted) void vscode.window.showErrorMessage(String(error));
     };
@@ -117,21 +113,6 @@ export async function openLiveWatch(workspace: string | null, fromEditor = false
         try { await reviewHistory(client, workspace, controller.signal); }
         catch (error) { report(error); }
         finally { loading = false; }
-        return;
-      }
-      if (event?.type === 'share' && !changing && !controller.signal.aborted) {
-        changing = true;
-        try {
-          await client.share(!shared);
-          shared = !shared;
-        } catch (error) {
-          // A lost acknowledgement leaves sharing uncertain. Stop renewing the lease.
-          report(error);
-          controller.abort();
-        } finally {
-          changing = false;
-          if (current === panel) updateSharing();
-        }
         return;
       }
       if (event?.type === 'endSession' && !ended) {
@@ -147,11 +128,30 @@ export async function openLiveWatch(workspace: string | null, fromEditor = false
       if (event?.type === 'cancel') controller.abort();
       if (event?.type !== 'ready' || started) return;
       started = true;
-      released = client.monitor(names, controller.signal, value => send({ type: 'preview', value }))
+      // Apply the user preference only to this subscription. Serialize rapid settings changes.
+      let sharing = Promise.resolve();
+      const syncSharing = () => {
+        sharing = sharing.then(async () => {
+          if (controller.signal.aborted) return;
+          const enabled = vscode.workspace.getConfiguration('codesysAnywhere').get<boolean>('shareWatchHistory', true);
+          await client.share(enabled);
+        }).catch(error => {
+          report(error);
+          controller.abort();
+        });
+        return sharing;
+      };
+      let settings: vscode.Disposable | undefined;
+      released = client.monitor(names, controller.signal, value => send({ type: 'preview', value }), () => {
+        settings = vscode.workspace.onDidChangeConfiguration(change => {
+          if (change.affectsConfiguration('codesysAnywhere.shareWatchHistory')) void syncSharing();
+        });
+        return syncSharing();
+      })
         .then(() => send({ type: 'end', text: tr(ended ? 'Watch session ended' : 'Watch stopped') }))
         .catch(error => send({ type: 'end', failed: !controller.signal.aborted,
           text: ended ? tr('Watch session ended') : controller.signal.aborted ? tr('Watch stopped') : String(error) }))
-        .finally(() => { if (current === panel) running = false; });
+        .finally(() => { settings?.dispose(); if (current === panel) running = false; });
     });
     panel.webview.html = sampleChartHtml('', choice.map(s => ({
       name: s.label, kind: s.description === 'BOOL' ? 'bool' : 'number', points: [],

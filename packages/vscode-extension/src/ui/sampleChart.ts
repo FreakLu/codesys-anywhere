@@ -73,7 +73,7 @@ export function sampleChartHtml(file: string, series: Series[], gapMs: number,
   const live = ${live}, replay = ${replay};
   ${chartScript}
   ${history ? "const host=acquireVsCodeApi();byId('export').onclick=()=>host.postMessage({type:'export'});" : ''}
-  ${live ? 'const ui=' + JSON.stringify({ share: tr('Share with MCP'), unshare: tr('Stop sharing'), freeze: tr('Freeze display'), resume: tr('Resume display'),
+  ${live ? 'const ui=' + JSON.stringify({ freeze: tr('Freeze display'), resume: tr('Resume display'),
     range: tr('Range'), mean: tr('Mean'), valid: tr('Valid samples'), frames: tr('Frames'), missed: tr('Missed') }).replace(/</g, '\\u003c') + ';' + watchScript : ''}
   </script></body></html>`;
 }

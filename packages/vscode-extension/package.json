@@ -387,6 +387,12 @@
     "configuration": {
       "title": "CODESYS Anywhere",
       "properties": {
+        "codesysAnywhere.shareWatchHistory": {
+          "type": "boolean",
+          "scope": "application",
+          "default": true,
+          "description": "%codesysAnywhere.shareWatchHistory.description%"
+        },
         "codesysAnywhere.autoSyncOnSave": {
           "type": "boolean",
           "default": true,

@@ -220,7 +220,7 @@ async function historyWindow({queue, session}: ReturnType<typeof residentTranspo
     const result = await queue.sendRequest<HistoryPage>('watch_history', { session, seconds, stream, ...cursor }, 3000);
     signal?.throwIfAborted();
     if (!result.ok || !result.data) throw Error(result.code === 'WATCH_HISTORY_PRIVATE'
-      ? 'Enable Share with MCP in the running Live Watch panel.' : result.code || 'Watch history unavailable');
+      ? 'Start Live Watch and check codesysAnywhere.shareWatchHistory in VS Code user settings.' : result.code || 'Watch history unavailable');
     return result.data;
   };
   let page = await read({});
@@ -297,7 +297,8 @@ export async function liveWatchSession(workspace: string) {
       if (!response.ok) throw Error(response.code || 'Watch session unavailable');
     },
     async monitor(names: string[], signal: AbortSignal,
-      preview: (value: ReturnType<typeof simulationPreview> & { offset: number }) => void) {
+      preview: (value: ReturnType<typeof simulationPreview> & { offset: number }) => void,
+      onSubscribed?: () => Promise<void>) {
       const selected = watchSignals(names.map(name => catalog.get(name)));
       signal.throwIfAborted();
       const sub = await queue.sendRequest<{ stream: string }>('watch_subscribe', { session, names }, 3000);
@@ -306,6 +307,8 @@ export async function liveWatchSession(workspace: string) {
       active = stream;
       let previous = -1;
       try {
+        signal.throwIfAborted();
+        await onSubscribed?.();
         while (!signal.aborted) {
           const poll = await queue.sendRequest<{ offset: number; capture?: unknown }>(
             'watch_poll', { session, stream }, 3000);

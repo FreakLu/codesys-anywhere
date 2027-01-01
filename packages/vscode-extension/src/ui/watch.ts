@@ -9,7 +9,6 @@ export function watchMarkup(names: string[], project = false, replay = false, fi
       <button id="hold" disabled aria-pressed="false">${t('Freeze display')}</button>
       ${continuous ? `<button id="history" disabled>${t('History')}</button>
         <button id="edit">${t('Edit signals')}</button>
-        <button id="share" disabled aria-pressed="false" title="${t('Share this selection and its history with local MCP and CLI clients')}">${t('Share with MCP')}</button>
         <button id="endSession" title="${t('Clear history and release Watch access without logging out')}">${t('End session')}</button>` : ''}
       <button id="cancel">${t(continuous ? 'Stop Watch' : replay ? 'Replay again' : 'Cancel capture')}</button>
     </div>
@@ -57,10 +56,8 @@ export const watchScript = `
 const api=acquireVsCodeApi();
 const rows=Array.from(document.querySelectorAll('.watch tbody tr'));
 const statusLine=byId('status');
-let sharingBusy=false,watchEnded=false;
 if(continuous){
-  for(const id of ['edit','history','share','endSession']) byId(id).onclick=()=>{
-    if(id==='share') sharingBusy=byId(id).disabled=true;
+  for(const id of ['edit','history','endSession']) byId(id).onclick=()=>{
     api.postMessage({type:id});
   };
 }
@@ -141,17 +138,8 @@ byId('cancel').onclick=()=>{
   api.postMessage({type:'cancel'});
 };
 window.addEventListener('message',({data:m})=>{
-  if(continuous && m.type==='sharing'){
-    sharingBusy=false;
-    byId('share').disabled=watchEnded;
-    byId('share').textContent=m.shared && !watchEnded?ui.unshare:ui.share;
-    byId('share').setAttribute('aria-pressed',String(m.shared && !watchEnded));
-  }
   if(m.type==='preview'){
-    if(continuous){
-      byId('share').disabled=sharingBusy;
-      byId('history').disabled=false;
-    }
+    if(continuous) byId('history').disabled=false;
     pending=m.value;
     const c=pending.capture;
     if(replay){
@@ -168,11 +156,8 @@ window.addEventListener('message',({data:m})=>{
     }
   } else if(m.type==='end'){
     if(continuous){
-      watchEnded=true;
       if(m.ended) byId('endSession').disabled=byId('edit').disabled=true;
-      byId('history').disabled=byId('share').disabled=true;
-      byId('share').textContent=ui.share;
-      byId('share').setAttribute('aria-pressed','false');
+      byId('history').disabled=true;
     }
     byId('cancel').disabled=true;
     statusLine.classList.toggle('error',m.failed);
