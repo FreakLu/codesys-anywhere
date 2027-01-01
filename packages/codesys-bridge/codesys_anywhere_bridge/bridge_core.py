@@ -41,6 +41,7 @@ BRIDGE_CAPABILITIES = (
     "sync_v1",
     "read_messages",
     "inspect_project",
+    "project_tree_v1",
     "library_details",
     "plc_probe",
     "write_guard",
@@ -883,8 +884,10 @@ class CodesysBridge(object):
         return results
 
     def _handle_inspect_project(self, params):
-        from .inspection import inspect_project
+        from .inspection import inspect_project, inspect_tree
         project = self._require_open_project(params.get("expectedProjectPath"))
+        if params.get("treeOnly") is True:
+            return inspect_tree(project, _obj_name)
         return inspect_project(project, _obj_name, params.get("libraryDetails") is True)
 
     def _handle_read_objects(self, params):

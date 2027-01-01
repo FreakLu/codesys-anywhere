@@ -63,6 +63,46 @@ class Section(object):
         return dict(status=status, items=self.items, issues=self.issues, manual=self.manual, writable=False)
 
 
+def inspect_tree(project, name):
+    """Lightweight sidebar snapshot. No source, library resolution or I/O reads."""
+    section = Section("Project tree")
+    section.available = True
+
+    def flag(node, key):
+        try:
+            value = getattr(node, key, False)
+            return (value() if callable(value) else value) is True
+        except Exception:
+            return False
+
+    def walk(parent, owner, depth):
+        if depth > 64:
+            section.issue("tree: depth limit", True)
+            return
+        try:
+            try:
+                children = parent.get_children(False)
+            except TypeError:
+                children = parent.get_children()
+            for obj in children:
+                kind = next((tag for key, tag in (("is_device", "device"), ("is_application", "application"),
+                                                  ("is_libman", "libraries"), ("is_task", "task"))
+                             if flag(obj, key)), "object")
+                row = dict(name=text(name(obj)), guid=text(getattr(obj, "guid", "")).strip("{}").lower(),
+                           parent=owner, kind=kind)
+                if kind == "task":
+                    row["calls"] = [text(call) for call in section.seq(section.get(obj, "pous"), "pous")]
+                section.items.append(row)
+                if hasattr(obj, "get_children"):
+                    walk(obj, len(section.items) - 1, depth + 1)
+        except Exception:
+            section.issue("tree: children unavailable", True)
+
+    walk(project, -1, 0)
+    return dict(source="CODESYS ScriptEngine", capturedAt=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                projectPath=project.path, sections={"tree": section.report()})
+
+
 def read_libraries(node, path, section):
     refs = section.get(node, "references")
     if refs is None:

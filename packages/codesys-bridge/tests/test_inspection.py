@@ -1,6 +1,6 @@
 import unittest
 from types import SimpleNamespace as Obj
-from codesys_anywhere_bridge.inspection import inspect_project
+from codesys_anywhere_bridge.inspection import inspect_project, inspect_tree
 
 
 def fixture():
@@ -25,6 +25,19 @@ def fixture():
 
 
 class InspectionTest(unittest.TestCase):
+    def test_tree_only_preserves_renamed_device_and_shared_objects(self):
+        project, device = fixture()
+        task = Obj(name="Fast", is_task=True, pous=["Main"])
+        device.get_children = lambda _: [task]
+        project.get_children = lambda _: [device, Obj(name="Common", guid="{ABC}")]
+        report = inspect_tree(project, lambda o: o.name)["sections"]["tree"]
+        self.assertFalse(report["writable"])
+        self.assertEqual([(r["kind"], r["parent"]) for r in report["items"]],
+                         [("device", -1), ("task", 0), ("object", -1)])
+        self.assertEqual(report["items"][1]["calls"], ["Main"])
+        self.assertEqual(report["items"][2]["guid"], "abc")
+        self.assertNotIn("GVL.B", str(report))
+
     def test_sections(self):
         project, node = fixture()
         result = inspect_project(project, lambda o: o.name)["sections"]

@@ -349,7 +349,7 @@ export class ThreeWaySyncEngine {
     const target = this.getConfig().projectFile || this.getState().activeProjectPath;
     if (!target || !this.transport.getHeartbeat()?.projectOpen) throw new Error('Open the configured copy in CODESYS first.');
     const expectedProjectPath = this.getPathMapper().toWindowsPath(target);
-    const result = await this.transport.sendRequest<import('../types').Inspection>('inspect_project', {expectedProjectPath, libraryDetails});
+    const result = await this.transport.sendRequest<import('../types').Inspection>('inspect_project', {expectedProjectPath, libraryDetails, ...(section==='tree' ? {treeOnly:true} : {})});
     if (!result.ok || !result.data) throw new Error(result.error || 'Restart the updated Bridge.');
     const report = result.data;
     if (!this.sameProject(expectedProjectPath, report.projectPath)) throw new Error('Unexpected project. Reconnect.');
