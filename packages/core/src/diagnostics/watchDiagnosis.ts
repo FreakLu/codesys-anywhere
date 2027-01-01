@@ -3,7 +3,7 @@ import type {MonitorEvent} from './monitorSamples';
 
 type Units=ReturnType<typeof indexSources>;
 type Evidence={
-  name:string; valid:number; changes:number|null; gaps:number;
+  name:string; valid:number; changes:number|null; gaps:number; comparablePairs:number;
   eventCount:number; recentEvents:MonitorEvent[];
 };
 
@@ -55,7 +55,7 @@ export function watchDiagnosis(signals:Evidence[],units?:Units) {
       timeline.set(key,interval);
     }
     return {name:s.name,coverage:s.valid===0?'unavailable':s.gaps?'gaps':'observed',
-      behavior:s.valid<2?'insufficient-samples':s.changes?'changed':'no-observed-change',
+      behavior:!s.comparablePairs?'insufficient-samples':s.changes?'changed':'no-observed-change',
       source:units?watchWriters(units,s.name):{status:'unavailable'}};
   });
   const ordered=[...timeline.values()].sort((a,b)=>a.byMs-b.byMs);

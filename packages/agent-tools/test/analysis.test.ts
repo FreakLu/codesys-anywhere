@@ -226,7 +226,13 @@ it('diagnoses fixed array members and FB writes without inventing edges across g
   expect(diagnosis.edgeIntervals).toHaveLength(1);
   expect(diagnosis.edgeIntervals[0].changes.map((x:any)=>x.kind)).toEqual(['falling','rising']);
   expect(diagnosis.observations[1].source.writers[0]).toMatchObject({file:'Drive.st',line:5,instance:'Main.axes[2]'});
-  expect(diagnosis.observations[0].coverage).toBe('gaps');
+  expect(diagnosis.observations[0]).toMatchObject({coverage:'gaps',behavior:'changed'});
+  fs.writeFileSync(path.join(dir,file),JSON.stringify({format:'watch-v1',durationMs:1000,
+    signals:[{name:'Main.axes[1].running',kind:'BOOL'}],rows:[[1,5,true],[751,5,false]]}));
+  const isolated=await query('watch-diagnose',{file});
+  expect(isolated.signals[0]).toMatchObject({valid:2,comparablePairs:0,changes:0});
+  expect(isolated.diagnosis.observations[0]).toMatchObject({coverage:'gaps',behavior:'insufficient-samples'});
+  expect(isolated.diagnosis.edgeIntervals).toEqual([]);
   await expect(query('watch-diagnose',{file,seconds:5})).rejects.toThrow('new sample');
   await expect(query('watch-diagnose',{query:'Main',task:'id'})).rejects.toThrow('exactly one');
 });

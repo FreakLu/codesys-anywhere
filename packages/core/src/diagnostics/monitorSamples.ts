@@ -24,7 +24,7 @@ export function summarizeSamples(
   let max: MonitorSample | undefined;
   let maxIntervalMs: number | null = null;
   let valid = 0, missing = 0, pendingMissing = 0, gaps = 0, changes = 0;
-  let rising = 0, falling = 0, mean = 0;
+  let rising = 0, falling = 0, mean = 0, comparablePairs = 0;
 
   function gap(nextValidMs: number | null) {
     events.push({ kind: 'gap', previousValidMs: previous?.timeMs ?? null, nextValidMs, missing: pendingMissing });
@@ -59,12 +59,15 @@ export function summarizeSamples(
       maxIntervalMs = Math.max(maxIntervalMs ?? 0, interval);
       if (pendingMissing || interval > gapMs) {
         gap(timeMs);
-      } else if (value !== previous.value) {
-        changes++;
-        if (typeof value === 'boolean') {
-          if (value) rising++;
-          else falling++;
-          events.push({ kind: value ? 'rising' : 'falling', afterMs: previous.timeMs, byMs: timeMs });
+      } else {
+        comparablePairs++;
+        if (value !== previous.value) {
+          changes++;
+          if (typeof value === 'boolean') {
+            if (value) rising++;
+            else falling++;
+            events.push({ kind: value ? 'rising' : 'falling', afterMs: previous.timeMs, byMs: timeMs });
+          }
         }
       }
     } else if (pendingMissing) {
@@ -80,7 +83,7 @@ export function summarizeSamples(
       status: !valid ? 'unavailable' : gaps ? 'partial' : 'observed',
       first: first ?? null, last: previous ?? null,
       spanMs: first && previous ? previous.timeMs - first.timeMs : null,
-      changes: valid ? changes : null,
+      comparablePairs, changes: valid ? changes : null,
       numeric: valid && kind === 'number' ? { min, max, mean } : null,
       edges: valid && kind === 'bool' ? { rising, falling } : null,
     },
