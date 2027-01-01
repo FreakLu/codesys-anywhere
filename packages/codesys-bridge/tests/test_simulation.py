@@ -10,6 +10,9 @@ from codesys_anywhere_bridge.sp15_reader import NAMES, _scalar
 
 
 class TestSimulation(unittest.TestCase):
+    names = NAMES
+    selected = None
+
     def setUp(self):
         self.now = self.released = self.reads = 0
         self.session = "first"

@@ -7,6 +7,12 @@ from .bridge_core import AgentError
 from .read_grant import _finite_ms, _require, ReadGrant
 
 
+try:
+    _integers = (int, long)  # IronPython 2.7 may promote unsigned 32-bit samples.
+except NameError:
+    _integers = (int,)
+
+
 class Capture(object):
     """Own one grant. The host supplies monotonic milliseconds and trusted callbacks.
 
@@ -83,7 +89,8 @@ class Capture(object):
             row = {}
             for name in self._names:
                 value = values.get(name)
-                _require(value is None or type(value) in (bool, int) or
+                _require(value is None or type(value) is bool or
+                         (type(value) in _integers and abs(value) <= 9007199254740991) or
                          (type(value) is float and not math.isnan(value) and not math.isinf(value)),
                          "INVALID_SAMPLE")
                 row[name] = value

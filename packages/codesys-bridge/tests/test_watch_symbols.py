@@ -1,0 +1,64 @@
+import os
+import sys
+import unittest
+
+sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
+from codesys_anywhere_bridge.bridge_core import AgentError
+from codesys_anywhere_bridge.watch_symbols import fields, parse_scalar, discover, POU
+
+
+class TestWatchSymbols(unittest.TestCase):
+    def test_direct_fields(self):
+        text = """PROGRAM Pump
+        VAR
+          running, ready : BOOL := TRUE;
+          (* fake : INT; *) rpm : DINT;
+          tag : STRING := 'abc; notReal : INT;'; // x: REAL;
+          address AT %IW0 : INT;
+          feedback : ARRAY[1..10] OF REAL;
+          drive : FB_Motor;
+          ratio : LREAL := -1.25;
+        END_VAR
+        VAR_IN_OUT external : INT; END_VAR"""
+        self.assertEqual(fields("Pump", POU, text), [
+            ("Pump.running", "BOOL"), ("Pump.ready", "BOOL"),
+            ("Pump.rpm", "DINT"), ("Pump.ratio", "LREAL")])
+        gvl = "ffbfa93a-b94d-45fc-a329-229860183b1d"
+        source = "{attribute 'qualified_only'}\nVAR_GLOBAL speed: REAL; END_VAR"
+        self.assertEqual(fields("Values", gvl, source), [("Values.speed", "REAL")])
+
+    def test_reject_uncertain_source(self):
+        for text in ["PROPERTY Pump : INT", "FUNCTION_BLOCK Pump", "PROGRAM Other",
+                     "PROGRAM Pump {IF FALSE}", "PROGRAM Pump (*"]:
+            self.assertEqual(fields("Pump", POU, text + "\nVAR n:INT; END_VAR"), [])
+
+    def test_shadowed_or_duplicate_member(self):
+        class Node(object):
+            type = POU
+            guid = "11111111-2222-3333-4444-555555555555"
+            text = "PROGRAM Main VAR a: DINT; B: BOOL; b: BOOL; ok: REAL; END_VAR"
+            def __init__(self, name, children):
+                self.name, self.children = name, children
+                self.textual_declaration = self
+
+            def get_children(self, recursive):
+                return self.children
+
+            def get_name(self):
+                return self.name
+
+        obj = Node("Main", [Node("A", [])])
+        app = Node("app", [obj])
+        self.assertEqual([s.name for s in discover(app)], ["Main.ok"])
+        app.children.append(obj)
+        self.assertEqual(discover(app), [])
+
+    def test_signed_unsigned_and_invalid(self):
+        self.assertEqual(parse_scalar("-123", "DINT"), -123)
+        self.assertEqual(parse_scalar("WORD#16#FF_00", "WORD"), 65280)
+        self.assertEqual(parse_scalar("4294967295", "UDINT"), 4294967295)
+        self.assertEqual(parse_scalar("LREAL#-1E-3", "LREAL"), -0.001)
+        for value, kind in [("-1", "UINT"), ("32768", "INT"), ("NaN", "REAL"),
+                            ("REAL#2", "DINT"), ("16#FF", "BOOL")]:
+            with self.assertRaises(AgentError):
+                parse_scalar(value, kind)

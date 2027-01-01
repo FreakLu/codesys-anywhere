@@ -1,11 +1,12 @@
 # -*- coding: utf-8 -*-
-"""SP15 UI-thread adapter. Only the synthetic WatchSimulation fixture is supported."""
+"""SP15 UI-thread adapter. Support the fixed fixture or locally selected simulation data."""
 import hashlib
 import os
 import uuid
 
+from .watch_symbols import discover, parse_scalar
 from .bridge_core import _bind_sp15_applications
-from .read_grant import Identity, Observation, _require, _text
+from .read_grant import Identity, Observation, _require
 from .xml_compat import normalize_guid
 
 NAMES = ("Main.caSimEnable", "Main.caSimCounter", "Main.caSimWave",
@@ -21,25 +22,13 @@ def _digest(text):
 
 
 def _scalar(raw, index):
-    # SP15 supplies Unicode strings. Never coerce localized diagnostics to
-    # IronPython's default byte encoding or treat them as values.
-    _require(isinstance(raw, _text), "INVALID_SAMPLE")
-    value = raw.strip().upper()
-    _require(all(ord(ch) < 128 for ch in value), "NON_ASCII_SAMPLE")
-    expected = ("BOOL", "DINT", "REAL", "BOOL", "BOOL")[index]
-    if "#" in value:
-        prefix, value = value.split("#", 1)
-        _require(prefix == expected, "INVALID_SAMPLE")
-    if expected == "BOOL":
-        _require(value in ("TRUE", "FALSE", "0", "1"), "INVALID_SAMPLE")
-        return value in ("TRUE", "1")
-    number = float(value) if expected == "REAL" else int(value)
-    _require(0 <= number <= (100 if expected == "REAL" else 999999), "INVALID_SAMPLE")
+    number = parse_scalar(raw, ("BOOL", "DINT", "REAL", "BOOL", "BOOL")[index])
+    _require(0 <= number <= (100 if index == 2 else 999999), "INVALID_SAMPLE")
     return number
 
 
 class SimulationReader(object):
-    def __init__(self, bridge):
+    def __init__(self, bridge, project_watch=False):
         import System
         self.system = System
         self.bridge = bridge
@@ -48,7 +37,15 @@ class SimulationReader(object):
         self.generation = str(uuid.uuid4())
         self.query, self.contract = _bind_sp15_applications()
         self.device_type = self.contract.Assembly.GetType("_3S.CoDeSys.Core.Online.IOnlineDevice15")
-        self.path = os.path.normcase(os.path.join(bridge.workspace_root, "WatchSimulation.project"))
+        self.selected = None
+        self.names = NAMES
+        self.program = EXPECTED[1]
+        if project_watch:
+            path = bridge._require_open_project().path
+            _require(path and os.path.isabs(path) and path.lower().endswith(".project"), "PROJECT_REQUIRED")
+            self.path = os.path.normcase(os.path.abspath(path))
+        else:
+            self.path = os.path.normcase(os.path.join(bridge.workspace_root, "WatchSimulation.project"))
         project = bridge._require_open_project(self.path)
         self.app = project.active_application
         self.active = normalize_guid(self.app.guid)
@@ -56,12 +53,36 @@ class SimulationReader(object):
                    if any(normalize_guid(c.guid) == self.active for c in d.get_children(True))]
         _require(len(devices) == 1, "AMBIGUOUS_DEVICE")
         self.device = devices[0]
+        if project_watch:
+            self._choose(project)
+            return
         mains = [o for o in self.app.get_children(True) if o.get_name() == "Main"
                  and normalize_guid(o.type) == "6f9dac99-8de1-4efc-8465-68ac443b7d08"]
         _require(len(mains) == 1, "AMBIGUOUS_PROGRAM")
         self.main = mains[0]
 
-    def observe(self):
+    def _choose(self, project):
+        from .watch_picker import pick_signals
+        self._check_session()
+        items = discover(self.app)
+        _require(items, "NO_SIMPLE_SIGNALS")
+        selected = pick_signals(items, project.path, self.app.get_name(),
+                                os.path.dirname(os.path.dirname(self.bridge.workspace_root)))
+        _require(selected, "SELECTION_CANCELLED")
+        self._check_session()
+        current = dict((i.name, (i.kind, normalize_guid(i.owner.guid))) for i in discover(self.app))
+        _require(all(current.get(i.name) == (i.kind, normalize_guid(i.owner.guid))
+                     for i in selected), "DECLARATION_CHANGED")
+        self.selected = tuple(selected)
+        self.names = tuple(item.name for item in selected)
+        self.owners = dict((normalize_guid(i.owner.guid), i.owner) for i in selected)
+        self.program = self._program_stamp()
+
+    def _program_stamp(self):
+        return _digest(u"\n".join(key + ":" + _digest(self.owners[key].textual_declaration.text)
+                                  for key in sorted(self.owners)))
+
+    def _check_session(self):
         project = self.bridge._require_open_project(self.path)
         _require(os.path.normcase(os.path.abspath(project.path)) == self.path and
                  normalize_guid(project.active_application.guid) == self.active and
@@ -78,8 +99,6 @@ class SimulationReader(object):
                  "IDENTITY_UNVERIFIED")
         _require(self.app.is_uptodate is True and str(get("ApplicationState")).lower() == "run",
                  "PROGRAM_NOT_RUNNING_OR_STALE")
-        sections = (self.main.textual_declaration.text, self.main.textual_implementation.text)
-        _require(tuple(_digest(t) for t in sections) == EXPECTED, "UNVERIFIED_PROGRAM")
         device = get("OnlineDevice")
         _require(self.device_type.IsInstanceOfType(device), "MONITOR_STATE_UNKNOWN")
         suspended, interval = [self.device_type.GetProperty(k).GetValue(device, None)
@@ -91,18 +110,28 @@ class SimulationReader(object):
             self.native, self.stamp = current, stamp
         _require(self.system.Object.ReferenceEquals(self.native, current) and stamp == self.stamp,
                  "IDENTITY_CHANGED")
+
+    def observe(self):
+        self._check_session()
+        if self.selected is None:
+            sections = (self.main.textual_declaration.text, self.main.textual_implementation.text)
+            _require(tuple(_digest(t) for t in sections) == EXPECTED, "UNVERIFIED_PROGRAM")
+        else:
+            _require(self._program_stamp() == self.program, "DECLARATION_CHANGED")
         identity = Identity(self.path, normalize_guid(self.device.guid), self.active,
-                            self.generation, EXPECTED[1])
-        return Observation(identity, True, True, 1, True, dict.fromkeys(NAMES, "data"))
+                            self.generation, self.program)
+        return Observation(identity, True, True, 1, True, dict.fromkeys(self.names, "data"))
 
     def read(self, names):
-        _require(tuple(names) == NAMES, "GRANT_SCOPE_MISMATCH")
+        _require(tuple(names) == self.names, "GRANT_SCOPE_MISMATCH")
         if self.handle is None:
             self.handle = self.bridge.online.create_online_application(self.app)
             self.observe()
         _require(self.handle.is_logged_in is True, "LOGIN_LOST")
         raw = list(self.handle.read_values(self.system.Array[self.system.String](names)))
         _require(len(raw) == len(names), "INVALID_BATCH")
+        if self.selected is not None:
+            return dict((s.name, parse_scalar(v, s.kind)) for s, v in zip(self.selected, raw))
         return dict((name, _scalar(raw[i], i)) for i, name in enumerate(names))
 
     def close(self):

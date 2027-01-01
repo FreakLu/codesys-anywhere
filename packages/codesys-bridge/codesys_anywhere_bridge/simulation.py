@@ -7,12 +7,13 @@ import uuid
 from .bridge_core import AgentError, CodesysBridge, atomic_write_json
 from .capture import Capture
 from .read_grant import ReadGrant, _require
-from .sp15_reader import SimulationReader, NAMES
+from .sp15_reader import SimulationReader
 
 
 class SimulationJob(object):
     def __init__(self, reader, clock):
         self.reader = reader
+        self.names = reader.names
         self.clock = clock
         self.arm = str(uuid.uuid4())
         self.job_id = None
@@ -22,7 +23,7 @@ class SimulationJob(object):
         self.delivered = False
         observed = reader.observe()
         self.armed_at = clock()
-        self.grant = ReadGrant(observed, NAMES, "capture", self.armed_at, 60000)
+        self.grant = ReadGrant(observed, self.names, "capture", self.armed_at, 60000)
 
     def close(self):
         if self.closed:
@@ -40,7 +41,7 @@ class SimulationJob(object):
     def start_local(self):
         """Only the IDE entry point can start sampling. Prime inside ScriptEngine."""
         _require(not self.closed and self.task is None, "GRANT_UNAVAILABLE")
-        self.task = Capture(self.grant, NAMES, 10000, 250, self.clock,
+        self.task = Capture(self.grant, self.names, 10000, 250, self.clock,
                             self.reader.observe, self.reader.read)
         self.tick()
 
@@ -56,7 +57,10 @@ class SimulationJob(object):
             _require(params == {"arm": self.arm}, "GRANT_SCOPE_MISMATCH")
             _require(0 <= self.clock() - self.armed_at < 45000, "GRANT_EXPIRED")
             self.job_id = str(uuid.uuid4())
-            return {"jobId": self.job_id}
+            response = {"jobId": self.job_id}
+            if self.reader.selected is not None:
+                response["signals"] = [{"name": i.name, "kind": i.kind} for i in self.reader.selected]
+            return response
         _require(action in ("poll_simulation", "cancel_simulation"), "UNKNOWN_ACTION")
         _require(self.task is not None and params == {"jobId": self.job_id}, "UNKNOWN_CAPTURE")
         if action == "cancel_simulation":
@@ -72,9 +76,9 @@ class SimulationJob(object):
 class SimulationBridge(CodesysBridge):
     """No normal project actions, automatic login or project switches on this queue."""
 
-    def arm(self, clock):
+    def arm(self, clock, project_watch=False):
         _require(self._write_compatible() and self.system.ui_present is True, "SP15_UI_REQUIRED")
-        self.job = SimulationJob(SimulationReader(self), clock)
+        self.job = SimulationJob(SimulationReader(self, project_watch), clock)
         self.next_beat = 0
         self.clock = clock
 
@@ -106,7 +110,7 @@ class SimulationBridge(CodesysBridge):
                 "timestamp": int(time.time() * 1000)}
 
 
-def arm_simulation(folder, projects, system, online):
+def arm_simulation(folder, projects, system, online, project_watch=False):
     """Call only from the local IDE. Start one capture and allow 45 s for a client to claim it."""
     import clr
     import System
@@ -123,7 +127,7 @@ def arm_simulation(folder, projects, system, online):
         return int(watch.ElapsedMilliseconds)
 
     bridge = SimulationBridge(folder, projects, system, online)
-    bridge.arm(clock)
+    bridge.arm(clock, project_watch)
     timer = Timer()
     timer.Interval = 50
     state = {"busy": False, "stop": bridge.job.armed_at + 45000}
