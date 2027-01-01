@@ -58,6 +58,14 @@ it('keeps Watch and replay separate from the project selector and displays a ver
   expect(offline).toMatch(/data-command="simulationDownload"[^>]*><svg/);
   expect(offline).toContain('aria-controls="loginOptions"');
   expect(offline).toContain('Log in without download');
+  const dirty=renderTelemetryHtml({...base,dirty:1,heartbeat:{...hb,plcOnline:false,simulationState:'ready'}});
+  expect(dirty).toContain('>Logged out</span>');
+  expect(dirty).toContain('Unsaved ST');
+  expect(dirty).toContain('class="hint">Save local ST buffers first.');
+  expect(dirty).toMatch(/data-command="simulationDownload"[^>]*disabled/);
+  expect(dirty).toMatch(/data-command="liveWatch"[^>]*disabled/);
+  expect(dirty).not.toContain('data-command="simulationLogout"');
+  expect(unknown).not.toContain('>Logged out</span>');
   expect(live).not.toContain('data-command="simulationDownload"');
   for (const change of [{simulationState:null},{projectDirty:true},{plcOnline:null},{writeCompatible:false}]) {
     const blocked=renderTelemetryHtml({...base,heartbeat:{...hb,simulationState:'ready',...change}});

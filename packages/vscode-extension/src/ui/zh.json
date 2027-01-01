@@ -530,6 +530,7 @@
   "Find ST object": "搜索 ST 对象",
   "Open the project to see ST objects.": "打开工程后显示 ST 对象。",
   "No build results yet.": "暂无编译记录。",
+  "Logged out": "已登出",
   "Save local ST buffers first.": "请先保存 ST 文件再重试。",
   "Start .codesys-anywhere/bridge/start_codesys_daemon.bat in Windows, then reconnect.": "请在 Windows 运行 .codesys-anywhere/bridge/start_codesys_daemon.bat 后重新连接。",
   "Deleted in VS Code, edited in CODESYS": "VS Code 已删除，CODESYS 有修改",

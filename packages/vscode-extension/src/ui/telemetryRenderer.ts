@@ -232,8 +232,9 @@ function project(snap:TelemetryViewSnapshot) {
     ['simulationLogin','Log in without download',sessionIssue],
   ];
   const loginButton = control('simulationDownload','download','Log in',sessionIssue || tr(loginActions[0][1]),!sessionEnabled,emphasizeSession);
+  const loggedOut = !snap.mismatch && h?.projectOpen && h.plcOnline===false && state==='ready';
   const recovery = !working && h?.projectOpen && !online &&
-    (connectionIssue || (supports && state!=='ready' && sessionIssue));
+    (connectionIssue || (supports && sessionIssue));
   const visibleHint = hint && !(simulation && !pause && !conflicts.length && s.syncState!=='error') ? hint : recovery;
   const notice = simulation && sync.label.startsWith('PLC-LOCKED')
     ? tr('Writes paused') + (s.queuedRelPaths.length ? ' · '+s.queuedRelPaths.length+' '+tr('pending') : '') : activity;
@@ -268,7 +269,7 @@ function project(snap:TelemetryViewSnapshot) {
   </div>
   <div class="debugBar" role="group" aria-label="${tr('Online debugging')}">
     <span class="mode ${simulation?'live':''}" data-state="${esc(state)}">${simulation ?
-      (state==='run'?'RUN':state==='stop'?'STOP':tr('Online')) : tr('Debug')}</span>
+      (state==='run'?'RUN':state==='stop'?'STOP':tr('Online')) : loggedOut ? tr('Logged out') : tr('Debug')}</span>
     ${control('liveWatch','watch','Watch',canWatch ? tr('Live Watch') : sessionIssue || tr('Run the simulation to monitor variables.'),!canWatch,!!online)}
     ${control('watchReplay','replay','Replay',tr('Replay Watch recording'),false)}
   </div>`;

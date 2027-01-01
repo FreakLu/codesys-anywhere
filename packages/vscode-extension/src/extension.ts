@@ -1055,6 +1055,11 @@ export function activate(context: vscode.ExtensionContext): void {
     if (hb) {
       if (lastSeen !== engine) output.appendLine('[CODESYS] ' + tr('Bridge connected'));
       lastSeen=engine;
+      if (lastButton==='logout' && hb.plcOnline===false && hb.projectOpen && !mismatch(engine,hb)) {
+        // A logout in CODESYS has no corresponding VS Code command callback.
+        closeLiveWatch();
+        output.appendLine('[CODESYS] ' + tr('Logged out'));
+      }
       lastButton=hb.plcOnline===true && !mismatch(engine,hb) && ['run','stop','online'].includes(hb.simulationState||'') ? 'logout' : 'login';
       clearTimeout(retry);
       retry=undefined;
@@ -1189,7 +1194,10 @@ export function activate(context: vscode.ExtensionContext): void {
       refreshAllUi(true);
     }
   }, 2500);
-  context.subscriptions.push({ dispose: () => clearInterval(uiPollTimer) });
+  context.subscriptions.push({ dispose: () => clearInterval(uiPollTimer) },
+    vscode.window.onDidChangeWindowState(({focused}) => {
+      if (focused && engine && !sessionAction) refreshAllUi(true);
+    }));
 
   // Hook save & file watcher events
   const handlePossibleStChange = (uri: vscode.Uri): void => {
