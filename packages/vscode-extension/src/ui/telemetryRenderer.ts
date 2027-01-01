@@ -23,7 +23,7 @@ export interface TelemetryViewSnapshot {
   dirty?: number;
   mismatch?: boolean;
   draftHint?: string;
-  activity?: {label:string; since:number};
+  activity?: {label:string; since:number; pendingLink?:boolean; button?:'login'|'logout'};
   checking?:boolean;
   connecting?: boolean;
   objectCount: number;
@@ -155,18 +155,19 @@ function project(snap:TelemetryViewSnapshot) {
     : !s.baseCommitSha ? tr('Not initialized') : tr('Local files');
   const syncText = sync.label==='OFFLINE' ? tr(s.baseCommitSha?'Offline editing':'Not initialized')
     : translateStatus(sync.label);
-  const connection = translateStatus(bridge.label);
+  const pendingLink = !!(snap.activity?.pendingLink || snap.connecting || snap.checking);
+  const connection = pendingLink ? snap.activity?.label || tr('Checking connection…') : translateStatus(bridge.label);
   const linkLabel = 'VS Code · '+local+' ↔ CODESYS · '+connection;
   const urgent = sync.tone==='orange' || sync.tone==='rose';
   const activity = snap.checking ? tr("Checking connection…") : !h && sync.label!=='OFFLINE' || bridge.label==='MOCK' ? connection+' · '+syncText
     : snap.dirty && !urgent && sync.label!=='SYNCING' ? local : syncText;
-  const healthy = bridge.label==='ONLINE' && h?.projectOpen && config.projectFile && !snap.mismatch &&
+  const healthy = !pendingLink && bridge.label==='ONLINE' && h?.projectOpen && config.projectFile && !snap.mismatch &&
     (sync.tone==='emerald' || sync.tone==='cyan' || sync.tone==='amber');
   const syncing = !!healthy && sync.label==='SYNCING' && !snap.building;
   const tone = snap.dirty && !urgent && sync.label!=='SYNCING' ? 'amber' : sync.tone;
   // Online, one sync tone drives the whole link. Offline, keep local edits distinct from the absent peer.
-  const remoteTone = h ? tone : snap.connecting || snap.checking || snap.activity ? 'cyan' : 'disconnected';
-  const localTone = h || tone!=='standby' ? tone : s.baseCommitSha ? 'local' : 'standby';
+  const remoteTone = pendingLink ? 'cyan' : h ? tone : 'disconnected';
+  const localTone = pendingLink ? 'cyan' : h || tone!=='standby' ? tone : s.baseCommitSha ? 'local' : 'standby';
   const switchLabel = tr(config.projectFile?'Switch project':'Choose project');
   const pause=s.gitPause;
   const hints={
@@ -185,9 +186,13 @@ function project(snap:TelemetryViewSnapshot) {
     : snap.mismatch ? tr('Check the open project in Windows.') :
       s.syncState==='error' ? tr('Sync stopped. Check the log before retrying.') :
       h?.projectOpen && h.plcOnline!==false ? tr('Writes paused. Check PLC status in CODESYS.') : '';
-  const state = h?.simulationState;
+  // Keep intermediate samples from changing the webview template mid-command.
+  // A template change reloads the entire sidebar, including the command buttons.
+  const state = snap.activity?.button ? undefined : h?.simulationState;
   const simulation = !snap.mismatch && h?.plcOnline === true && (state==='run'||state==='stop'||state==='online');
-  const online = h?.plcOnline === true;
+  // Only the disabled button keeps its layout. All permissions use the live sample.
+  const showLogout = snap.activity?.button ? snap.activity.button==='logout' : simulation;
+  const online = !snap.activity?.button && h?.plcOnline === true;
   const connectionIssue = working ? snap.activity?.label || tr('Wait for the current operation to finish.')
     : !config.projectFile || !h?.projectOpen ? tr('Connect the workspace first.')
     : snap.mismatch ? tr('Check the open project in Windows.')
@@ -239,14 +244,14 @@ function project(snap:TelemetryViewSnapshot) {
     ${s.lastBuildAt || s.buildErrors || s.buildWarnings ? `<button class="build ${build.tone}" data-command="problems"
       title="${esc([buildInfo,s.lastBuildAt].filter(Boolean).join(' · '))}">${esc(translateStatus(build.label))}</button>` : ''}
   </div>
-  <div class="channel ${working?'working':''} ${!h?'offline':''}" role="group" aria-label="${esc(linkLabel)}" title="${esc(linkLabel)}">
+  <div class="channel ${working?'working':''} ${pendingLink?'pending':!h?'offline':''}" role="group" aria-label="${esc(linkLabel)}" title="${esc(linkLabel)}">
     <span class="endpoint">${editorMark}VS Code</span>
-    <div class="track ${h?tone:'standby'}" aria-hidden="true">
+    <div class="track ${pendingLink?'cyan':h?tone:'standby'}" aria-hidden="true">
       <i class="light ${localTone} lit"></i>
       <div class="wire">${healthy?'<i class="signal"></i>':''}</div>
-      <i class="light ${remoteTone} ${h?'lit':''}"></i>
+      <i class="light ${remoteTone} ${h||pendingLink?'lit':''}"></i>
     </div>
-    <span class="endpoint">${bridgeMark(remoteTone,syncing || !!stage)}CODESYS</span>
+    <span class="endpoint">${bridgeMark(remoteTone,pendingLink || syncing || !!stage)}CODESYS</span>
   </div>
   ${stage ? `<div class="progress" role="status" title="${esc(stage.label)}"><span>${esc(stage.label)}</span><time data-start="${stage.since}"></time>
     <button data-command="showOutput" title="${tr('View log')}" aria-label="${tr('View log')}">${mark('log')}</button></div>`
@@ -258,7 +263,7 @@ function project(snap:TelemetryViewSnapshot) {
       ${contextAction ? control(cmd,'next',buildLabel,tr(label),false,!emphasizeSession && !online)
         : pause ? buildButton : splitButton('buildOptions','Build options',buildButton,buildActions,!emphasizeSession && !online)}
     </div>
-    ${simulation ? control('simulationLogout','leave','Log out',sessionIssue || tr('Log out of simulation'),!sessionEnabled)
+    ${showLogout ? control('simulationLogout','leave','Log out',sessionIssue || tr('Log out of simulation'),!sessionEnabled)
       : splitButton('loginOptions','Login options',loginButton,loginActions,emphasizeSession)}
   </div>
   <div class="debugBar" role="group" aria-label="${tr('Online debugging')}">
@@ -368,7 +373,7 @@ export function renderTelemetryHtml(snap:TelemetryViewSnapshot):string {
   .status,.hint{text-align:center;font-size:.86em;line-height:1.45}
   .status .statusGlyph{height:12px;width:12px}
   .progress button svg{width:14px;height:14px}
-  .status{min-height:19px}
+  .status{min-height:23px;align-content:center}
   .hint{margin:2px 0;color:var(--vscode-foreground)}
   .standby{color:var(--vscode-descriptionForeground)}
   .emerald{color:var(--vscode-testing-iconPassed,#4bb787)}

@@ -4,6 +4,29 @@ import { AgentHeartbeat, BridgeStatusReport, inspectBridgeStatus } from '@codesy
 
 export const BRIDGE_DISK_STAT_INTERVAL_MS = 10_000;
 
+export interface ProjectWait {
+  since:number;
+  candidate?: {pid:number; timestamp:number; path:string};
+}
+
+// Presentation only. Opening a project can block the IDE's heartbeat timer.
+// A second, newer sample distinguishes a settled project from an early pulse.
+export function nextProjectWait(wait:ProjectWait|undefined, hb:AgentHeartbeat|null, now:number):ProjectWait|undefined {
+  if(!wait && !hb?.projectActivity) return undefined;
+  const since=wait?.since ?? now;
+  if(now-since>=180000) return undefined;
+  if(!hb?.projectOpen || hb.projectActivity) return {since};
+  const prev=wait?.candidate;
+  if(prev && prev.pid===hb.pid && prev.path===hb.openProjectPath && hb.timestamp>prev.timestamp) return undefined;
+  return {since,candidate:{pid:hb.pid,timestamp:hb.timestamp,path:hb.openProjectPath}};
+}
+
+export function confirmsSession(before:AgentHeartbeat, hb:AgentHeartbeat|null, logout:boolean):boolean {
+  return !!hb && hb.pid===before.pid && hb.timestamp>before.timestamp && hb.projectOpen &&
+    hb.openProjectPath===before.openProjectPath && hb.projectSaveStamp===before.projectSaveStamp &&
+    (logout ? hb.plcOnline===false && hb.simulationState==='ready' : hb.plcOnline===true && hb.simulationState==='run');
+}
+
 export interface BridgeRefreshTrackerState {
   lastHbSig: string;
   lastDiskStamp: string;

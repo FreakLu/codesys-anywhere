@@ -2,7 +2,7 @@ import {analyze} from '@codesys-anywhere/agent-tools/dist/analysis';
 import {safeFile,safeSourceRoot} from '@codesys-anywhere/core';
 import {analysisHtml,requestFor,Page,Query} from './ui/analysis';
 import {gitHelp} from './gitHelp';
-import {createBridgeRefreshTrackerState, evaluateBridgeRefresh} from './bridgeRefresh';
+import {createBridgeRefreshTrackerState, evaluateBridgeRefresh, nextProjectWait, ProjectWait} from './bridgeRefresh';
 import {sidebar,sidebarCommands,sidebarCss,sidebarScript} from './sidebar';
 import {newObject} from './newObject';
 import {identity,digest,draftStatus} from './draft';
@@ -41,7 +41,7 @@ import {
 } from '@codesys-anywhere/core';
 import { formatStatusBarPills } from './ui/statusFormatter';
 import { ObjectTreeNode, buildObjectTreeNodes } from './ui/objectTreeModel';
-import { renderTelemetryHtml } from './ui/telemetryRenderer';
+import { renderTelemetryHtml, TelemetryViewSnapshot } from './ui/telemetryRenderer';
 
 
 let connecting = false;
@@ -49,9 +49,8 @@ let settingUp = false;
 let verifying = false;
 let launching = false;
 let opening = false;
-let sessionAction = '';
-let activity: {label:string; since:number} | undefined;
-let initialWait = 0;
+let sessionAction: {label:string; button:'login'|'logout'} | undefined;
+let activity: TelemetryViewSnapshot['activity'];
 let creating = false;
 let upgradingBridge = false;
 function mismatch(engine:ThreeWaySyncEngine,hb=engine.transport.getHeartbeat()) {
@@ -568,12 +567,15 @@ export function activate(context: vscode.ExtensionContext): void {
 
   async function runSession(mode:'connect'|'disconnect'|'replace') {
     if (sessionAction) return;
-    sessionAction = tr(mode==='disconnect' ? 'Logging out…' : mode==='replace' ? 'Downloading simulation…' : 'Logging in…');
+    sessionAction = {
+      button:mode==='disconnect' ? 'logout' : 'login',
+      label:tr(mode==='disconnect' ? 'Logging out…' : mode==='replace' ? 'Downloading simulation…' : 'Logging in…'),
+    };
     try {
       refreshAllUi();
       await simulationSession(engine, mode, getDirtyBufferRelPaths().size > 0, output);
     } finally {
-      sessionAction = '';
+      sessionAction = undefined;
       refreshAllUi();
     }
   }
@@ -869,7 +871,10 @@ export function activate(context: vscode.ExtensionContext): void {
   let shown:boolean|undefined;
   let lastSeen:ThreeWaySyncEngine|undefined;
   let retry:ReturnType<typeof setTimeout>|undefined;
-  context.subscriptions.push({dispose:()=>clearTimeout(retry)});
+  let projectWait:ProjectWait|undefined;
+  let settle:ReturnType<typeof setTimeout>|undefined;
+  let lastButton:'login'|'logout'|undefined;
+  context.subscriptions.push({dispose:()=>{clearTimeout(retry); clearTimeout(settle);}});
   const refreshAllUi = (isBackgroundPoll = false): void => {
     const ws = getWorkspaceRoot();
     const configured = isWorkspaceConfigured();
@@ -895,46 +900,48 @@ export function activate(context: vscode.ExtensionContext): void {
       return;
     }
     void history.refresh();
-    const state = displayState(engine);
-    // A shared-folder rename can briefly hide the heartbeat. Confirm once without retaining PLC state.
+    // Read once so progress, controls and status bar describe the same sample.
     const hb = engine.transport.getHeartbeat();
+    const state = displayState(engine,hb);
+    const now=Date.now();
+    const previousWait=projectWait;
+    projectWait=nextProjectWait(projectWait,hb,now);
+    if(projectWait?.candidate && !previousWait?.candidate) {
+      clearTimeout(settle);
+      settle=setTimeout(()=>refreshAllUi(true),350);
+    }
+    if(previousWait && !projectWait && !hb) {
+      void vscode.window.showWarningMessage(tr('Bridge did not respond within 3 minutes. Check Windows dialogs, then choose Connect Workspace again.'));
+    }
     if (hb) {
       if (lastSeen !== engine) output.appendLine('[CODESYS] ' + tr('Bridge connected'));
       lastSeen=engine;
+      lastButton=hb.plcOnline===true && !mismatch(engine,hb) && ['run','stop','online'].includes(hb.simulationState||'') ? 'logout' : 'login';
       clearTimeout(retry);
       retry=undefined;
-    } else if (lastSeen===engine && !retry) {
+    } else if (lastSeen===engine && !retry && !projectWait && !sessionAction && !connecting && !opening && !launching) {
       retry=setTimeout(()=>{ retry=undefined; lastSeen=undefined; refreshAllUi(true); },650);
     }
     const checking=!hb && lastSeen===engine && !!retry;
-    if (hb || connecting || launching) initialWait = 0;
-    const waiting = !hb && initialWait > 0 && Date.now() - initialWait < 180000;
-    const label = sessionAction || (hb?.projectActivity === 'libraries' ? tr('Loading project libraries…')
+    const waiting=!!projectWait || opening || connecting || launching;
+    const button=sessionAction?.button ?? (checking ? lastButton : undefined);
+    const label = sessionAction?.label || (hb?.projectActivity === 'libraries' ? tr('Loading project libraries…')
       : hb?.projectActivity === 'opening' ? tr('Opening project…')
-      : !hb && (launching || connecting || waiting) ? tr('Waiting for CODESYS…')
-      : checking ? tr('Checking connection…')
+      : waiting && !hb?.projectOpen ? tr('Waiting for CODESYS…')
+      : projectWait?.candidate || checking ? tr('Checking connection…')
       : engine.building ? tr('Building…')
       : state.syncState === 'syncing' && hb ? tr('Syncing…')
       : opening || connecting ? tr('Opening project and checking ST…')
       : verifying ? tr('Checking working copy…') : '');
-    if (initialWait && !waiting) {
-      initialWait = 0;
-      void vscode.window.showWarningMessage(tr('Bridge did not respond within 3 minutes. Check Windows dialogs, then choose Connect Workspace again.'));
-    }
-    if (label !== (activity?.label || '')) {
-      if (label) {
-        activity = {label, since:activity?.since ?? (waiting ? initialWait : Date.now())};
-        output.appendLine('[CODESYS] ' + label);
-      } else {
-        activity = undefined;
-      }
-    }
+    if(label && label!==activity?.label) output.appendLine('[CODESYS] ' + label);
+    activity=label ? {label,since:activity?.since ?? projectWait?.since ?? now,
+      pendingLink:waiting || checking || !!sessionAction,button} : undefined;
     frame={engine,state,hb,checking};
     try {
-    const pills = formatStatusBarPills(configured, state, hb, engine.building, connecting||launching||checking||waiting,mismatch(engine,hb));
+    const pills = formatStatusBarPills(configured, state, hb, engine.building, checking||waiting,mismatch(engine,hb));
 
     syncStatusBar.text = activity ? '$(sync~spin) CDS · '+activity.label : pills.syncText;
-    syncStatusBar.tooltip = pills.syncTooltip;
+    syncStatusBar.tooltip = activity?.label || pills.syncTooltip;
     syncStatusBar.command = state.gitPause?.reason==='conflict' ? 'workbench.view.scm' : Object.keys(state.conflicts).length ? 'codesysAnywhere.review' : !configured ? 'codesysAnywhere.getStarted' :
       (!hb?.projectOpen || !state.baseCommitSha) ? 'codesysAnywhere.connect' : 'codesysAnywhere.syncNow';
     syncStatusBar.backgroundColor =
@@ -990,7 +997,13 @@ export function activate(context: vscode.ExtensionContext): void {
     }
     resetBridgeRefreshState();
     activity = undefined;
-    initialWait = 0;
+    projectWait = undefined;
+    clearTimeout(retry);
+    clearTimeout(settle);
+    retry=undefined;
+    settle=undefined;
+    lastSeen=undefined;
+    lastButton=undefined;
     const ws = getWorkspaceRoot();
     if (!ws) {
       engine = null;
@@ -1003,7 +1016,7 @@ export function activate(context: vscode.ExtensionContext): void {
     // affects presentation only and never substitutes for a live heartbeat.
     try {
       const stamp = fs.statSync(path.join(engine.transport.transportRoot,'ide-launch')).mtimeMs;
-      if (stamp <= Date.now() && Date.now()-stamp < 180000) initialWait = Math.floor(stamp);
+      if (stamp <= Date.now() && Date.now()-stamp < 180000) projectWait = {since:Math.floor(stamp)};
     } catch { /* no pending external launch */ }
     engine.onStateChanged(() => refreshAllUi());
     scheduler = new AutoSyncScheduler(engine, {
@@ -1316,6 +1329,7 @@ export function activate(context: vscode.ExtensionContext): void {
         refreshAllUi();
         void vscode.window.showInformationMessage(tr('Connected to ') + target + tr('. Edit the ST files in src.'));
       } catch (err) {
+        projectWait=undefined;
         void vscode.window.showErrorMessage(tr('Connect stopped. ') + recovery(err));
       } finally { connecting = false; refreshAllUi(); }
     }),
@@ -1447,6 +1461,7 @@ export function activate(context: vscode.ExtensionContext): void {
         );
         refreshAllUi();
       } catch (err) {
+        projectWait=undefined;
         void vscode.window.showErrorMessage(tr('Open Project failed')+' · '+recovery(err));
       } finally { opening = false; refreshAllUi(); }
     }),

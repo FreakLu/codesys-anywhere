@@ -1,6 +1,7 @@
 import * as vscode from 'vscode';
 import {ThreeWaySyncEngine, evaluateHeartbeatProtocol} from '@codesys-anywhere/core';
 import {tr} from './ui/language';
+import {confirmsSession} from './bridgeRefresh';
 
 type Operation = 'connect' | 'replace' | 'disconnect';
 interface SessionReport {
@@ -69,6 +70,18 @@ export async function simulationSession(engine: ThreeWaySyncEngine | null, mode:
         stage = report.stage;
         detail = report.detail || report.messages.find(m => /error/i.test(m.severity))?.text || '';
         throw Error(report.code || 'SIMULATION_UNAVAILABLE');
+      }
+      // A shared drive may expose the reply before the new heartbeat. Keep
+      // the command disabled while confirming it, without sending it again.
+      const deadline=Date.now()+3000;
+      while(!confirmsSession(beat,queue.getHeartbeat(3000),mode==='disconnect')) {
+        if(Date.now()>=deadline) {
+          const message=tr('Simulation command succeeded. State not confirmed. Check CODESYS before retrying.');
+          output.appendLine('[SP15] '+message);
+          void vscode.window.showWarningMessage(message);
+          return;
+        }
+        await new Promise(resolve=>setTimeout(resolve,120));
       }
       const result = tr(mode === 'disconnect' ? 'Simulation logged out' : 'Simulation is running');
       output.appendLine('[SP15] ' + result);

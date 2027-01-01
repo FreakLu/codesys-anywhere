@@ -106,7 +106,7 @@ it('lights only live endpoints and respects reduced motion',()=>{
   expect(offline).toContain('class="light disconnected "');
   expect(offline).toContain('Offline editing');
   const connecting=renderTelemetryHtml({...base,heartbeat:null,connecting:true});
-  expect(connecting).toContain('class="channel working offline"');
+  expect(connecting).toContain('class="channel working pending"');
   expect(connecting).toContain('prefers-reduced-motion:no-preference');
   expect(renderTelemetryHtml(base).match(/light emerald lit/g)).toHaveLength(2);
 });
@@ -222,7 +222,51 @@ it('blocks writes and falls back to Check environment when Bridge protocol is in
   expect(html).toMatch(/data-command="syncNow"[^>]*disabled/);
 });
 
-import { createBridgeRefreshTrackerState, evaluateBridgeRefresh } from '../src/bridgeRefresh';
+import {createBridgeRefreshTrackerState, evaluateBridgeRefresh, nextProjectWait, confirmsSession} from '../src/bridgeRefresh';
+
+it('waits through an empty IDE and library heartbeat gaps, but expires on a real disconnect',()=>{
+  const started={since:1000};
+  const early={...heartbeat,pid:5,projectOpen:false,timestamp:2};
+  const loading={...early,projectOpen:true,projectActivity:'libraries' as const};
+  expect(nextProjectWait(started,early,2000)).toEqual(started);
+  expect(nextProjectWait(started,loading,3000)).toEqual(started);
+  expect(nextProjectWait(started,null,20000)).toEqual(started);
+  const ready={...early,projectOpen:true,timestamp:21};
+  const candidate=nextProjectWait(started,ready,21000);
+  expect(nextProjectWait(candidate,ready,21200)).toEqual(candidate);
+  expect(nextProjectWait(candidate,{...ready,timestamp:21.3},21300)).toBeUndefined();
+  expect(nextProjectWait(started,null,181000)).toBeUndefined();
+  expect(nextProjectWait(undefined,null,181000)).toBeUndefined();
+});
+
+it('holds only the disabled session button while waiting for a new, matching heartbeat',()=>{
+  const idle={...heartbeat,pid:8,timestamp:1,simulationState:'ready' as const,projectSaveStamp:'abc'};
+  const run={...idle,timestamp:2,plcOnline:true,simulationState:'run' as const};
+  expect(confirmsSession(idle,null,false)).toBe(false);
+  expect(confirmsSession(idle,{...run,pid:9},false)).toBe(false);
+  expect(confirmsSession(idle,{...run,openProjectPath:'other.project'},false)).toBe(false);
+  expect(confirmsSession(idle,run,false)).toBe(true);
+  expect(confirmsSession(run,idle,true)).toBe(false);
+  expect(confirmsSession(run,{...idle,timestamp:3},true)).toBe(true);
+  const loginViews=new Set<string>();
+  const logoutViews=new Set<string>();
+  for(const hb of [idle,null,run]) {
+    const active={label:'Checking connection…',since:100,pendingLink:true};
+    const enter=renderTelemetryHtml({...base,heartbeat:hb,activity:{...active,button:'login'}});
+    const leave=renderTelemetryHtml({...base,heartbeat:hb,activity:{...active,button:'logout'}});
+    expect(enter).toMatch(/data-command="simulationDownload"[^>]*disabled/);
+    expect(enter).not.toContain('data-command="simulationLogout"');
+    expect(leave).toMatch(/data-command="simulationLogout"[^>]*disabled/);
+    expect(leave).not.toContain('data-command="simulationDownload"');
+    expect(leave).toContain('class="track cyan"');
+    expect(leave).not.toContain('class="centerFace disconnected"');
+    expect(leave).toMatch(/data-command="liveWatch"[^>]*disabled/);
+    loginViews.add(enter);
+    logoutViews.add(leave);
+  }
+  expect(loginViews.size).toBe(1);
+  expect(logoutViews.size).toBe(1);
+});
 it('refreshes Bridge reload notice when another client upgrades disk Bridge, throttles stats, handles transient EIO, and deduplicates popups (P2-7)', () => {
   const tracker = createBridgeRefreshTrackerState();
   let statCalls = 0;
