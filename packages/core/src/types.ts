@@ -134,6 +134,7 @@ export interface EngineRuntimeState {
 }
 
 export interface AgentHeartbeat {
+  simulationArm?: string | null;
   pid: number;
   timestamp: number;
   isoTime: string;
@@ -154,6 +155,9 @@ export interface AgentHeartbeat {
 }
 
 export type AgentAction =
+  | 'capture_simulation'
+  | 'poll_simulation'
+  | 'cancel_simulation'
   | 'ping'
   | 'get_status'
   | 'open_project'

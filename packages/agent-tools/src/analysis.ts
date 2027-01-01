@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import {
+  captureSimulation,
   compareFrames,
   frameCandidates,
   ThreeWaySyncEngine,
@@ -17,6 +18,13 @@ import {
 } from '@codesys-anywhere/core';
 
 const commands = [
+  [
+    'capture-simulation',
+    'capture_simulation',
+    'Use one manual SP15 WatchSimulation authorization to sample five synthetic signals for 10 s. ' +
+      'Save a local .capture.json under .codesys-anywhere/evidence and report statistics and fault observations.',
+    '',
+  ],
   [
     'variables',
     'search_variables',
@@ -118,12 +126,16 @@ const fields: Record<string, object> = {
   'gap-ms': { type: 'integer', minimum: 1 },
 };
 export const analysisTools = commands.map(([command, suffix, description, options]) => {
-  const keys = options.split(' ');
+  const keys = options.split(' ').filter(Boolean);
   const properties: Record<string, object> = {
     workspace: string,
     limit: { type: 'integer', minimum: 1, maximum: 100 },
     offset: { type: 'integer', minimum: 0 },
   };
+  if (command === 'capture-simulation') {
+    delete properties.limit;
+    delete properties.offset;
+  }
   for (const key of keys) {
     const k = key.replace('!', '');
     properties[k] = fields[k] || string;
@@ -193,6 +205,7 @@ export async function analyze(command: string, workspace: string, args: Record<s
     )
       throw Error('Invalid ' + k);
   }
+  if (command === 'capture-simulation') return captureSimulation(workspace);
   const offset = Number(args.offset ?? 0),
     limit = Number(args.limit ?? 25),
     depth = Number(args.depth ?? 3);
