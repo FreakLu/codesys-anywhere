@@ -61,7 +61,7 @@ export function sampleChartHtml(file: string, series: Series[], gapMs: number,
   ${live ? watchStyle : ''}
   </style></head><body><header>
   <h1>${history ? labels('Watch history') : continuous ? labels('Live Watch') : replay ? labels('Watch replay') : live ? labels(project ? 'Project Watch' : 'Simulation Watch') : labels('Offline samples') + ' · ' + esc(file)}</h1>
-  ${history ? '<div class="legend"><span>' + labels('Time since Watch started') + ' · ' + esc(file) + '</span><button id="export">' + labels('Export CSV') + '</button></div>' : ''}
+  ${history ? '<div class="legend"><span>' + labels('Time since Watch started') + ' · ' + esc(file) + '</span><button id="findEvent">' + labels('Find event') + '</button><button id="export">' + labels('Export CSV') + '</button></div>' : ''}
   ${live ? watchMarkup(series.map(s => s.name), project, replay, file, continuous) : ''}
   ${capture && !replay ? '<p>' + labels('Capture') + ' · ' + esc(capture.endReason) + ' · ' +
     capture.elapsedMs + ' / ' + capture.durationMs + ' ms</p>' : ''}
@@ -76,13 +76,30 @@ export function sampleChartHtml(file: string, series: Series[], gapMs: number,
   const gapMs = ${gapMs}, continuous = ${continuous};
   const live = ${live}, replay = ${replay};
   ${chartScript}
-  ${history ? "const host=acquireVsCodeApi();byId('export').onclick=()=>host.postMessage({type:'export'});" : ''}
+  ${history ? historyScript : ''}
   ${live ? 'const ui=' + JSON.stringify({ freeze: tr(replay ? 'Pause replay' : 'Freeze display'),
     resume: tr(replay ? 'Resume replay' : continuous ? 'Back to live' : 'Resume display'),
     frozen: tr('Display frozen · sampling continues'), review: tr('Review pause'),
     range: tr('Range'), mean: tr('Mean'), valid: tr('Valid samples'), frames: tr('Frames'), missed: tr('Missed') }).replace(/</g, '\\u003c') + ';' + watchScript : ''}
   </script></body></html>`;
 }
+
+const historyScript = `
+const host=acquireVsCodeApi();
+for(const id of ['export','findEvent']) byId(id).onclick=()=>host.postMessage({type:id});
+window.addEventListener('message',({data:m})=>{
+  if(m?.type!=='locate' || !tracks[m.lane] || !times.includes(m.time)) return;
+  width=Math.min(full,Math.max(5000,m.to-m.from+2000));
+  left=(m.from+m.to-width)/2;
+  locationTime=m.time;
+  pointerTime=hover=null;
+  render();
+  const lane=tracks[m.lane].canvas.parentElement;
+  const header=document.querySelector('header');
+  if(lane.getBoundingClientRect().top<header.offsetHeight || lane.getBoundingClientRect().bottom>window.innerHeight)
+    window.scrollBy(0,lane.getBoundingClientRect().top-header.offsetHeight-8);
+});
+`;
 
 const chartScript = `
 const byId = id => document.getElementById(id);

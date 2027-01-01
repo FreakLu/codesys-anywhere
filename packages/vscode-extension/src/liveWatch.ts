@@ -1,11 +1,45 @@
 import { writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import * as vscode from 'vscode';
-import { liveWatchSession, WatchRange } from '@codesys-anywhere/core';
+import { liveWatchSession, summarizeSamples, WatchRange } from '@codesys-anywhere/core';
 import { sampleChartHtml } from './ui/sampleChart';
 import { tr } from './ui/language';
 
 type WatchClient = Awaited<ReturnType<typeof liveWatchSession>>;
+
+type HistoryWindow = Awaited<ReturnType<WatchClient['history']>>;
+
+/** Work on the displayed snapshot, even if the live selection has already changed. */
+async function findEvent(snapshot: HistoryWindow) {
+  const title = tr('Find event');
+  const options = snapshot.series.map(series => ({label: series.name, description: series.iecType, series}));
+  const selected = options.length === 1 ? options[0] : await vscode.window.showQuickPick(options, {title});
+  if (!selected) return;
+  const {name, kind, points} = selected.series;
+  const {events, summary} = summarizeSamples(points, kind, snapshot.gapMs);
+  const items = events.reverse().map(event => {
+    const gap = event.kind === 'gap';
+    const from = gap ? event.previousValidMs ?? snapshot.startMs : event.afterMs;
+    const to = gap ? event.nextValidMs ?? snapshot.endExclusiveMs : event.byMs;
+    const label = gap ? tr(event.missing ? 'Missing samples' : 'Sampling delay') :
+      tr(event.kind === 'rising' ? 'Rising edge' : 'Falling edge');
+    return {label, description: from/1000 + ' – ' + to/1000 + ' s', from, to,
+      time: gap ? event.nextValidMs ?? event.previousValidMs ?? points[0].timeMs : event.byMs};
+  });
+  if (summary.numeric) {
+    for (const [label, point] of [[tr('Minimum'), summary.numeric.min], [tr('Maximum'), summary.numeric.max]] as const) {
+      if (point) items.unshift({label: label + ' · ' + point.value, description: point.timeMs/1000 + ' s',
+        from: point.timeMs, to: point.timeMs, time: point.timeMs});
+    }
+  }
+  if (!items.length) {
+    void vscode.window.showInformationMessage(tr('No events in this interval.'));
+    return;
+  }
+  const event = await vscode.window.showQuickPick(items, {title: title + ' · ' + name, matchOnDescription: true});
+  if (event) return {type: 'locate', lane: options.indexOf(selected), time: event.time,
+    from: event.from, to: event.to};
+}
 
 async function reviewHistory(client: WatchClient, workspace: string, signal: AbortSignal, paused?: WatchRange) {
   const duration = paused ? {seconds: 1800} : await vscode.window.showQuickPick([1, 5, 15, 30].map(minutes => ({
@@ -24,8 +58,13 @@ async function reviewHistory(client: WatchClient, workspace: string, signal: Abo
   const range = window.startMs/1000 + ' – ' + window.endExclusiveMs/1000 + ' s · ' +
     tr('Missed') + ' ' + window.missedSlots;
   view.webview.onDidReceiveMessage(async event => {
-    if (event?.type !== 'export') return;
     try {
+      if (event?.type === 'findEvent') {
+        const target = await findEvent(window);
+        if (target && view.visible) await view.webview.postMessage(target);
+        return;
+      }
+      if (event?.type !== 'export') return;
       const file = await vscode.window.showSaveDialog({
         defaultUri: vscode.Uri.file(path.join(workspace, 'Watch-' + Date.now() + '.csv')),
         filters: { CSV: ['csv'] },
