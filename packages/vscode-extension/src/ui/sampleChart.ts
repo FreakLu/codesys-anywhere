@@ -40,16 +40,21 @@ export function sampleChartHtml(file: string, series: Series[], gapMs: number,
   h1{font-size:1.23em;font-weight:600;margin:0;overflow-wrap:anywhere}
   p,.legend span,.ticks{color:var(--vscode-descriptionForeground,GrayText);line-height:1.6}
   p{margin:6px 0 12px}nav,.legend,.ticks{display:flex;align-items:center;gap:6px 12px;flex-wrap:wrap}
-  nav{gap:5px}button{font:inherit;color:var(--vscode-button-secondaryForeground);background:var(--vscode-button-secondaryBackground);border:1px solid var(--vscode-contrastBorder,transparent);padding:4px 9px;border-radius:3px;cursor:pointer}
+  nav{display:grid;grid-template-columns:auto auto auto minmax(48px,1fr) 14ch;gap:5px}
+  #pan{min-width:0;width:100%;margin:0;cursor:pointer}
+  #pan:focus:not(:focus-visible),#pan:active,#pan[data-pointer]:focus{outline:none;box-shadow:none}
+  #pan:focus-visible:not([data-pointer]){outline:1px solid var(--vscode-focusBorder);outline-offset:2px}
+  @media(max-width:390px){nav{grid-template-columns:auto auto auto minmax(36px,1fr)}#hover{grid-column:1/-1;min-height:1.4em}}
+  button{font:inherit;color:var(--vscode-button-secondaryForeground);background:var(--vscode-button-secondaryBackground);border:1px solid var(--vscode-contrastBorder,transparent);padding:4px 9px;border-radius:3px;cursor:pointer}
   button:hover{background:var(--vscode-button-secondaryHoverBackground)}button:focus-visible,input:focus-visible{outline:1px solid var(--vscode-focusBorder)}
   button[aria-pressed=true]{background:var(--vscode-button-background,#275dac);color:var(--vscode-button-foreground,white)}
   button:disabled{opacity:.5;cursor:default}input{flex:1;min-width:64px;accent-color:var(--vscode-focusBorder)}
   .ticks{margin-top:10px;justify-content:space-between;font-size:.94em}.lane{position:relative;padding:13px 0;border-top:1px solid var(--vscode-panel-border,GrayText)}
   .legend{margin-bottom:6px}.legend strong{overflow-wrap:anywhere}.legend strong:before{content:"";display:inline-block;background:var(--plot);width:12px;height:3px;vertical-align:middle;margin-right:7px}
-  output,#times{margin-left:auto;font-family:var(--vscode-editor-font-family);white-space:pre-wrap}
+  output{margin-left:auto;font-family:var(--vscode-editor-font-family,monospace);white-space:nowrap}
   .cross,.head{position:absolute;bottom:13px;left:0;height:106px;pointer-events:none;border-left:1px dashed currentColor}
   .head{border-left:1px solid var(--plot);opacity:.6;will-change:transform}
-  #hover{min-width:10ch;font-family:var(--vscode-editor-font-family,monospace)}
+  #hover{min-width:0;text-align:right;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-family:var(--vscode-editor-font-family,monospace)}
   canvas{display:block;width:100%;height:106px;cursor:crosshair;color:var(--plot)}
   ${colors.map((c,i) => '.tone'+i+'{--plot:var(--vscode-charts-'+c+','+
     ['#3783ce','#dd812e','#259b70','#a871d7','#b69218','#db525c','#149c93','#d16ba5'][i]+')}').join('')}
@@ -60,12 +65,11 @@ export function sampleChartHtml(file: string, series: Series[], gapMs: number,
   ${live ? watchMarkup(series.map(s => s.name), project, replay, file, continuous) : ''}
   ${capture && !replay ? '<p>' + labels('Capture') + ' · ' + esc(capture.endReason) + ' · ' +
     capture.elapsedMs + ' / ' + capture.durationMs + ' ms</p>' : ''}
-  <p>${labels(history ? 'Snapshot statistics' : live ? '10 s window' : 'Full-file statistics')} · ${labels('Gap threshold')} ${gapMs} ms · ${labels(continuous ? 'Dashed lines mark delayed samples. Shading marks missing data. Click to place A and B on samples.' : 'Shading marks missing data. Click to place A and B on samples.')}</p>
+  <p>${labels(history ? 'Snapshot statistics' : live ? '10 s window' : 'Full-file statistics')} · ${labels('Gap threshold')} ${gapMs} ms · ${labels(continuous ? 'Dashed lines mark delayed samples. Shading marks missing data.' : 'Shading marks missing data.')}</p>
   <nav><button id="out" aria-label="${labels('Zoom out')}">−</button><button id="in" aria-label="${labels('Zoom in')}">+</button>
-  <button id="all">${labels('Fit all')}</button><input id="pan" type="range" min="0" max="10000" value="0" aria-label="${labels('Move selected cursor')}" data-cursor="${labels('Move selected cursor')}" data-pan="${labels('Pan')}">
-  <button id="a" aria-pressed="true">A</button><button id="b" aria-pressed="false">B</button>
-  <button id="prev" aria-label="${labels('Previous sample')}">‹</button><button id="next" aria-label="${labels('Next sample')}">›</button>
-  <span id="hover"></span><span id="times" aria-live="polite"></span></nav><div class="ticks"></div></header>
+  <button id="all">${labels('Fit all')}</button>
+  <input id="pan" type="range" min="0" max="10000" value="0" aria-label="${labels('Locate sample')}" data-seek="${labels('Locate sample')}" data-pan="${labels('Pan')}">
+  <span id="hover"></span></nav><div class="ticks"></div></header>
   <main>${lanes}</main>
   <script nonce="${nonce}">
   const data = ${JSON.stringify(data)};
@@ -82,8 +86,8 @@ const chartScript = `
 const byId = id => document.getElementById(id);
 let times = [...new Set(data.flatMap(points => points.map(p => p[0])))].sort((a,b) => a-b);
 const start = live ? 0 : times[0], end = live ? 10000 : times[times.length-1], full = end-start || 1;
-const marks = [start,end];
-let follow = live, hover = null, pointerTime = null;
+const slider=byId('pan');
+let dragging=false, locationTime=null, pointerTime=null, hover=null;
 function makeTrack(canvas,points,gaps) {
   const values = points.map(p=>p[1]).filter(v=>v!==null);
   const bit = typeof values[0]==='boolean';
@@ -92,14 +96,8 @@ function makeTrack(canvas,points,gaps) {
   return {canvas,points,bit,lo,hi,lookup:new Map(points),gaps};
 }
 const tracks = Array.from(document.querySelectorAll('canvas'),(canvas,i)=>makeTrack(canvas,data[i],JSON.parse(canvas.dataset.gaps)));
-let left=start, width=full, active=0;
+let left=start, width=full;
 const fmt = t => Number(t.toFixed(6))+' ms';
-function select(i) {
-  active=i;
-  byId('a').setAttribute('aria-pressed',String(i===0));
-  byId('b').setAttribute('aria-pressed',String(i===1));
-  render();
-}
 let paintQueued=false;
 function render(){
   if(paintQueued) return;
@@ -109,16 +107,12 @@ function render(){
 function paint() {
   paintQueued=false;
   left=Math.max(start,Math.min(left,start+full-width));
-  byId('prev').disabled=byId('next').disabled=!times.length;
-  const slider=byId('pan');
   byId('out').disabled=width===full;
   slider.disabled=width===full && times.length<2;
-  slider.title=width===full ? slider.dataset.cursor+' '+(active?'B':'A') : slider.dataset.pan;
-  slider.setAttribute('aria-label',slider.title);
+  slider.setAttribute('aria-label',width===full?slider.dataset.seek:slider.dataset.pan);
   byId('in').disabled=width<=full/1024 || start===end;
-  slider.value=width===full ? 10000*(marks[active]-start)/full : 10000*(left-start)/(full-width);
-  slider.setAttribute('aria-valuetext',fmt(width===full?marks[active]:left));
-  byId('times').textContent='A '+fmt(marks[0])+'   B '+fmt(marks[1])+'   Δ '+fmt(Math.abs(marks[1]-marks[0]));
+  if(!dragging) slider.value=width===full ? 10000*((locationTime??start)-start)/full : 10000*(left-start)/(full-width);
+  slider.setAttribute('aria-valuetext',fmt(width===full?(locationTime??start):left));
   const foreground=getComputedStyle(document.body).color;
   const ticks=document.querySelector('.ticks');
   (start===end?[0]:[0,.5,1]).forEach((f,i)=>{
@@ -182,45 +176,41 @@ function paint() {
       last=p;
     }
     ctx.stroke();
-    ctx.strokeStyle=foreground;
-    ctx.lineWidth=1;
-    marks.forEach((t,i)=>{
-      ctx.beginPath(); ctx.setLineDash(i?[4,3]:[]);
-      ctx.moveTo(x(t),0);ctx.lineTo(x(t),h);ctx.stroke();
-    });
   }
   showCursor();
 }
 // Moving the pointer only updates a thin overlay and the exact sample readout.
 function showCursor(){
-  byId('hover').textContent=hover==null?'':'⌖ '+fmt(hover);
+  const position=pointerTime??locationTime;
+  const time=pointerTime==null?locationTime:hover;
+  const readout=byId('hover');
+  readout.textContent=time==null?'':'⌖ '+fmt(time);
+  readout.title=readout.textContent;
   for(const {canvas,lookup,w} of tracks){
     const lane=canvas.parentElement;
     if(lane.hidden) continue;
     const cross=lane.querySelector('.cross');
-    cross.hidden=pointerTime==null || pointerTime<left || pointerTime>left+width;
-    if(!cross.hidden) cross.style.transform='translateX('+((pointerTime-left)/width*(w-2)+1)+'px)';
-    const a=lookup.get(marks[0]), b=lookup.get(marks[1]);
-    const diff=typeof a==='number' && typeof b==='number' ? '   Δ '+Number((b-a).toPrecision(6)) : '';
-    const cursor=hover==null?'':'   ⌖ '+(lookup.get(hover)??'—');
-    const text='A '+(a??'—')+'   B '+(b??'—')+diff+cursor;
+    cross.hidden=position==null || position<left || position>left+width;
+    if(!cross.hidden) cross.style.transform='translateX('+((position-left)/width*(w-2)+1)+'px)';
+    const text=time==null?'':'⌖ '+(lookup.get(time)??'—');
     const output=lane.querySelector('output');
     if(output.textContent!==text) output.textContent=text;
   }
 }
 function zoom(factor) {
-  const center=marks[active]>=left && marks[active]<=left+width ? marks[active] : left+width/2;
+  const center=locationTime??(left+width/2);
+  locationTime=null;
   width=Math.max(full/1024,Math.min(full,width*factor));
   left=center-width/2;
   render();
 }
-function step(delta) {
-  if(!times.length) return;
-  if(active===1) follow=false;
-  const index=Math.max(0,Math.min(times.length-1,times.indexOf(marks[active])+delta));
-  const t=marks[active]=times[index];
-  if(t<left || t>left+width) left=t-width/2;
-  render();
+function nearestIndex(target){
+  let lo=0, hi=times.length-1;
+  while(lo<hi){
+    const mid=(lo+hi)>>>1;
+    if(times[mid]<target) lo=mid+1; else hi=mid;
+  }
+  return lo>0 && target-times[lo-1]<times[lo]-target ? lo-1 : lo;
 }
 function sampleAt(track,e) {
   const {canvas,points}=track;
@@ -237,7 +227,7 @@ function sampleAt(track,e) {
   const t=nearby.reduce((a,b)=>Math.abs(a[0]-time)<=Math.abs(b[0]-time)?a:b)[0];
   return Math.abs(time-t)<=Math.max(gapMs/2,width*5/pixels)?t:null;
 }
-function fit(){pointerTime=hover=null;left=start;width=full;render()}
+function fit(){locationTime=pointerTime=hover=null;left=start;width=full;render()}
 let scheduled=false;
 function inspect(time,position=null){
   if(hover===time && pointerTime===position) return;
@@ -260,43 +250,46 @@ for(const track of tracks) {
     const old=width;
     width=Math.max(full/1024,Math.min(full,width*(e.deltaY>0?1.25:.8)));
     left+=fraction*(old-width);
-    pointerTime=hover=null;
+    locationTime=pointerTime=hover=null;
     render();
   };
   canvas.ondblclick=fit;
-  canvas.onclick=e=>{
-    const nearest=sampleAt(track,e);
-    if(nearest==null) return;
-    if(active===1) follow=false;
-    marks[active]=nearest;
-    select(1-active);
-    render();
-  };
 }
-byId('pan').oninput=e=>{
+// While dragging, let the native thumb follow the pointer without snapping on each paint.
+function finishDrag(){
+  if(!dragging) return;
+  dragging=false;
+  render();
+}
+slider.onpointerdown=e=>{
+  if(e.button!==0) return;
+  dragging=true;
+  slider.dataset.pointer='';
+};
+window.addEventListener('pointerup',finishDrag,true);
+window.addEventListener('pointercancel',finishDrag,true);
+window.addEventListener('blur',finishDrag);
+slider.onblur=()=>{delete slider.dataset.pointer;finishDrag()};
+slider.oninput=e=>{
   const fraction=e.target.value/10000;
-  if(width!==full) left=start+(full-width)*fraction;
-  else if(times.length) {
-    const target=start+full*fraction;
-    let lo=0, hi=times.length-1;
-    while(lo<hi){
-      const mid=(lo+hi)>>>1;
-      if(times[mid]<target) lo=mid+1; else hi=mid;
-    }
-    if(active===1) follow=false;
-    marks[active]=times[lo>0 && target-times[lo-1]<times[lo]-target ? lo-1 : lo];
+  if(width!==full){
+    left=start+(full-width)*fraction;
+    render();
+  } else if(times.length){
+    locationTime=times[nearestIndex(start+full*fraction)];
+    slider.setAttribute('aria-valuetext',fmt(locationTime));
+    showCursor();
   }
+};
+slider.onkeydown=e=>{
+  delete slider.dataset.pointer;
+  if(width!==full || !times.length || !['ArrowLeft','ArrowRight','ArrowDown','ArrowUp'].includes(e.key)) return;
+  e.preventDefault();
+  const delta=e.key==='ArrowLeft'||e.key==='ArrowDown'?-1:1;
+  const index=nearestIndex(locationTime??start);
+  locationTime=times[Math.max(0,Math.min(times.length-1,index+delta))];
   render();
 };
-byId('pan').onkeydown=e=>{
-  if(width!==full || !['ArrowLeft','ArrowRight','ArrowDown','ArrowUp'].includes(e.key)) return;
-  e.preventDefault();
-  step(e.key==='ArrowLeft'||e.key==='ArrowDown'?-1:1);
-};
-byId('a').onclick=()=>select(0);
-byId('b').onclick=()=>select(1);
-byId('prev').onclick=()=>step(-1);
-byId('next').onclick=()=>step(1);
 byId('in').onclick=()=>zoom(.5);
 byId('out').onclick=()=>zoom(2);
 byId('all').onclick=fit;

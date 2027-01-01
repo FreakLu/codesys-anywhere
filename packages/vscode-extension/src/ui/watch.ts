@@ -85,11 +85,13 @@ function syncHead(){
 }
 function drawPreview(update) {
   const {series,capture}=update;
-  const firstFrame=frameCount===0;
   frameCount=capture.receivedFrames;
   times=series[0].points.map(p=>p.timeMs);
-  if(firstFrame && times.length) marks[0]=times[0];
-  if(times.length && follow) marks[1]=times[times.length-1];
+  if(locationTime!=null && times.length) locationTime=times[nearestIndex(locationTime)];
+  if(pointerTime!=null && times.length){
+    const nearest=times[nearestIndex(pointerTime)];
+    hover=Math.abs(nearest-pointerTime)<=gapMs/2?nearest:null;
+  }
   series.forEach((s,i)=>{
     const row=rows[i], lane=tracks[i].canvas.parentElement;
     const points=s.points.map(p=>[p.timeMs,p.value]);
@@ -125,11 +127,9 @@ byId('hold').onclick=()=>{
 byId('cancel').onclick=()=>{
   if(replay){
     if(frozen) byId('hold').click();
-    follow=true;
     frameCount=0;
     missed=-1;
     playbackStart=0;
-    marks[0]=marks[1]=0;
     fit();
     api.postMessage({type:'replay'});
     return;
