@@ -11,10 +11,10 @@ type View={rows:Map<number,Reading[]>;values:Record<string,number|boolean>;mode:
 function displayValue(value:number|boolean|undefined) {
   if(value===undefined) return '—';
   if(typeof value==='boolean') return value?'TRUE':'FALSE';
-  if(Number.isInteger(value) && String(value).length<=11) return String(value);
-  const rounded=Number(value.toFixed(4));
-  const compact=(rounded===0 && value!==0) || Math.abs(value)>=1e7 ? value.toExponential(3) : String(rounded);
-  return Number(compact)===value ? compact : '≈'+compact;
+  if(Number.isInteger(value)) return String(value);
+  const rounded=Number(value.toFixed(6));
+  // Keep tiny nonzero values visible. The tooltip always uses the original sample.
+  return rounded===0 || Math.abs(value)>=1e7 ? Number(value.toPrecision(7)).toExponential() : String(rounded);
 }
 
 function column(text:string,tabSize:number) {
@@ -96,6 +96,14 @@ export class InlineWatch implements vscode.Disposable {
     }
   }
 
+  private alignedValue(variable:WatchVariable,value:number|boolean|undefined) {
+    const text=displayValue(value);
+    const minimum=variable.kind==='BOOL'?5:variable.kind.endsWith('REAL')?12:4;
+    const width=Math.max(this.widths.get(variable.name)??minimum,text.length);
+    this.widths.set(variable.name,width);
+    return text.padEnd(width,'\u2007');
+  }
+
   private render() {
     const editor=this.editor;
     if(!editor || !this.view || editor.document.isDirty) return;
@@ -113,7 +121,8 @@ export class InlineWatch implements vscode.Disposable {
       if(mode==='compact' || (mode==='smart' && declaration)) {
         const pos=mode==='compact' ? row.text.length : target.ref.declarationEnd!;
         const count=unique.length;
-        const main=displayValue(values[target.variable.name]);
+        const value=values[target.variable.name];
+        const main=mode==='compact' ? displayValue(value) : this.alignedValue(target.variable,value);
         const text=count===1 ? main : target.ref.role==='write' ? main+'  +'+(count-1) : '×'+count;
         const gap=mode==='smart' ? alignment.get(line)??2 : 2;
         marks.push({range:new vscode.Range(line-1,0,line-1,pos),hoverMessage:detail,
@@ -127,11 +136,7 @@ export class InlineWatch implements vscode.Disposable {
           marks.push({range:new vscode.Range(line-1,ref.start,line-1,ref.end),hoverMessage:detail});
           continue;
         }
-        const text=displayValue(values[v.name]);
-        // Reserve a few digits, then grow only when needed during this session.
-        const width=Math.max(this.widths.get(v.name)??(v.kind==='BOOL'?5:v.kind.endsWith('REAL')?7:4),text.length);
-        this.widths.set(v.name,width);
-        const hint=new vscode.InlayHint(new vscode.Position(line-1,ref.end),text.padStart(width,'\u2007'));
+        const hint=new vscode.InlayHint(new vscode.Position(line-1,ref.end),this.alignedValue(v,values[v.name]));
         hint.paddingLeft=true;
         hint.tooltip=detail;
         hints.push(hint);
