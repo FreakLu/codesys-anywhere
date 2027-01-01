@@ -211,9 +211,15 @@ interface HistoryPage {
   rows: unknown[];
 }
 
+/** Slot-aligned, half-open range in milliseconds since subscription. */
+export interface WatchRange { fromMs: number; toMs: number }
+
 /** Pin one selection and one ending slot across pages. Times are relative to subscription. */
 async function historyWindow({queue, session}: ReturnType<typeof residentTransport>, seconds: number,
-  stream?: string, signal?: AbortSignal) {
+  stream?: string, signal?: AbortSignal, range?: WatchRange) {
+  if (range && (!Number.isSafeInteger(range.fromMs) || !Number.isSafeInteger(range.toMs) ||
+      range.fromMs < 0 || range.toMs <= range.fromMs || range.fromMs % 250 || range.toMs % 250))
+    throw Error('Expected fromMs < toMs on 250 ms slot boundaries');
   if (!Number.isSafeInteger(seconds) || seconds < 1 || seconds > 1800) throw Error('Invalid history duration');
   const read = async (cursor: object) => {
     signal?.throwIfAborted();
@@ -223,12 +229,17 @@ async function historyWindow({queue, session}: ReturnType<typeof residentTranspo
       ? 'Start Live Watch and check codesysAnywhere.shareWatchHistory in VS Code user settings.' : result.code || 'Watch history unavailable');
     return result.data;
   };
-  let page = await read({});
-  const { history, end } = page;
+  // Resolve the current selection before requesting an older range. An ID change
+  // between requests must fail rather than mixing two monitoring sessions.
+  let page = await read(range ? {seconds: 1} : {});
+  const { history, end: latest } = page;
+  const end = range ? range.toMs / 250 - 1 : latest;
   if (typeof history !== 'string' || !history || history.length > 64 ||
-      !Number.isSafeInteger(end) || end < 0 || !Number.isSafeInteger((end + 1) * 250))
+      !Number.isSafeInteger(latest) || latest < end || end < 0 || !Number.isSafeInteger((latest + 1) * 250))
     throw Error('Invalid Watch timeline');
-  const first = Math.max(0, end - seconds * 4 + 1);
+  const first = range ? Math.max(range.fromMs / 250, latest - 7199) : Math.max(0, end - seconds * 4 + 1);
+  if (first > end) throw Error('WATCH_HISTORY_EXPIRED');
+  if (range) page = await read({history, start: first, end});
   const signals = watchSignals(page.signals);
   const series = signals.map(({name, kind: iecType}) => ({
     name, iecType, kind: iecType === 'BOOL' ? 'bool' as const : 'number' as const,
@@ -256,13 +267,15 @@ async function historyWindow({queue, session}: ReturnType<typeof residentTranspo
     if (slot > end) break;
     page = await read({ history, end, start: slot });
   }
-  return { requestedSeconds: seconds, startMs: first*250, endExclusiveMs: (end+1)*250,
+  return { requestedSeconds: range ? (range.toMs-range.fromMs)/1000 : seconds,
+    truncated: range ? first*250 > range.fromMs : first === 0 && end+1 < seconds*4,
+    startMs: first*250, endExclusiveMs: (end+1)*250,
     intervalMs: 250, gapMs, missedSlots, series };
 }
 
 /** Never subscribe, renew the owner's lease, or expose queue/session identifiers to tools. */
-export async function summarizeLiveWatch(workspace: string, seconds = 60, variable?: string) {
-  const { series, ...window } = await historyWindow(residentTransport(workspace), seconds);
+export async function summarizeLiveWatch(workspace: string, seconds = 60, variable?: string, range?: WatchRange) {
+  const { series, ...window } = await historyWindow(residentTransport(workspace), range ? 1800 : seconds, undefined, undefined, range);
   const selected = series.filter(s => !variable || s.name === variable);
   if (!selected.length) throw Error('Signal is not in the shared Watch selection');
   return { source: 'SP15 simulation Live Watch', timeOrigin: 'subscription start (ms)', ...window,
@@ -283,9 +296,9 @@ export async function liveWatchSession(workspace: string) {
   let active: string | undefined;
   return {
     session, signals,
-    async history(seconds: number, signal?: AbortSignal) {
+    async history(seconds: number, signal?: AbortSignal, range?: WatchRange) {
       if (!active) throw Error('Watch stopped');
-      return historyWindow({queue, session}, seconds, active, signal);
+      return historyWindow({queue, session}, range ? 1800 : seconds, active, signal, range);
     },
     async share(enabled: boolean) {
       if (!active) throw Error('Watch stopped');

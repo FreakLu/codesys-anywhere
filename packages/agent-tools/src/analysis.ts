@@ -25,8 +25,8 @@ const commands = [
     'watch_history',
     'Summarize the active SP15 simulation Live Watch selection when VS Code user setting codesysAnywhere.shareWatchHistory allows it. ' +
       'Use the last 1–1800 seconds (default 60), optionally one exact variable. Times relative to subscription. ' +
-      'Includes up to 12 most recent events per signal. Does not start sampling, log in or renew access.',
-    'seconds variable',
+      'Alternatively supply from-ms inclusive and to-ms exclusive on 250 ms boundaries instead of seconds. Check truncated. Includes up to 12 most recent events per signal. Does not start sampling, log in or renew access.',
+    'seconds variable from-ms to-ms',
   ],
   [
     'capture-project',
@@ -142,6 +142,8 @@ const commands = [
 ] as const;
 const string = { type: 'string', minLength: 1 };
 const fields: Record<string, object> = {
+  'from-ms': { type: 'integer', minimum: 0 },
+  'to-ms': { type: 'integer', minimum: 250 },
   seconds: { type: 'integer', minimum: 1, maximum: 1800 },
   direction: { type: 'string', enum: ['upstream', 'downstream'] },
   depth: { type: 'integer', minimum: 1, maximum: 8 },
@@ -232,8 +234,13 @@ export async function analyze(command: string, workspace: string, args: Record<s
     )
       throw Error('Invalid ' + k);
   }
-  if (command === 'watch-history')
-    return summarizeLiveWatch(workspace, Number(args.seconds ?? 60), args.variable as string | undefined);
+  if (command === 'watch-history') {
+    const bounded = 'from-ms' in args || 'to-ms' in args;
+    if (bounded && ('seconds' in args || !('from-ms' in args && 'to-ms' in args)))
+      throw Error('Use seconds or a pair of from-ms and to-ms');
+    return summarizeLiveWatch(workspace, Number(args.seconds ?? 60), args.variable as string | undefined,
+      bounded ? {fromMs: Number(args['from-ms']), toMs: Number(args['to-ms'])} : undefined);
+  }
   if (command === 'capture-simulation') return captureSimulation(workspace);
   if (command === 'capture-project')
     return captureSimulation(workspace, undefined, {
