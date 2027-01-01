@@ -59,7 +59,7 @@ export function sampleChartHtml(file: string, series: Series[], gapMs: number,
   ${live ? watchMarkup(series.map(s => s.name), project, replay, file, continuous) : ''}
   ${capture && !replay ? '<p>' + labels('Capture') + ' · ' + esc(capture.endReason) + ' · ' +
     capture.elapsedMs + ' / ' + capture.durationMs + ' ms</p>' : ''}
-  <p>${labels(live ? '10 s window' : 'Full-file statistics')} · ${labels('Gap threshold')} ${gapMs} ms · ${labels('Shading marks missing data. Click to place A and B on samples.')}</p>
+  <p>${labels(live ? '10 s window' : 'Full-file statistics')} · ${labels('Gap threshold')} ${gapMs} ms · ${labels(continuous ? 'Dashed lines mark delayed samples. Shading marks missing data. Click to place A and B on samples.' : 'Shading marks missing data. Click to place A and B on samples.')}</p>
   <nav><button id="out" aria-label="${labels('Zoom out')}">−</button><button id="in" aria-label="${labels('Zoom in')}">+</button>
   <button id="all">${labels('Fit all')}</button><input id="pan" type="range" min="0" max="10000" value="0" aria-label="${labels('Pan')}">
   <button id="a" aria-pressed="true">A</button><button id="b" aria-pressed="false">B</button>
@@ -68,7 +68,7 @@ export function sampleChartHtml(file: string, series: Series[], gapMs: number,
   <main>${lanes}</main>
   <script nonce="${nonce}">
   const data = ${JSON.stringify(data)};
-  const gapMs = ${gapMs};
+  const gapMs = ${gapMs}, continuous = ${continuous};
   const live = ${live}, replay = ${replay};
   ${chartScript}
   ${live ? 'const ui=' + JSON.stringify({ freeze: tr('Freeze display'), resume: tr('Resume display'),
@@ -137,7 +137,13 @@ function paint() {
     ctx.globalAlpha=.13;
     for(let i=0;i<=4;i++) ctx.fillRect(0,10+(h-20)*i/4,w,1);
     for(let i=0;i<=10;i++) ctx.fillRect(i*(w-1)/10,0,1,h);
-    for(const [a,b] of gaps) ctx.fillRect(x(a),0,Math.max(2,x(b)-x(a)),h);
+    // Live previews include an explicit null for every missed slot.
+    const delayed=new Set();
+    if(continuous) for(let i=1;i<points.length;i++){
+      const [a,v]=points[i-1], [b,w]=points[i];
+      if(v!==null && w!==null && b-a>gapMs) delayed.add(b);
+    }
+    for(const [a,b] of gaps) if(!delayed.has(b)) ctx.fillRect(x(a),0,Math.max(2,x(b)-x(a)),h);
     ctx.globalAlpha=1;
     ctx.fillStyle=ctx.strokeStyle=getComputedStyle(canvas).color;
     ctx.lineWidth=1.7;
@@ -149,7 +155,20 @@ function paint() {
       if(last && t-last[0]<=gapMs) {
         if(bit) ctx.lineTo(x(t),y(last[1]));
         ctx.lineTo(x(t),y(v));
-      } else ctx.moveTo(x(t),y(v));
+      } else {
+        if(last && delayed.has(t)){
+          ctx.stroke();
+          ctx.beginPath();
+          ctx.setLineDash([4,3]);
+          ctx.moveTo(x(last[0]),y(last[1]));
+          if(bit) ctx.lineTo(x(t),y(last[1]));
+          ctx.lineTo(x(t),y(v));
+          ctx.stroke();
+          ctx.setLineDash([]);
+          ctx.beginPath();
+        }
+        ctx.moveTo(x(t),y(v));
+      }
       // Isolated valid samples stay visible on either side of a gap.
       if(t>=left && t<=left+width) ctx.fillRect(x(t)-1.25,y(v)-1.25,2.5,2.5);
       last=p;

@@ -1,4 +1,5 @@
 {
+  "Dashed lines mark delayed samples. Shading marks missing data. Click to place A and B on samples.": "虚线表示采样延迟，阴影表示数据缺失。点击采样点放置 A、B 游标。",
   "Live Watch": "持续监视",
   "Edit signals": "选择变量",
   "Matches editor selection": "与编辑器所选变量同名",
