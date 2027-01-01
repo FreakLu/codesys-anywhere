@@ -25,8 +25,9 @@ const commands = [
     'watch_history',
     'Summarize the active SP15 simulation Live Watch selection when VS Code user setting codesysAnywhere.shareWatchHistory allows it. ' +
       'Use the last 1–1800 seconds (default 60), optionally one exact variable. Times relative to subscription. ' +
-      'Alternatively supply from-ms inclusive and to-ms exclusive on 250 ms boundaries instead of seconds. Check truncated. Includes up to 12 most recent events per signal. Does not start sampling, log in or renew access.',
-    'seconds variable from-ms to-ms',
+      'Alternatively supply from-ms inclusive and to-ms exclusive on 250 ms boundaries instead of seconds. Check truncated. Includes up to 12 most recent events per signal. ' +
+      'With variable, optional scope (saved ST object or file) lists possible writers. Not proof of runtime execution. Does not start sampling, log in or renew access.',
+    'seconds variable from-ms to-ms scope',
   ],
   [
     'capture-project',
@@ -238,8 +239,17 @@ export async function analyze(command: string, workspace: string, args: Record<s
     const bounded = 'from-ms' in args || 'to-ms' in args;
     if (bounded && ('seconds' in args || !('from-ms' in args && 'to-ms' in args)))
       throw Error('Use seconds or a pair of from-ms and to-ms');
-    return summarizeLiveWatch(workspace, Number(args.seconds ?? 60), args.variable as string | undefined,
+    if (args.scope && !args.variable) throw Error('Specify a Watch variable for source review');
+    const report = await summarizeLiveWatch(workspace, Number(args.seconds ?? 60), args.variable as string | undefined,
       bounded ? {fromMs: Number(args['from-ms']), toMs: Number(args['to-ms'])} : undefined);
+    if (!args.scope) return report;
+    try {
+      const sourceReview = sampleWriters(workspace, report.signals[0].name, String(args.scope));
+      return { ...report, sourceReview };
+    } catch {
+      // A Watch-only workspace can lack a saved ST projection. Keep the observations usable.
+      return { ...report, sourceReview: { status: 'unavailable', executionVerified: false, writers: [] } };
+    }
   }
   if (command === 'capture-simulation') return captureSimulation(workspace);
   if (command === 'capture-project')
