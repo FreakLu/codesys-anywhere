@@ -505,6 +505,7 @@
   "Connecting…": "正在连接…",
   "Building…": "正在编译…",
   "Syncing…": "正在同步…",
+  "Sync baseline": "同步基线",
   "Review conflicts": "处理冲突",
   "Choose working copy": "选择工作副本",
   "Open CODESYS project": "打开 CODESYS 工程",

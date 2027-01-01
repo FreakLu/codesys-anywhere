@@ -157,7 +157,8 @@ function project(snap:TelemetryViewSnapshot) {
     : translateStatus(sync.label);
   const pendingLink = !!(snap.activity?.pendingLink || snap.connecting || snap.checking);
   const connection = pendingLink ? snap.activity?.label || tr('Checking connection…') : translateStatus(bridge.label);
-  const linkLabel = 'VS Code · '+local+' ↔ CODESYS · '+connection;
+  const linkLabel = 'VS Code · '+local+' ↔ CODESYS · '+connection+
+    (s.baseCommitSha ? '\n'+tr('Sync baseline')+' · '+s.baseCommitSha : '');
   const urgent = sync.tone==='orange' || sync.tone==='rose';
   const activity = snap.checking ? tr("Checking connection…") : !h && sync.label!=='OFFLINE' || bridge.label==='MOCK' ? connection+' · '+syncText
     : snap.dirty && !urgent && sync.label!=='SYNCING' ? local : syncText;
