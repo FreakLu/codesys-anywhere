@@ -14,6 +14,10 @@ export function watchReplay(input: unknown) {
   const { durationMs, elapsedMs, intervalMs } = full.capture;
   return {
     full,
+    next(ms: number) {
+      const next = frames.find(f => f.timeMs + f.readMs > ms);
+      return next ? next.timeMs + next.readMs : elapsedMs;
+    },
     at(ms: number) {
       if (ms >= elapsedMs) return full;
       const shown = frames.filter(f => f.timeMs + f.readMs <= ms);
@@ -41,26 +45,30 @@ export async function openWatchReplay(workspace: string | null) {
     const replay = watchReplay(readCaptureFile(workspace, file));
     const panel = vscode.window.createWebviewPanel('codesysAnywhere.watchReplay', title,
       vscode.ViewColumn.Active, { enableScripts: true, localResourceRoots: [], retainContextWhenHidden: true });
-    let timer: ReturnType<typeof setInterval> | undefined;
+    let timer: ReturnType<typeof setTimeout> | undefined;
     let start = 0;
-    const send = (type: string, value: unknown) => void panel.webview.postMessage({ type, value });
-    const tick = () => {
+    // Wake for the next completed read, not for duplicate 100 ms snapshots.
+    const tick = (initial = false) => {
+      timer = undefined;
       if (!panel.visible) return;
-      const value = replay.at(performance.now() - start);
-      send('preview', value);
-      if (value === replay.full) {
-        clearInterval(timer);
-        timer = undefined;
+      const playbackMs = initial ? 0 : performance.now() - start;
+      const value = replay.at(playbackMs);
+      void panel.webview.postMessage({ type: 'preview', value, playbackMs });
+      if (value !== replay.full) {
+        const due = start + replay.next(playbackMs);
+        timer = setTimeout(() => tick(), Math.max(1, Math.ceil(due - performance.now())));
       }
     };
+    panel.onDidChangeViewState(() => {
+      if (panel.visible && start && !timer) tick();
+    });
     const listener = panel.webview.onDidReceiveMessage(message => {
       if (message?.type !== 'ready' && message?.type !== 'replay') return;
-      clearInterval(timer);
+      clearTimeout(timer);
       start = performance.now();
-      timer = setInterval(tick, 100);
-      tick();
+      tick(true);
     });
-    panel.onDidDispose(() => { clearInterval(timer); listener.dispose(); });
+    panel.onDidDispose(() => { clearTimeout(timer); listener.dispose(); });
     panel.webview.html = sampleChartHtml(file, replay.full.series.map(({ name, kind }) =>
       ({ name, kind, points: [] })), replay.full.gapMs, replay.full.capture, true, true, true);
   } catch (e) {

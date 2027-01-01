@@ -29,7 +29,7 @@ export const watchStyle = `
 .watch table{border-collapse:collapse;width:100%;text-align:left;font:inherit}
 .watch th,.watch td{padding:4px 8px;border-bottom:1px solid var(--vscode-panel-border,GrayText)}
 .watch th{font-weight:500;overflow-wrap:anywhere}
-.watch td:first-child,.watch thead th:first-child{width:1%;text-align:center}
+.watch td:first-child,.watch thead th:first-child{width:5ch;white-space:nowrap;text-align:center}
 .watch input{min-width:0;accent-color:var(--plot);cursor:pointer}
 .watch thead{color:var(--vscode-descriptionForeground)}
 .watch tr>:nth-last-child(-n+2){text-align:right}
@@ -52,7 +52,28 @@ export const watchScript = `
 const api=acquireVsCodeApi();
 const rows=Array.from(document.querySelectorAll('.watch tbody tr'));
 const statusLine=byId('status');
-let pending, frozen=false, frameCount=0;
+let pending, frozen=false, frameCount=0, missed=-1;
+const progress=document.querySelector('progress');
+const heads=Array.from(document.querySelectorAll('.head'));
+let playbackStart=0, animation=0;
+// Only the playhead moves between observations. Values always come from the recording.
+function moveHead(now){
+  animation=0;
+  if(!replay || frozen || !pending) return;
+  const c=pending.capture;
+  const running=c.endReason==='running';
+  const t=running?Math.min(c.durationMs,Math.max(0,now-playbackStart)):c.elapsedMs;
+  progress.value=t;
+  heads.forEach((head,i)=>{
+    const w=tracks[i].w;
+    head.hidden=!running || !w || t<left || t>left+width;
+    if(!head.hidden) head.style.transform='translateX('+((t-left)/width*(w-2)+1)+'px)';
+  });
+  if(running && t<c.durationMs) animation=requestAnimationFrame(moveHead);
+}
+function syncHead(){
+  if(replay && !animation && !frozen) animation=requestAnimationFrame(moveHead);
+}
 function drawPreview(update) {
   const {series,capture}=update;
   const firstFrame=frameCount===0;
@@ -89,7 +110,7 @@ byId('hold').onclick=()=>{
   frozen=!frozen;
   byId('hold').setAttribute('aria-pressed',String(frozen));
   byId('hold').textContent=frozen?ui.resume:ui.freeze;
-  if(!frozen && pending) drawPreview(pending);
+  if(!frozen && pending) {drawPreview(pending);syncHead()}
   document.querySelector('.watch').classList.toggle('frozen',frozen);
 };
 byId('cancel').onclick=()=>{
@@ -97,6 +118,8 @@ byId('cancel').onclick=()=>{
     if(frozen) byId('hold').click();
     follow=true;
     frameCount=0;
+    missed=-1;
+    playbackStart=0;
     marks[0]=marks[1]=0;
     fit();
     api.postMessage({type:'replay'});
@@ -109,10 +132,16 @@ window.addEventListener('message',({data:m})=>{
   if(m.type==='preview'){
     pending=m.value;
     const c=pending.capture;
-    document.querySelector('progress').value=c.elapsedMs;
+    if(replay){
+      if(m.playbackMs===0 || !playbackStart) playbackStart=performance.now()-m.playbackMs;
+      syncHead();
+    } else progress.value=c.elapsedMs;
     byId('hold').disabled=false;
     statusLine.textContent=(replay && c.endReason!=='running'?c.endReason+' · ':'')+c.elapsedMs+' / '+c.durationMs+' ms · '+ui.frames+' '+c.receivedFrames+' · '+ui.missed+' '+c.missedSlots;
-    if(!frozen) drawPreview(pending);
+    if(!frozen && (frameCount!==c.receivedFrames || c.missedSlots!==missed || c.endReason!=='running')) {
+      missed=c.missedSlots;
+      drawPreview(pending);
+    }
   } else if(m.type==='end'){
     byId('cancel').disabled=true;
     statusLine.classList.toggle('error',m.failed);

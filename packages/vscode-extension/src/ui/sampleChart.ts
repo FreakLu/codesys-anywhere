@@ -28,6 +28,7 @@ export function sampleChartHtml(file: string, series: Series[], gapMs: number,
       <div class="legend"><strong>${esc(name)}</strong><span class="stats">${stats}</span>
         <span class="quality">${labels('Valid samples')} ${s.valid}/${s.samples} · ${labels('Gaps')} ${s.gaps}</span>
         <output></output></div>
+      <i class="cross" hidden></i>${replay ? '<i class="head" hidden></i>' : ''}
       <canvas title="${labels('Ctrl + wheel to zoom. Double-click to fit.')}" data-gaps="${esc(JSON.stringify(gaps))}" aria-label="${esc(name)}"></canvas>
     </section>`;
   }).join('');
@@ -43,9 +44,12 @@ export function sampleChartHtml(file: string, series: Series[], gapMs: number,
   button:hover{background:var(--vscode-button-secondaryHoverBackground)}button:focus-visible,input:focus-visible{outline:1px solid var(--vscode-focusBorder)}
   button[aria-pressed=true]{background:var(--vscode-button-background,#275dac);color:var(--vscode-button-foreground,white)}
   button:disabled{opacity:.5;cursor:default}input{flex:1;min-width:64px;accent-color:var(--vscode-focusBorder)}
-  .ticks{margin-top:10px;justify-content:space-between;font-size:.94em}.lane{padding:13px 0;border-top:1px solid var(--vscode-panel-border,GrayText)}
+  .ticks{margin-top:10px;justify-content:space-between;font-size:.94em}.lane{position:relative;padding:13px 0;border-top:1px solid var(--vscode-panel-border,GrayText)}
   .legend{margin-bottom:6px}.legend strong{overflow-wrap:anywhere}.legend strong:before{content:"";display:inline-block;background:var(--plot);width:12px;height:3px;vertical-align:middle;margin-right:7px}
   output,#times{margin-left:auto;font-family:var(--vscode-editor-font-family);white-space:pre-wrap}
+  .cross,.head{position:absolute;bottom:13px;left:0;height:106px;pointer-events:none;border-left:1px dashed currentColor}
+  .head{border-left:1px solid var(--plot);opacity:.6;will-change:transform}
+  #hover{min-width:10ch;font-family:var(--vscode-editor-font-family,monospace)}
   canvas{display:block;width:100%;height:106px;cursor:crosshair;color:var(--plot)}
   ${colors.map((c,i) => '.tone'+i+'{--plot:var(--vscode-charts-'+c+','+
     ['#3783ce','#dd812e','#259b70','#a871d7','#b69218','#db525c','#149c93','#d16ba5'][i]+')}').join('')}
@@ -77,7 +81,7 @@ const byId = id => document.getElementById(id);
 let times = [...new Set(data.flatMap(points => points.map(p => p[0])))].sort((a,b) => a-b);
 const start = live ? 0 : times[0], end = live ? 10000 : times[times.length-1], full = end-start || 1;
 const marks = [start,end];
-let follow = live, hover = null;
+let follow = live, hover = null, pointerTime = null;
 function makeTrack(canvas,points,gaps) {
   const values = points.map(p=>p[1]).filter(v=>v!==null);
   const bit = typeof values[0]==='boolean';
@@ -93,29 +97,43 @@ function select(i) {
   byId('a').setAttribute('aria-pressed',String(i===0));
   byId('b').setAttribute('aria-pressed',String(i===1));
 }
-function render() {
+let paintQueued=false;
+function render(){
+  if(paintQueued) return;
+  paintQueued=true;
+  requestAnimationFrame(paint);
+}
+function paint() {
+  paintQueued=false;
   left=Math.max(start,Math.min(left,start+full-width));
   byId('prev').disabled=byId('next').disabled=!times.length;
   byId('pan').disabled=byId('out').disabled=width===full;
   byId('in').disabled=width<=full/1024 || start===end;
   byId('pan').value=width===full ? 0 : 10000*(left-start)/(full-width);
   byId('times').textContent='A '+fmt(marks[0])+'   B '+fmt(marks[1])+'   Δ '+fmt(Math.abs(marks[1]-marks[0]));
-  byId('hover').textContent=hover==null?'':'⌖ '+fmt(hover);
+  const foreground=getComputedStyle(document.body).color;
   const ticks=document.querySelector('.ticks');
-  ticks.replaceChildren(...(start===end?[0]:[0,.5,1]).map(f=>{
-    const node=document.createElement('span');
-    node.textContent=fmt(left+width*f);
-    return node;
-  }));
-  for(const {canvas,points,bit,lo,hi,lookup,gaps} of tracks) {
-    if(canvas.parentElement.hidden) continue;
-    const w=canvas.clientWidth,h=canvas.clientHeight,dpr=window.devicePixelRatio||1;
-    canvas.width=Math.round(w*dpr); canvas.height=Math.round(h*dpr);
+  (start===end?[0]:[0,.5,1]).forEach((f,i)=>{
+    const node=ticks.children[i] || ticks.appendChild(document.createElement('span'));
+    const label=fmt(left+width*f);
+    if(node.textContent!==label) node.textContent=label;
+  });
+  const dpr=window.devicePixelRatio||1;
+  const visible=tracks.filter(t=>!t.canvas.parentElement.hidden);
+  if(!visible.length) return;
+  const w=visible[0].canvas.clientWidth,h=visible[0].canvas.clientHeight;
+  for(const track of visible) {
+    const {canvas,points,bit,lo,hi,gaps}=track;
+    track.w=w;
+    if(canvas.width!==Math.round(w*dpr)) canvas.width=Math.round(w*dpr);
+    if(canvas.height!==Math.round(h*dpr)) canvas.height=Math.round(h*dpr);
     const ctx=canvas.getContext('2d');
-    ctx.scale(dpr,dpr);
+    ctx.setTransform(dpr,0,0,dpr,0,0);
+    ctx.clearRect(0,0,w,h);
+    ctx.setLineDash([]);
     const x=t=>(t-left)/width*(w-2)+1;
     const y=v=>hi===lo?h/2:h-10-(Number(v)-lo)/(hi-lo)*(h-20);
-    ctx.fillStyle=getComputedStyle(document.body).color;
+    ctx.fillStyle=foreground;
     ctx.globalAlpha=.13;
     for(let i=0;i<=4;i++) ctx.fillRect(0,10+(h-20)*i/4,w,1);
     for(let i=0;i<=10;i++) ctx.fillRect(i*(w-1)/10,0,1,h);
@@ -137,21 +155,30 @@ function render() {
       last=p;
     }
     ctx.stroke();
-    ctx.strokeStyle=getComputedStyle(document.body).color;
+    ctx.strokeStyle=foreground;
     ctx.lineWidth=1;
-    if(hover!=null) {
-      ctx.beginPath(); ctx.setLineDash([2,2]);
-      ctx.moveTo(x(hover),0);ctx.lineTo(x(hover),h);ctx.stroke();
-    }
+    marks.forEach((t,i)=>{
+      ctx.beginPath(); ctx.setLineDash(i?[4,3]:[]);
+      ctx.moveTo(x(t),0);ctx.lineTo(x(t),h);ctx.stroke();
+    });
+  }
+  showCursor();
+}
+// Moving the pointer only updates a thin overlay and the exact sample readout.
+function showCursor(){
+  byId('hover').textContent=hover==null?'':'⌖ '+fmt(hover);
+  for(const {canvas,lookup,w} of tracks){
+    const lane=canvas.parentElement;
+    if(lane.hidden) continue;
+    const cross=lane.querySelector('.cross');
+    cross.hidden=pointerTime==null || pointerTime<left || pointerTime>left+width;
+    if(!cross.hidden) cross.style.transform='translateX('+((pointerTime-left)/width*(w-2)+1)+'px)';
     const a=lookup.get(marks[0]), b=lookup.get(marks[1]);
     const diff=typeof a==='number' && typeof b==='number' ? '   Δ '+Number((b-a).toPrecision(6)) : '';
     const cursor=hover==null?'':'   ⌖ '+(lookup.get(hover)??'—');
-    canvas.parentElement.querySelector('output').textContent=marks.map((t,i)=>{
-      ctx.beginPath(); ctx.setLineDash(i?[4,3]:[]);
-      ctx.moveTo(x(t),0);ctx.lineTo(x(t),h);ctx.stroke();
-      const v=lookup.get(t);
-      return (i?'B ':'A ')+(v==null?'—':String(v));
-    }).join('   ')+diff+cursor;
+    const text='A '+(a??'—')+'   B '+(b??'—')+diff+cursor;
+    const output=lane.querySelector('output');
+    if(output.textContent!==text) output.textContent=text;
   }
 }
 function zoom(factor) {
@@ -171,7 +198,8 @@ function step(delta) {
 function sampleAt(track,e) {
   const {canvas,points}=track;
   if(!points.length) return null;
-  const time=left+width*e.offsetX/canvas.clientWidth;
+  const pixels=track.w||canvas.clientWidth;
+  const time=left+width*e.offsetX/pixels;
   let i=0, j=points.length;
   while(i<j){
     const mid=(i+j)>>>1;
@@ -180,21 +208,23 @@ function sampleAt(track,e) {
   const nearby=points.slice(Math.max(0,i-1),i+1).filter(p=>p[0]>=left && p[0]<=left+width);
   if(!nearby.length) return null;
   const t=nearby.reduce((a,b)=>Math.abs(a[0]-time)<=Math.abs(b[0]-time)?a:b)[0];
-  return Math.abs(time-t)<=Math.max(gapMs/2,width*5/canvas.clientWidth)?t:null;
+  return Math.abs(time-t)<=Math.max(gapMs/2,width*5/pixels)?t:null;
 }
-function fit(){hover=null;left=start;width=full;render()}
+function fit(){pointerTime=hover=null;left=start;width=full;render()}
 let scheduled=false;
-function inspect(time){
-  if(hover===time) return;
+function inspect(time,position=null){
+  if(hover===time && pointerTime===position) return;
+  pointerTime=position;
   hover=time;
   if(!scheduled) {
     scheduled=true;
-    requestAnimationFrame(()=>{scheduled=false;render()});
+    requestAnimationFrame(()=>{scheduled=false;if(!paintQueued) showCursor()});
   }
 }
 for(const track of tracks) {
   const canvas=track.canvas;
-  canvas.onpointermove=e=>inspect(sampleAt(track,e));
+  // Let the line follow the pointer; report only the nearest recorded timestamp.
+  canvas.onpointermove=e=>inspect(sampleAt(track,e),left+width*e.offsetX/(track.w||canvas.clientWidth));
   canvas.onpointerleave=()=>inspect(null);
   canvas.onwheel=e=>{
     if(!e.ctrlKey && !e.metaKey) return;
@@ -203,7 +233,7 @@ for(const track of tracks) {
     const old=width;
     width=Math.max(full/1024,Math.min(full,width*(e.deltaY>0?1.25:.8)));
     left+=fraction*(old-width);
-    hover=null;
+    pointerTime=hover=null;
     render();
   };
   canvas.ondblclick=fit;
