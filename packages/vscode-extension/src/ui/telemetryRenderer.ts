@@ -109,7 +109,7 @@ const marks = {
   folder:'M1.5 12.8V3h5l1.6 2h5.5v1.6M1.5 12.8l2.2-6.2h11l-2.1 6.2Z',
   sync:'M2 7a6 6 0 0 1 10-3l2 2m0-4v4h-4M14 9a6 6 0 0 1-10 3l-2-2m0 4v-4h4',
   build:'M2 5l4-3 5 4-2 2-2-1.6L4 9 1.5 7l2-2M8 7l6 6-1.5 1.5-6-6',
-  enter:'M9 2h4v12H9M1.5 8h8m-3-3 3 3-3 3',
+  download:'M8 1v9m-3-3 3 3 3-3M2 10v4h12v-4',
   leave:'M7 2H3v12h4m-1-6h8m-3-3 3 3-3 3',
   watch:'M1 8h3l2-5 3 10 2-5h4',
   replay:'M2 6a6 6 0 1 1 .6 5M2 2v4h4M8 5v3l2 1.5',
@@ -126,6 +126,21 @@ function control(cmd:string, icon:keyof typeof marks, text:string, title:string,
     aria-label="${esc(title)}" ${disabled?'disabled':''}>${mark(icon)}<span>${esc(tr(text))}</span></button>`;
 }
 
+type MenuAction = [command:string, label:string, reason:string];
+
+function splitButton(id:string, title:string, main:string, actions:MenuAction[], primary:boolean) {
+  const disabled = actions.every(([, , reason])=>!!reason);
+  const help = disabled ? actions[0][2] : tr(title);
+  const items = actions.map(([command,label,reason],i)=>
+    `<button role="menuitem" tabindex="-1" data-command="${command}" title="${esc(reason||tr(label))}" ${reason?'disabled':''}>
+      <span>${esc(tr(label))}</span>${i===0?'<small>'+tr('Default')+'</small>':''}</button>`).join('');
+  return `<div class="actionSplit">${main}
+    <button class="arrow ${primary?'accent':'action'}" aria-haspopup="menu" aria-expanded="false" aria-controls="${id}"
+      title="${esc(help)}" aria-label="${esc(tr(title))}" ${disabled?'disabled':''}></button>
+    <div class="choices" id="${id}" role="menu" aria-label="${esc(tr(title))}" hidden>${items}</div>
+  </div>`;
+}
+
 function project(snap:TelemetryViewSnapshot) {
   const {state:s,heartbeat:h,config} = snap;
   const {bridge,sync,build} = indicators(s,h,snap.building,snap.connecting || snap.checking,snap.mismatch);
@@ -134,7 +149,7 @@ function project(snap:TelemetryViewSnapshot) {
   const conflicts = Object.values(s.conflicts);
   const saved = !config.projectFile || !h?.projectOpen || snap.mismatch || typeof h.projectDirty!=='boolean'
     ? 'Save unknown' : h.projectDirty ? 'Project unsaved' : 'Project saved';
-  const working = !!snap.activity || snap.connecting || snap.busy || snap.building || (h && s.syncState==='syncing');
+  const working = !!(snap.activity || snap.checking || snap.connecting || snap.busy || snap.building || (h && s.syncState==='syncing'));
   const local = snap.dirty ? tr('Unsaved ST')+' · '+snap.dirty
     : s.queuedRelPaths.length ? tr('PENDING')+' · '+s.queuedRelPaths.length
     : !s.baseCommitSha ? tr('Not initialized') : tr('Local files');
@@ -153,10 +168,6 @@ function project(snap:TelemetryViewSnapshot) {
   const remoteTone = h ? tone : snap.connecting || snap.checking || snap.activity ? 'cyan' : 'disconnected';
   const localTone = h || tone!=='standby' ? tone : s.baseCommitSha ? 'local' : 'standby';
   const switchLabel = tr(config.projectFile?'Switch project':'Choose project');
-  const canSync = s.syncState!=='git_paused' && !!h?.projectOpen && h.plcOnline===false && h.writeCompatible===true &&
-    evaluateHeartbeatProtocol(h).protocolCompatible &&
-    !!config.projectFile && !working && !snap.dirty && !!s.baseCommitSha && !snap.mismatch && !conflicts.length;
-  const syncHelp = tr(canSync?'Sync saved ST changes between VS Code and CODESYS':'Check the connection, save ST and resolve any write restrictions first.');
   const pause=s.gitPause;
   const hints={
     busy:'Finish or abort the operation in Git.',
@@ -177,14 +188,26 @@ function project(snap:TelemetryViewSnapshot) {
   const state = h?.simulationState;
   const simulation = !snap.mismatch && h?.plcOnline === true && (state==='run'||state==='stop'||state==='online');
   const online = h?.plcOnline === true;
-  const supports = !!h?.capabilities?.includes('simulation_session_v1') && !snap.mismatch &&
-    h.projectKind==='project' && h.writeCompatible===true && evaluateHeartbeatProtocol(h).protocolCompatible;
-  const sessionEnabled = !!h && supports && !working && !h.projectDirty && (simulation ||
-    (state==='ready' && h.plcOnline===false && !snap.dirty && !pause && !conflicts.length && !s.queuedRelPaths.length));
+  const connectionIssue = working ? snap.activity?.label || tr('Wait for the current operation to finish.')
+    : !config.projectFile || !h?.projectOpen ? tr('Connect the workspace first.')
+    : snap.mismatch ? tr('Check the open project in Windows.')
+    : !evaluateHeartbeatProtocol(h).protocolCompatible || h.writeCompatible!==true ? tr('Read-only connection. Check Bridge compatibility.') : '';
+  const offlineIssue = connectionIssue || (simulation ? tr('Log out of simulation') : h?.plcOnline!==false ? tr('Writes paused. Check PLC status in CODESYS.') : '');
+  const editIssue = snap.dirty ? tr('Save local ST buffers first.')
+    : pause || s.syncState==='git_paused' || conflicts.length ? hint || tr('Review conflicts before continuing.') : '';
+  const syncIssue = offlineIssue || editIssue || (!s.baseCommitSha ? tr('Connect the workspace first.') : '');
+  const pending = s.queuedRelPaths.length ? tr('Sync pending ST changes first.') : '';
+  const supports = h?.projectKind==='project' && h.capabilities?.includes('simulation_session_v1');
+  const sessionIssue = connectionIssue || (!supports ? tr('Start the interactive SP15 Bridge with a simulation project.')
+    : h.projectDirty!==false || !h.projectSaveStamp ? tr('Save the simulation project in CODESYS first.')
+    : simulation ? '' : h.plcOnline!==false ? tr('Check the active simulation in CODESYS.')
+    : state!=='ready' ? tr('Enable simulation, then restart the interactive Bridge with this project open.')
+    : editIssue || pending || (s.syncState==='error' ? hint : ''));
+  const sessionEnabled = !sessionIssue;
   const canWatch = simulation && state==='run' && !working && !!h?.capabilities?.includes('simulation_watch_v1');
   const buildInfo = tr('Last build')+' · '+translateStatus(build.label);
   const contextAction = !!cmd && cmd!=='verifyAndSave' && !working;
-  const canBuild = cmd==='verifyAndSave' && !working;
+  const canBuild = cmd==='verifyAndSave' && !syncIssue;
   const emphasizeSession = sessionEnabled && !pause && !online && (!contextAction || cmd==='connect');
   const shortAction:Record<string,string> = {
     connect: h?.projectOpen && !snap.mismatch ? 'Load ST' : 'Connect',
@@ -192,9 +215,21 @@ function project(snap:TelemetryViewSnapshot) {
     problems:'Issues', syncNow:'Review', 'workbench.view.scm':'Resolve', openProject:'Choose',
   };
   const buildLabel = contextAction ? shortAction[cmd] || label : pause ? 'Waiting' : 'Build';
-  const sessionHelp = simulation ? 'Log out of simulation' : supports && !state
-    ? 'Reload the interactive Bridge with the saved simulation project open and simulation enabled.'
-    : 'Log in and run simulation';
+  const buildIssue = syncIssue || (canBuild ? '' : tr(label));
+  const buildButton = control('verifyAndSave','build',buildLabel,buildIssue || tr('Build and save'),!canBuild,!emphasizeSession && !online);
+  const buildActions:MenuAction[] = [
+    ['verifyAndSave','Build and save',buildIssue],
+    ['build','Rebuild without saving',syncIssue || pending],
+    ['diagnose','Check project',connectionIssue],
+  ];
+  const loginActions:MenuAction[] = [
+    ['simulationDownload','Download, log in and run',sessionIssue],
+    ['simulationLogin','Log in without download',sessionIssue],
+  ];
+  const loginButton = control('simulationDownload','download','Log in',sessionIssue || tr(loginActions[0][1]),!sessionEnabled,emphasizeSession);
+  const recovery = !working && h?.projectOpen && !online &&
+    (connectionIssue || (supports && state!=='ready' && sessionIssue));
+  const visibleHint = hint && !(simulation && !pause && !conflicts.length && s.syncState!=='error') ? hint : recovery;
   const notice = simulation && sync.label.startsWith('PLC-LOCKED')
     ? tr('Writes paused') + (s.queuedRelPaths.length ? ' · '+s.queuedRelPaths.length+' '+tr('pending') : '') : activity;
   const stage = snap.activity;
@@ -216,20 +251,20 @@ function project(snap:TelemetryViewSnapshot) {
   ${stage ? `<div class="progress" role="status" title="${esc(stage.label)}"><span>${esc(stage.label)}</span><time data-start="${stage.since}"></time>
     <button data-command="showOutput" title="${tr('View log')}" aria-label="${tr('View log')}">${mark('log')}</button></div>`
     : `<div class="status" role="status"><span class="${tone}" title="${esc(syncText)}">${statusGlyph(tone==='amber'?'PENDING':sync.label,tone)}${esc(notice)}</span> · ${tr(saved)}</div>`}
-  ${hint && !stage && !(simulation && !pause && !conflicts.length && s.syncState!=='error') ? `<div class="hint">${esc(hint)}</div>` : ''}
+  ${visibleHint && !stage ? `<div class="hint">${esc(visibleHint)}</div>` : ''}
   <div class="commandBar">
     <div class="editActions" role="group" aria-label="${tr('Project actions')}">
-      ${control('syncNow','sync','Sync',tr('Sync now')+' · '+syncHelp, !canSync)}
-      ${control(contextAction ? cmd : 'verifyAndSave',contextAction?'next':'build',buildLabel,
-        contextAction || pause ? tr(label) : tr('Build and save'), !contextAction && !canBuild, !emphasizeSession && !online)}
+      ${control('syncNow','sync','Sync',syncIssue || tr('Sync now')+' · '+tr('Sync saved ST changes between VS Code and CODESYS'),!!syncIssue)}
+      ${contextAction ? control(cmd,'next',buildLabel,tr(label),false,!emphasizeSession && !online)
+        : pause ? buildButton : splitButton('buildOptions','Build options',buildButton,buildActions,!emphasizeSession && !online)}
     </div>
-    ${control(simulation?'simulationLogout':'simulationLogin',simulation?'leave':'enter',simulation?'Log out':'Log in',
-        tr(sessionHelp),!sessionEnabled,emphasizeSession)}
+    ${simulation ? control('simulationLogout','leave','Log out',sessionIssue || tr('Log out of simulation'),!sessionEnabled)
+      : splitButton('loginOptions','Login options',loginButton,loginActions,emphasizeSession)}
   </div>
   <div class="debugBar" role="group" aria-label="${tr('Online debugging')}">
     <span class="mode ${simulation?'live':''}" data-state="${esc(state)}">${simulation ?
       (state==='run'?'RUN':state==='stop'?'STOP':tr('Online')) : tr('Debug')}</span>
-    ${control('liveWatch','watch','Watch',tr('Live Watch'),!canWatch,!!online)}
+    ${control('liveWatch','watch','Watch',canWatch ? tr('Live Watch') : sessionIssue || tr('Run the simulation to monitor variables.'),!canWatch,!!online)}
     ${control('watchReplay','replay','Replay',tr('Replay Watch recording'),false)}
   </div>`;
 }
@@ -263,19 +298,28 @@ export function renderTelemetryHtml(snap:TelemetryViewSnapshot):string {
   .target svg,.status,.mode,.progress time{color:var(--vscode-descriptionForeground)}
   .projectRow .build{font-size:.82em;display:block;max-width:40%;flex:none}
   .target:hover:enabled,.build:hover,.progress button:hover{background:var(--vscode-toolbar-hoverBackground)}
-  .commandBar{margin:7px 0 8px;gap:8px}
+  .commandBar{margin:7px 0 8px;gap:10px;justify-content:space-between}
+  .editActions,.actionSplit{display:flex;min-width:0;align-items:stretch}
+  .editActions{gap:6px}
   .commandBar button,.debugBar button{border:1px solid transparent;min-width:0;display:flex;justify-content:center;
-    align-items:center;gap:4px;font-size:.9em;line-height:1.25;min-height:28px;margin:0;padding:4px 5px;width:auto}
-  .editActions{flex:2 1 0;min-width:0;align-items:stretch}
-  .commandBar button{flex:1 1 0;border-color:var(--vscode-contrastBorder,color-mix(in srgb,currentColor 22%,transparent));border-radius:5px}
-  .editActions button{background:color-mix(in srgb,var(--vscode-foreground) 4%,transparent)}
-  .editActions button:first-child{border-radius:5px 0 0 5px}
-  .editActions button:last-child{border-radius:0 5px 5px 0;margin-left:-1px}
-  .editActions button:focus-visible{z-index:1}
-  .commandBar .primary:enabled,.debugBar .primary:enabled{background:var(--vscode-button-background);color:var(--vscode-button-foreground);border-color:var(--vscode-button-border,transparent)}
-  .commandBar .primary:hover:enabled,.debugBar .primary:hover:enabled{background:var(--vscode-button-hoverBackground)}
+    align-items:center;gap:4px;font-size:.9em;line-height:1.25;min-height:27px;margin:0;padding:4px 7px;width:auto}
+  .commandBar button{border-color:var(--vscode-contrastBorder,color-mix(in srgb,currentColor 22%,transparent));border-radius:5px}
+  .actionSplit>button:first-child{border-radius:5px 0 0 5px}
+  .actionSplit>.arrow{border-radius:0 5px 5px 0;padding:0;width:22px;flex:none;border-left:0}
+  .actionSplit>.arrow::after{content:'';border:4px solid transparent;border-bottom:0;border-top:5px solid currentColor}
+  .commandBar button:focus-visible{z-index:1}
+  .commandBar :is(.primary,.accent):enabled,.debugBar .primary:enabled{background:var(--vscode-button-background);color:var(--vscode-button-foreground);border-color:var(--vscode-button-border,transparent)}
+  .commandBar .accent:enabled{box-shadow:inset 1px 0 color-mix(in srgb,currentColor 26%,transparent)}
+  .commandBar :is(.primary,.accent):hover:enabled,.debugBar .primary:hover:enabled{background:var(--vscode-button-hoverBackground)}
   .commandBar .action:hover:enabled,.debugBar .action:hover:enabled{background:var(--vscode-toolbar-hoverBackground)}
   .commandBar button:disabled,.debugBar button:disabled,.target:disabled{background:transparent;color:var(--vscode-disabledForeground);cursor:default}
+  .choices{position:fixed;z-index:10;padding:4px;box-sizing:border-box;width:max-content;max-width:calc(100vw - 12px);
+    max-height:calc(100vh - 12px);overflow:auto;border:1px solid var(--vscode-menu-border,var(--vscode-contrastBorder,transparent));
+    background:var(--vscode-menu-background,var(--vscode-editorWidget-background,#292929));color:var(--vscode-menu-foreground,inherit);
+    box-shadow:0 3px 12px var(--vscode-widget-shadow,#0005);border-radius:6px}
+  .choices button{width:100%;border:0;justify-content:space-between;gap:12px;text-align:left}
+  .choices button:is(:hover,:focus):enabled{background:var(--vscode-menu-selectionBackground,var(--vscode-button-background));color:var(--vscode-menu-selectionForeground,var(--vscode-button-foreground))}
+  .choices small{opacity:.8}
   .debugBar{gap:5px;padding:6px 0;border-top:1px solid var(--vscode-contrastBorder,color-mix(in srgb,currentColor 12%,transparent))}
   .debugBar button{padding-inline:8px;min-height:26px;border-radius:4px}
   .mode{display:flex;gap:6px;align-items:center;margin-right:auto;font-size:.86em;font-weight:500}
@@ -290,9 +334,10 @@ export function renderTelemetryHtml(snap:TelemetryViewSnapshot):string {
   .progress{font-size:.86em;gap:5px;min-height:23px}
   .progress time{margin-left:auto;flex:none;font-variant-numeric:tabular-nums;white-space:nowrap}
   .progress button{padding:3px}
-  @media(max-width:275px){.commandBar{gap:5px}.commandBar button,.debugBar button{padding-inline:3px}.debugBar{gap:3px}}
-  @media(max-width:256px){.commandBar button svg,.debugBar button svg{display:none}}
-  @media(max-width:190px){.commandBar{flex-wrap:wrap}.editActions{flex-basis:100%}.debugBar{flex-wrap:wrap}}
+  .choices button span{white-space:normal}
+  @media(max-width:290px){.commandBar,.editActions{gap:5px}.commandBar button,.debugBar button{padding-inline:4px}.debugBar{gap:3px}}
+  @media(max-width:255px){.commandBar button svg,.debugBar button svg{display:none}.actionSplit>.arrow{width:19px}}
+  @media(max-width:210px){.commandBar,.debugBar{flex-wrap:wrap}.editActions{flex-basis:100%}.commandBar>.actionSplit{margin-left:auto}}
   .channel{gap:8px;margin:7px 0 3px;cursor:default}
   .endpoint{gap:5px;font-weight:500;font-size:.93em;white-space:nowrap}
   .editorMark,.ideMark,.statusGlyph{stroke-linecap:round;stroke-linejoin:round}
@@ -339,7 +384,51 @@ export function renderTelemetryHtml(snap:TelemetryViewSnapshot):string {
   </style></head><body><main>${body}</main>${snap.sidebar?'<nav data-share="'+esc(snap.sidebar.share)+'" data-session="'+esc(snap.sidebar.session)+'">'+snap.sidebar.html+'</nav>':''}
   <script nonce="${snap.nonce}">
   const api=acquireVsCodeApi();
-  document.querySelectorAll('button[data-command]').forEach(b=>b.onclick=()=>api.postMessage({command:b.dataset.command,arg:b.dataset.arg||undefined}));
+  let pop;
+  function closeChoices(restore=false) {
+    if(!pop) return;
+    const {list,trigger}=pop;
+    pop=undefined;
+    list.hidden=true;
+    trigger.setAttribute('aria-expanded','false');
+    if(restore) trigger.focus();
+  }
+  function openChoices(trigger) {
+    const list=document.getElementById(trigger.getAttribute('aria-controls'));
+    closeChoices();
+    list.hidden=false;
+    trigger.setAttribute('aria-expanded','true');
+    const rect=trigger.parentElement.getBoundingClientRect();
+    const x=Math.max(6,Math.min(innerWidth-list.offsetWidth-6,rect.right-list.offsetWidth));
+    list.style.left=x+'px';
+    list.style.top=Math.max(6,rect.bottom+list.offsetHeight+10<=innerHeight?rect.bottom+4:rect.top-list.offsetHeight-4)+'px';
+    const items=Array.from(list.querySelectorAll('button:enabled'));
+    pop={list,trigger,items};
+    items[0]?.focus({preventScroll:true});
+  }
+  for(const arrow of document.querySelectorAll('button[aria-haspopup="menu"]')) {
+    arrow.onclick=()=>pop?.trigger===arrow?closeChoices(true):openChoices(arrow);
+    arrow.onkeydown=e=>{if(e.key==='ArrowDown'){e.preventDefault();openChoices(arrow)}};
+  }
+  document.addEventListener('pointerdown',e=>{
+    if(pop && !pop.trigger.contains(e.target) && !pop.list.contains(e.target)) closeChoices();
+  });
+  document.addEventListener('keydown',e=>{
+    if(!pop) return;
+    if(e.key==='Tab'){closeChoices(true);return}
+    if(e.key==='Escape'){e.preventDefault();closeChoices(true);return}
+    const {items}=pop;
+    const i=items.indexOf(document.activeElement);
+    const next={ArrowUp:i-1,ArrowDown:i+1,Home:0,End:items.length-1}[e.key];
+    if(typeof next==='number'){e.preventDefault();items[(next+items.length)%items.length]?.focus()}
+  });
+  window.addEventListener('resize',()=>closeChoices());
+  window.addEventListener('blur',()=>closeChoices());
+  document.querySelector('main').addEventListener('scroll',()=>closeChoices());
+  document.querySelectorAll('button[data-command]').forEach(b=>b.onclick=()=>{
+    closeChoices(true);
+    api.postMessage({command:b.dataset.command,arg:b.dataset.arg||undefined});
+  });
   const clock=document.querySelector('time[data-start]');
   if(clock) {
     const update=()=>{clock.textContent=Math.max(0,Math.floor((Date.now()-Number(clock.dataset.start))/1000))+' s'};

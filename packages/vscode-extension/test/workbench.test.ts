@@ -24,7 +24,7 @@ it.each<[Partial<TelemetryViewSnapshot>,string]>([
 });
 
 it('keeps Watch and replay separate from the project selector and displays a verified session',()=>{
-  const hb:AgentHeartbeat={...heartbeat,projectKind:'project',capabilities:['sync_v1','write_guard','simulation_session_v1','simulation_watch_v1']};
+  const hb:AgentHeartbeat={...heartbeat,projectKind:'project',projectSaveStamp:'saved',capabilities:['sync_v1','write_guard','simulation_session_v1','simulation_watch_v1']};
   const live=renderTelemetryHtml({...base,heartbeat:{...hb,plcOnline:true,simulationState:'run'}});
   expect(live).toContain('class="centerFace orange"');
   expect(live).toContain('Writes paused');
@@ -37,6 +37,20 @@ it('keeps Watch and replay separate from the project selector and displays a ver
   expect(unknown).toMatch(/data-command="liveWatch"[^>]*disabled/);
   const offline=renderTelemetryHtml({...base,heartbeat:{...hb,simulationState:'ready'}});
   expect(offline).not.toMatch(/data-command="simulationLogin"[^>]*disabled/);
+  expect(offline).toMatch(/data-command="simulationDownload"[^>]*><svg/);
+  expect(offline).toContain('aria-controls="loginOptions"');
+  expect(offline).toContain('Log in without download');
+  expect(live).not.toContain('data-command="simulationDownload"');
+  for (const change of [{simulationState:null},{projectDirty:true},{plcOnline:null},{writeCompatible:false}]) {
+    const blocked=renderTelemetryHtml({...base,heartbeat:{...hb,simulationState:'ready',...change}});
+    expect(blocked).toMatch(/data-command="simulationDownload"[^>]*disabled/);
+    expect(blocked).toMatch(/data-command="simulationLogin"[^>]*disabled/);
+  }
+  expect(renderTelemetryHtml({...base,heartbeat:hb})).toContain('Enable simulation, then restart');
+  expect(offline).toContain('aria-controls="buildOptions"');
+  expect(offline).toContain('data-command="verifyAndSave"');
+  expect(offline).toContain('data-command="build"');
+  expect(offline).toContain('data-command="diagnose"');
   const opening=renderTelemetryHtml({...base,activity:{label:'Loading project libraries…',since:2000}});
   expect(opening).toContain('data-start="2000"');
   expect(opening).toContain('data-command="showOutput"');
