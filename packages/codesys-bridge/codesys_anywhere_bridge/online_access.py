@@ -1,0 +1,283 @@
+# -*- coding: utf-8 -*-
+"""Interactive IDE only. A queue client can request consent but cannot grant it."""
+from __future__ import unicode_literals
+
+import hashlib
+import json
+import os
+import re
+import time
+import uuid
+
+from .bridge_core import AgentError, _bind_sp15_applications, atomic_write_json, read_json_file
+from .read_grant import _require
+from .simulation_session import _target
+from .xml_compat import normalize_guid, ZERO_GUID
+
+try:
+    text = unicode
+except NameError:
+    text = str
+
+
+def supported_version(version):
+    # The version is only a candidate. Required runtime contracts are checked below.
+    return bool(re.match(r"^(?:CODESYS\s+)?V?3\.5\.(?:1[0-9]|2[0-2])\.\d+$", version.strip(), re.I))
+
+
+def _digest(data):
+    return hashlib.sha256(json.dumps(data, ensure_ascii=True, sort_keys=True).encode("ascii")).hexdigest()
+
+
+def _route(device):
+    simulation = device.get_simulation_mode()
+    _require(type(simulation) is bool, "TARGET_MODE_UNKNOWN")
+    if simulation:
+        return ("simulation", "", "")
+    gateway = normalize_guid(device.get_gateway())
+    address = text(device.get_address() or "").strip()
+    _require(gateway != ZERO_GUID and re.match(r"^[0-9a-f-]{36}$", gateway, re.I) and
+             address and len(address) <= 256 and not any(ord(c) < 32 for c in address),
+             "DEVICE_ROUTE_UNVERIFIED")
+    return ("device", gateway, address)
+
+
+def _local_directory():
+    from System import Environment
+    home = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData)
+    _require(home and os.path.isabs(home), "LOCAL_PROFILE_REQUIRED")
+    return os.path.join(home, "CODESYS Anywhere", "online-access")
+
+
+class OnlineAccess(object):
+    """One saved application and route per IDE Bridge. Never accept a caller-supplied target."""
+
+    def __init__(self, agent, state):
+        self.agent, self.state = agent, state
+        self.form = self.owner = self.ticket = None
+        self.pending_until = self.retry_after = 0
+        self.query, self.contract = _bind_sp15_applications()
+        self.query()  # resolve the manager now, on the ScriptEngine stack
+        app, self.key, device = _target(agent, allow_device=True)
+        self.route = _route(device)
+        self.device = self.route[0] == "device"
+        self.title = text(device.get_name()) + " / " + text(app.get_name())
+        self.binding = dict(version=1, workspace=os.path.normcase(agent.workspace_root),
+                            project=self.key[0], application=self.key[2], device=self.key[3],
+                            route=list(self.route), ide=agent._ide_version())
+        self.file = os.path.join(_local_directory(), _digest(self.binding["workspace"]) + ".json")
+        session = agent.simulation_session
+        self.shared = bool(session and session.handle is not None and not self.device)
+        self.handle = session.bound_handle(self.key) if self.shared else agent.online.create_online_application(app)
+        self.approval_error = None
+
+    def verify(self):
+        app, key, device = _target(self.agent, allow_device=True)
+        _require(key == self.key and _route(device) == self.route, "ONLINE_TARGET_CHANGED")
+        return app
+
+    def approved(self):
+        try:
+            return os.path.isfile(self.file) and read_json_file(self.file) == self.binding
+        except Exception:
+            return False
+
+    def _native(self):
+        apps = self.query()
+        if apps.Length == 0:
+            _require(self.handle.is_logged_in is False, "ONLINE_STATE_UNKNOWN")
+            return None
+        _require(apps.Length == 1 and self.handle.is_logged_in is True, "LOGIN_NOT_UNIQUE")
+        current = apps[0]
+        def get(name):
+            return self.contract.GetProperty(name).GetValue(current, None)
+        _require(get("IsLoggedIn") is True and normalize_guid(get("ApplicationGuid")) == self.key[2],
+                 "IDENTITY_UNVERIFIED")
+        return current, int(get("ApplicationSessionId"))
+
+    def _owned(self, current):
+        if not self.owner or not current:
+            return False
+        from System import Object
+        return Object.ReferenceEquals(current[0], self.owner[0]) and current[1] == self.owner[1]
+
+    def summary(self):
+        app = self.verify()
+        current = self._native()
+        if not self._owned(current):
+            self.owner = None
+        approved = self.approved()
+        status = "offline"
+        if current:
+            status = str(self.handle.application_state).lower()
+            if status not in ("run", "stop"):
+                status = "online"
+        matched = bool(current and app.is_uptodate is True)
+        result = dict(target=self.route[0], label=self.title, approved=approved,
+                      pending=self.form is not None, state=status, programMatches=matched,
+                      readable=bool(approved and matched and status == "run"), owned=bool(self.owner))
+        if self.approval_error:
+            result["issue"] = self.approval_error
+        elif current and not matched:
+            result["issue"] = "PROGRAM_MISMATCH"
+        elif current and status != "run":
+            result["issue"] = "PROGRAM_NOT_RUNNING"
+        return result
+
+    def heartbeat(self):
+        try:
+            if self.form is not None and time.time() > self.pending_until:
+                self.form.Close()
+            return self.summary()
+        except AgentError as err:
+            return dict(readable=False, issue=err.code)
+        except Exception:
+            return dict(readable=False, issue="ONLINE_STATE_UNKNOWN")
+
+    def check_read(self):
+        app = self.verify()
+        _require(self.approved(), "LOCAL_APPROVAL_REQUIRED")
+        _require(self._native() and app.is_uptodate is True and
+                 str(self.handle.application_state).lower() == "run", "PROGRAM_NOT_RUNNING_OR_STALE")
+
+    def _request(self):
+        if self.approved() or self.form is not None:
+            return
+        _require(time.time() >= self.retry_after, "APPROVAL_COOLDOWN")
+        # Modeless, with an explicit negative default. The Bridge must keep pumping heartbeats.
+        from System.Windows.Forms import Form, Button, TextBox, ScrollBars, FormStartPosition
+        form = Form()
+        form.Text = "CODESYS Anywhere | Read access / 只读授权"
+        form.Width, form.Height = 560, 355
+        form.StartPosition = FormStartPosition.CenterScreen
+        body = TextBox()
+        body.Multiline, body.ReadOnly, body.ScrollBars = True, True, ScrollBars.Vertical
+        body.SetBounds(12, 12, 515, 235)
+        body.Text = "\r\n".join([
+            "Allow VS Code and local agents to log in and read this target?",
+            "允许本工作区的插件及本地智能体登录并读取以下目标？",
+            "No download, start, writes or forcing. / 不下载、不启动、不写值、不强制。",
+            "Experimental / 实验性功能", self.route[0], self.key[0], self.title,
+            "Gateway: " + self.route[1], "Address: " + self.route[2],
+            "Applies to this Windows user until revoked. / 当前用户有效，直到撤销。"])
+        yes, no = Button(), Button()
+        yes.Text, no.Text = "Allow / 允许", "Cancel / 取消"
+        yes.SetBounds(265, 258, 125, 34)
+        no.SetBounds(399, 258, 125, 34)
+        form.Controls.Add(body)
+        form.Controls.Add(yes)
+        form.Controls.Add(no)
+        form.CancelButton = no
+        form.AcceptButton = no
+
+        def accept(sender, event):
+            try:
+                _require(self.form is form and time.time() <= self.pending_until, "APPROVAL_EXPIRED")
+                self.verify()
+                if not os.path.isdir(os.path.dirname(self.file)):
+                    os.makedirs(os.path.dirname(self.file))
+                atomic_write_json(self.file, self.binding)
+            except Exception:
+                self.approval_error = "APPROVAL_NOT_SAVED"
+            finally:
+                form.Close()
+
+        def closed(sender, event):
+            self.form = None
+            self.retry_after = time.time() + 30
+        yes.Click += accept
+        no.Click += lambda sender, event: form.Close()
+        form.FormClosed += closed
+        self.approval_error = None
+        self.pending_until = time.time() + 120
+        self.form = form
+        try:
+            form.Show()
+        except Exception:
+            self.form = None
+            form.Dispose()
+            raise
+
+    def _stop_reader(self):
+        stop = self.state.pop("stop_watch", None)
+        if stop:
+            stop()
+
+    def _login(self):
+        from scriptengine import OnlineChangeOption
+        self.verify()
+        _require(self.approved(), "LOCAL_APPROVAL_REQUIRED")
+        if self._native():
+            return self.summary()  # never take ownership of a manual login
+        _require(int(OnlineChangeOption.Keep) == 3, "KEEP_UNAVAILABLE")
+        self.owner = None
+        self.handle.login(OnlineChangeOption.Keep, False)
+        self.verify()
+        current = self._native()
+        _require(current is not None, "ONLINE_LOGIN_FAILED")
+        token = str(uuid.uuid4())
+        self.owner = (current[0], current[1], token)
+        result = self.summary()
+        _require(result["owned"], "IDENTITY_CHANGED")
+        result["lease"] = token
+        return result
+
+    def _logout(self, lease):
+        _require(self._owned(self._native()) and lease == self.owner[2], "SESSION_NOT_OWNED")
+        self._stop_reader()
+        self.verify()
+        _require(self._owned(self._native()), "IDENTITY_CHANGED")
+        self.handle.logout()
+        self.owner = None
+        _require(self._native() is None, "LOGOUT_UNVERIFIED")
+        return self.summary()
+
+    def request(self, params):
+        try:
+            return self._request_checked(params)
+        except AgentError:
+            raise
+        except Exception:
+            raise AgentError("ONLINE_OPERATION_FAILED", "Check CODESYS authentication and the active target.")
+
+    def _request_checked(self, params):
+        _require(isinstance(params, dict), "INVALID_REQUEST")
+        mode = params.get("mode")
+        if params == {"mode": "status"}:
+            result = self.summary()
+            self.ticket = (str(uuid.uuid4()), time.time())
+            result["ticket"] = self.ticket[0]
+            return result
+        ticket, self.ticket = self.ticket, None
+        _require(ticket and params.get("ticket") == ticket[0] and
+                 0 <= time.time() - ticket[1] <= 8, "ONLINE_REQUEST_EXPIRED")
+        keys = {"mode", "ticket", "lease"} if mode == "logout" else {"mode", "ticket"}
+        _require(set(params) == keys, "INVALID_REQUEST")
+        if mode == "revoke":
+            if self.form is not None:
+                self.form.Close()
+            if self.approved():
+                os.remove(self.file)
+            self._stop_reader()
+            return self.summary()
+        self.verify()
+        if mode == "request":
+            self._request()
+            return self.summary()
+        if mode == "login":
+            return self._login()
+        if mode == "logout":
+            return self._logout(params["lease"])
+        raise AgentError("INVALID_REQUEST", "Unsupported access operation")
+
+    def close(self):
+        if self.form is not None:
+            self.form.Close()
+        if not self.shared and self.handle is not None:
+            handle, self.handle = self.handle, None
+            dispose = getattr(handle, "Dispose", None)
+            if callable(dispose):
+                dispose()
+            else:
+                from System import IDisposable
+                IDisposable.Dispose(handle)

@@ -254,6 +254,8 @@ class ResidentJob(object):
         now = self.clock()
         _require(not self.delivered and isinstance(params, dict)
                  and params.get("session") == self.arm, "WATCH_SESSION_EXPIRED")
+        if getattr(self.reader, "access", None) is not None:
+            self.reader.check_session()
         if ((self.failed_stream and params.get("stream") == self.failed_stream) or
                 (self.failed_task and params.get("task") == self.failed_task)):
             raise AgentError("WATCH_VALUE_UNAVAILABLE", "SP15 monitoring value unavailable")
@@ -308,7 +310,8 @@ class ResidentJob(object):
 
 class ResidentBridge(SimulationBridge):
     def arm(self, clock, project_watch=False):
-        _require(self._write_compatible() and self.system.ui_present is True, "SP15_UI_REQUIRED")
+        _require((self._write_compatible() or getattr(self, "approved_reader", None) is not None) and
+                 self.system.ui_present is True, "SP15_UI_REQUIRED")
         self.clock, self.next_beat = clock, 0
         reader = SimulationReader(self, resident=True)
         if getattr(self, "session_handle", None) is not None:
@@ -319,13 +322,15 @@ class ResidentBridge(SimulationBridge):
     def write_heartbeat(self):
         if self.clock() >= self.next_beat:
             atomic_write_json(self.heartbeat_path, dict(timestamp=time.time(),
-                              writeCompatible=False, watchSession=self.job.arm))
+                              writeCompatible=False, watchSession=self.job.arm,
+                              watchTarget="device" if self.approved_reader and self.approved_reader.device else "simulation"))
             self.next_beat = self.clock() + 1000
 
 
-def start(folder, projects, system, online, session_handle=None):
+def start(folder, projects, system, online, session_handle=None, approved_reader=None):
     def make_bridge(*args):
         bridge = ResidentBridge(*args)
         bridge.session_handle = session_handle
+        bridge.approved_reader = approved_reader
         return bridge
     return arm_simulation(folder, projects, system, online, bridge_type=make_bridge)

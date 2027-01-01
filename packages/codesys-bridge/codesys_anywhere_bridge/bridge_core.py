@@ -364,6 +364,8 @@ class CodesysBridge(object):
         self.projects = projects_api
         self.use_sp15_manager = False
         self.simulation_session = None
+        self.online_access = None
+        self.online_issue = None
         self.opening_project = False
         self.watch_launcher = None
         self.watch_ticket = None
@@ -554,13 +556,17 @@ class CodesysBridge(object):
         logged_in = self.is_plc_online()
         stamp = self._save_stamp(project)
         activity = "opening" if self.opening_project else "libraries" if project is not None and self._loading_libraries() else None
+        access = self.online_access.heartbeat() if self.online_access else None
         return {
+            "onlineAccess": access,
+            "onlineIssue": self.online_issue,
             "pid": os.getpid(),
             "timestamp": now_ts,
             "isoTime": iso_now,
             "agentVersion": __version__,
             "protocolVersion": BRIDGE_PROTOCOL_VERSION,
-            "capabilities": list(BRIDGE_CAPABILITIES) + (["simulation_watch_v1"] if self.watch_launcher else []) + \
+            "capabilities": list(BRIDGE_CAPABILITIES) + (["simulation_watch_v1"] if self.watch_launcher and self.simulation_session else []) + \
+                            (["online_session_v1", "online_watch_v1"] if self.online_access else []) + \
                             (["simulation_session_v1"] if self.simulation_session else []),
             "watchTicket": self.watch_ticket,
             "watchIssue": self.watch_issue,
@@ -611,7 +617,7 @@ class CodesysBridge(object):
             req_id = req.get("id", filename[4:-5])
             # Connect checks write compatibility as soon as it sees the reply.
             # A slow open can outlive the previous heartbeat by several seconds.
-            if req.get("action") in ("open_project", "simulation_execute") and res.get("ok"):
+            if req.get("action") in ("open_project", "simulation_execute", "online_access") and res.get("ok"):
                 # Publish the post-command state before the UI releases its busy
                 # button. A failed status write must not lose an executed reply.
                 try:
@@ -653,6 +659,8 @@ class CodesysBridge(object):
             "save_project": self._handle_save_project,
         }
 
+        if self.online_access:
+            handlers["online_access"] = self.online_access.request
         if self.watch_launcher:
             handlers["prepare_watch"] = self._prepare_watch
         if self.simulation_session:

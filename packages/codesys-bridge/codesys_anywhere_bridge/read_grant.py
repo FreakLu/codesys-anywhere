@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Internal simulation-only policy. No queue action can issue a grant.
+"""Internal read policy. No queue action can issue a grant.
 
 The IDE adapter must supply independent identity evidence, a fresh login
 generation and resolved symbol kinds. Never deserialize these from a request.
@@ -18,12 +18,17 @@ except NameError:
 # The generation must change on relogin even when the SP15 session ID repeats.
 Identity = namedtuple("Identity", "project device application generation program")
 Observation = namedtuple("Observation", "identity simulation logged_in login_count program_verified symbols")
+class DeviceObservation(Observation):
+    """Constructed only after checking the local operator grant and the live route."""
+    __slots__ = ()
+
+
 _PATH = re.compile(r"^[a-zA-Z_][a-zA-Z_0-9]*(?:\.[A-Za-z_][a-zA-Z_0-9]*(?:\[-?[0-9]{1,10}\])?){1,8}\Z")
 
 
 def _require(condition, code):
     if not condition:
-        raise AgentError(code, "Simulation read refused: " + code)
+        raise AgentError(code, "Read refused: " + code)
 
 
 def _known(value):
@@ -32,7 +37,8 @@ def _known(value):
 
 
 def _validate(observed, names):
-    _require(isinstance(observed, Observation) and observed.simulation is True, "SIMULATION_REQUIRED")
+    _require((type(observed) is Observation and observed.simulation is True) or
+             (type(observed) is DeviceObservation and observed.simulation is False), "SIMULATION_REQUIRED")
     _require(observed.logged_in is True and type(observed.login_count) is int and
              observed.login_count == 1, "LOGIN_NOT_UNIQUE")
     _require(isinstance(observed.identity, Identity) and all(_known(v) for v in observed.identity)
@@ -56,6 +62,7 @@ class ReadGrant(object):
                  and len(set(n.lower() for n in names)) == len(names), "INVALID_SIGNALS")
         _require(_finite_ms(now_ms) and _finite_ms(ttl_ms) and 0 < ttl_ms <= 60000, "INVALID_TIME")
         _validate(observed, names)
+        self._observation_type = type(observed)
         self._identity = observed.identity
         self._names = tuple(names)
         self._purpose = purpose
@@ -74,6 +81,6 @@ class ReadGrant(object):
         _require(purpose == self._purpose and isinstance(names, (list, tuple))
                  and tuple(names) == self._names, "GRANT_SCOPE_MISMATCH")
         _validate(observed, self._names)
-        _require(observed.identity == self._identity, "IDENTITY_CHANGED")
+        _require(type(observed) is self._observation_type and observed.identity == self._identity, "IDENTITY_CHANGED")
         self._previous = now_ms
         self._revoked = False

@@ -1,0 +1,154 @@
+import os
+import sys
+import tempfile
+import unittest
+from types import SimpleNamespace as NS
+from unittest.mock import Mock, patch
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from codesys_anywhere_bridge import online_access as access
+from codesys_anywhere_bridge.bridge_core import AgentError, CodesysBridge, atomic_write_json
+from codesys_anywhere_bridge.read_grant import DeviceObservation, Identity, Observation, ReadGrant
+from codesys_anywhere_bridge.simulation_session import _target
+
+
+class Applications(list):
+    @property
+    def Length(self):
+        return len(self)
+
+
+class AccessTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = tmp.name
+        path = os.path.join(self.root, "fixture.project")
+        with open(path, "wb") as f:
+            f.write(b"mock")
+        self.app = NS(guid="app", get_name=lambda: "Application", is_uptodate=True)
+        self.device = NS(guid="dev", get_name=lambda: "Device", get_children=lambda deep: [self.app],
+                         get_simulation_mode=lambda: False, get_address=lambda: "00AF",
+                         get_gateway=lambda: "11111111-1111-1111-1111-111111111111")
+        self.project = NS(path=path, active_application=self.app, dirty=False,
+                          get_children=lambda deep: [self.device])
+        self.apps = Applications()
+        self.handle = Mock(application_state="run", is_logged_in=False)
+        self.handle.login.side_effect = lambda *args: self.attach()
+        self.handle.logout.side_effect = self.detach
+        self.agent = CodesysBridge(self.root, NS(primary=self.project), NS(version="3.5.15.0"),
+                                    NS(create_online_application=Mock(return_value=self.handle)))
+        atomic_write_json(os.path.join(self.agent.meta_dir, "config.json"), dict(projectFile="fixture.project"))
+        contract = NS(GetProperty=lambda key: NS(GetValue=lambda obj, index: getattr(obj, key)))
+        for fixture in [patch.object(access, "_bind_sp15_applications", return_value=(lambda: self.apps, contract)),
+                        patch.object(access, "_local_directory", return_value=os.path.join(self.root, "profile")),
+                        patch.dict(sys.modules, System=NS(Object=NS(ReferenceEquals=lambda a,b: a is b)),
+                                   scriptengine=NS(OnlineChangeOption=NS(Keep=3)))]:
+            fixture.start()
+            self.addCleanup(fixture.stop)
+        self.service = access.OnlineAccess(self.agent, {})
+        self.agent.online_access = self.service
+
+    def attach(self):
+        self.apps.append(NS(IsLoggedIn=True, ApplicationGuid="app", ApplicationSessionId=7))
+        self.handle.is_logged_in = True
+
+    def detach(self):
+        self.apps.clear()
+        self.handle.is_logged_in = False
+
+    def approve(self):
+        atomic_write_json(self.service.file, self.service.binding)
+
+    def request(self, mode, **args):
+        ticket = self.service.request(dict(mode="status"))["ticket"]
+        return self.service.request(dict(mode=mode, ticket=ticket, **args))
+
+    def test_agent_cannot_grant_permission_or_supply_target(self):
+        with self.assertRaisesRegex(AgentError, "LOCAL_APPROVAL_REQUIRED"):
+            self.request("login")
+        for mode in ["allow", "download", "start", "write_variable"]:
+            with self.assertRaises(AgentError) as error:
+                self.request(mode)
+            self.assertEqual(error.exception.code, "INVALID_REQUEST")
+        self.approve()
+        with self.assertRaisesRegex(AgentError, "INVALID_REQUEST"):
+            self.request("login", address="00FF")
+        self.handle.login.assert_not_called()
+        with self.assertRaisesRegex(AgentError, "SIMULATION_REQUIRED"):
+            _target(self.agent)
+
+    def test_login_without_download_read_and_own_logout(self):
+        self.approve()
+        ticket = self.service.request({"mode": "status"})["ticket"]
+        result = self.service.request(dict(mode="login", ticket=ticket))
+        self.assertEqual(result["target"], "device")
+        self.assertTrue(result["readable"])
+        self.service.check_read()
+        self.handle.login.assert_called_once_with(3, False)
+        self.handle.start.assert_not_called()
+        with self.assertRaisesRegex(AgentError, "EXPIRED"):
+            self.service.request(dict(mode="login", ticket=ticket))
+        with self.assertRaisesRegex(AgentError, "NOT_OWNED"):
+            self.request("logout", lease="other")
+        self.assertFalse(self.request("logout", lease=result["lease"])["owned"])
+        self.handle.logout.assert_called_once_with()
+
+    def test_manual_login_or_reused_id_is_never_released(self):
+        self.approve()
+        token = self.request("login")["lease"]
+        self.detach()
+        self.attach()
+        self.assertNotIn("lease", self.request("login"))
+        with self.assertRaisesRegex(AgentError, "NOT_OWNED"):
+            self.request("logout", lease=token)
+        self.handle.logout.assert_not_called()
+        self.assertTrue(self.service.summary()["readable"])
+        self.request("revoke")
+        self.assertFalse(self.service.summary()["readable"])
+        with self.assertRaisesRegex(AgentError, "LOCAL_APPROVAL_REQUIRED"):
+            self.service.check_read()
+
+    def test_changed_route_mode_or_program_blocks_reads(self):
+        self.approve()
+        self.attach()
+        self.app.is_uptodate = False
+        self.assertFalse(self.service.summary()["readable"])
+        with self.assertRaisesRegex(AgentError, "STALE"):
+            self.service.check_read()
+        self.app.is_uptodate = True
+        self.device.get_address = lambda: "00BE"
+        with self.assertRaisesRegex(AgentError, "TARGET_CHANGED"):
+            self.service.check_read()
+        self.device.get_simulation_mode = lambda: True
+        with self.assertRaisesRegex(AgentError, "TARGET_CHANGED"):
+            self.service.check_read()
+        self.assertFalse(access.OnlineAccess(self.agent, {}).approved())
+
+    def test_stop_is_never_turned_into_start(self):
+        self.device.get_simulation_mode = lambda: True
+        self.service = access.OnlineAccess(self.agent, {})
+        self.approve()
+        self.handle.application_state = "stop"
+        result = self.request("login")
+        self.assertEqual(result["issue"], "PROGRAM_NOT_RUNNING")
+        self.assertFalse(result["readable"])
+        self.handle.start.assert_not_called()
+        self.handle.stop.assert_not_called()
+
+    def test_observation_cannot_switch_target_kind(self):
+        key = Identity("p", "d", "a", "session", "code")
+        obs = DeviceObservation(key, False, True, 1, True, {"Main.x": "data"})
+        grant = ReadGrant(obs, ["Main.x"], "snapshot", 0, 500)
+        grant.check(obs, ["Main.x"], "snapshot", 1)
+        with self.assertRaisesRegex(AgentError, "IDENTITY_CHANGED"):
+            grant.check(Observation(key, True, True, 1, True, obs.symbols), ["Main.x"], "snapshot", 2)
+
+    def test_version_candidates_and_missing_route(self):
+        for version in ["3.5.10.0", "CODESYS V3.5.15.40", "3.5.22.1"]:
+            self.assertTrue(access.supported_version(version))
+        for version in ["3.5.9.0", "unknown", "3.5.15.40 (MockRuntime)", "3.5.23.0"]:
+            self.assertFalse(access.supported_version(version))
+        self.device.get_address = lambda: ""
+        with self.assertRaisesRegex(AgentError, "ROUTE_UNVERIFIED"):
+            self.service.check_read()

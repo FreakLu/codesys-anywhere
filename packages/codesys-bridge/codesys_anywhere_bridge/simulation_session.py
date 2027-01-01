@@ -9,7 +9,7 @@ from .read_grant import _require
 from .xml_compat import normalize_guid, ZERO_GUID
 
 
-def _target(agent):
+def _target(agent, allow_device=False):
     project = agent._require_open_project()
     path = os.path.normcase(os.path.abspath(project.path or ""))
     root = os.path.normcase(os.path.abspath(agent.workspace_root)) + os.sep
@@ -31,7 +31,9 @@ def _target(agent):
     _require(len(devices) == 1, "AMBIGUOUS_DEVICE")
     device = devices[0]
     device_id = normalize_guid(device.guid)
-    _require(device_id != ZERO_GUID and device.get_simulation_mode() is True, "SIMULATION_REQUIRED")
+    mode = device.get_simulation_mode()
+    _require(device_id != ZERO_GUID and (mode is True or (allow_device and mode is False)),
+             "SIMULATION_REQUIRED")
     return app, (path, stamp, active, device_id), device
 
 

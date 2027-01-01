@@ -6,7 +6,7 @@ import uuid
 
 from .watch_symbols import discover, parse_scalar
 from .bridge_core import _bind_sp15_applications
-from .read_grant import Identity, Observation, _require
+from .read_grant import DeviceObservation, Identity, Observation, _require
 from .xml_compat import normalize_guid
 
 NAMES = ("Main.caSimEnable", "Main.caSimCounter", "Main.caSimWave",
@@ -32,6 +32,7 @@ class SimulationReader(object):
         import System
         self.system = System
         self.bridge = bridge
+        self.access = getattr(bridge, "approved_reader", None) if resident else None
         self.handle = None
         self.borrowed = False
         self.native = None
@@ -99,7 +100,11 @@ class SimulationReader(object):
         _require(os.path.normcase(os.path.abspath(project.path)) == self.path and
                  normalize_guid(project.active_application.guid) == self.active and
                  project.dirty is False, "PROJECT_CHANGED")
-        _require(self.device.get_simulation_mode() is True, "SIMULATION_REQUIRED")
+        if self.access is not None:
+            self.access.check_read()
+            _require(self.access.key[2:] == (self.active, normalize_guid(self.device.guid)), "IDENTITY_CHANGED")
+        else:
+            _require(self.device.get_simulation_mode() is True, "SIMULATION_REQUIRED")
         apps = self.query()
         _require(apps.Length == 1, "LOGIN_NOT_UNIQUE")
         current = apps[0]
@@ -151,6 +156,8 @@ class SimulationReader(object):
                             self.generation, self.program)
         # Indexed names can only originate in the bounded declaration expansion in bind().
         symbols = {n: "indexed-data" if self.selected is not None and "[" in n else "data" for n in self.names}
+        if self.access is not None and self.access.device:
+            return DeviceObservation(identity, False, True, 1, True, symbols)
         return Observation(identity, True, True, 1, True, symbols)
 
     def _monitor_paths(self, names):

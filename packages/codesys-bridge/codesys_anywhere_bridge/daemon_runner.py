@@ -64,6 +64,9 @@ def stop_codesys_ui_daemon():
     stop_watch = state.pop("stop_watch", None)
     if stop_watch:
         stop_watch()
+    access = getattr(state.get("agent"), "online_access", None)
+    if access is not None:
+        access.close()
     session = getattr(state.get("agent"), "simulation_session", None)
     if session is not None and hasattr(session, "close"):
         session.close()
@@ -93,7 +96,8 @@ def start_codesys_ui_daemon(workspace_root, projects_api, system_api, online_api
     gui = sys.platform == "cli" and bool(getattr(system_api, "ui_present", True))
     agent.use_sp15_manager = gui and "3.5.15." in agent._ide_version()
     state = _get_anchor_dict()
-    if gui and agent.use_sp15_manager and agent._write_compatible() and online_api is not None:
+    from .online_access import OnlineAccess, supported_version
+    if gui and online_api is not None and supported_version(agent._ide_version()):
         import uuid
 
         initializing = True
@@ -102,28 +106,47 @@ def start_codesys_ui_daemon(workspace_root, projects_api, system_api, online_api
             from .resident import start
             folder = os.path.join(agent.meta_dir, "resident-watch")
             owner = agent.simulation_session
-            # Legacy Watch-only workspaces can still attach inline at startup.
-            handle = None if initializing and owner.handle is None else owner.watch_handle()
-            session, stop_watch = start(folder, projects_api, system_api, online_api, handle)
+            access = agent.online_access
+            # Unverified IDE versions and physical targets require an approved reader.
+            if access and (access.device or owner is None):
+                access.check_read()
+                handle = access.handle
+            else:
+                access = None
+                handle = None if initializing and owner.handle is None else owner.watch_handle()
+            session, stop_watch = start(folder, projects_api, system_api, online_api, handle, access)
             state["stop_watch"] = stop_watch
             return {"session": session}
 
         from .simulation_session import SimulationSession
-        agent.simulation_session = SimulationSession(agent, state)
+        if agent._write_compatible():
+            agent.simulation_session = SimulationSession(agent, state)
         try:
             _accept_initial_open(agent)
-            agent.simulation_session.prime()
+            if agent.simulation_session:
+                agent.simulation_session.prime()
         except AgentError:
             # An empty IDE or a non-simulation workspace can still use the normal Bridge.
             pass
         except Exception as err:
             print("[CODESYS Anywhere] Simulation handle unavailable: " + type(err).__name__)
-        agent.watch_launcher = prepare_watch
-        agent.watch_ticket = str(uuid.uuid4())
+        try:
+            agent.online_access = OnlineAccess(agent, state)
+            agent.use_sp15_manager = True
+        except AgentError as err:
+            agent.online_issue = err.code
+        except Exception:
+            agent.online_issue = "ONLINE_API_UNAVAILABLE"
+        if agent.simulation_session or agent.online_access:
+            agent.watch_launcher = prepare_watch
+            agent.watch_ticket = str(uuid.uuid4())
+    elif gui:
+        agent.online_issue = "ONLINE_VERSION_UNVERIFIED"
     status = agent.write_heartbeat()
     # SP15 can require the initial online handle to be created inside ScriptEngine.
     # Validate the simulation before opening it. No values are read until subscribed.
-    if (agent.watch_launcher and status["projectKind"] == "project" and
+    if (agent.watch_launcher and not (agent.online_access and agent.online_access.device)
+            and status["projectKind"] == "project" and
             status["plcOnline"] is True and status["projectDirty"] is False):
         try:
             agent._launch_watch()
