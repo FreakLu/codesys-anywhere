@@ -113,6 +113,34 @@ class AccessTest(unittest.TestCase):
         with self.assertRaisesRegex(AgentError, "LOCAL_APPROVAL_REQUIRED"):
             self.service.check_read()
 
+    def test_revoke_does_not_report_success_on_profile_read_failure(self):
+        self.approve()
+        ticket = self.service.request({"mode": "status"})["ticket"]
+        with patch.object(access, "read_json_file", side_effect=IOError("unavailable")):
+            with self.assertRaises(AgentError) as error:
+                self.service.request(dict(mode="revoke", ticket=ticket))
+        self.assertEqual(error.exception.code, "ONLINE_OPERATION_FAILED")
+        self.assertTrue(self.service.approved())
+
+    def test_dirty_project_allows_only_revocation_and_keeps_manual_session(self):
+        self.approve()
+        self.attach()
+        stop = self.service.state["stop_watch"] = Mock()
+        self.project.dirty = True
+        status = self.service.request({"mode": "status"})
+        self.assertEqual(status["state"], "unknown")
+        self.assertFalse(status["readable"])
+        self.project.dirty = False
+        with self.assertRaisesRegex(AgentError, "SAVE_PROJECT_FIRST"):
+            self.service.request(dict(mode="login", ticket=status["ticket"]))
+        self.project.dirty = True
+        self.assertFalse(self.request("revoke")["approved"])
+        self.project.dirty = False
+        self.assertFalse(self.service.summary()["readable"])
+        stop.assert_called_once_with()
+        self.handle.logout.assert_not_called()
+        self.handle.login.assert_not_called()
+
     def test_changed_route_mode_or_program_blocks_reads(self):
         self.approve()
         self.attach()
@@ -213,7 +241,8 @@ class AccessTest(unittest.TestCase):
     def test_stale_ticket_or_invalid_gateway_is_refused(self):
         self.approve()
         ticket = self.service.request({"mode": "status"})["ticket"]
-        self.service.tickets[ticket] -= 9
+        issued, blocked = self.service.tickets[ticket]
+        self.service.tickets[ticket] = (issued - 9, blocked)
         with self.assertRaisesRegex(AgentError, "EXPIRED"):
             self.service.request(dict(mode="login", ticket=ticket))
         self.device.get_gateway = lambda: "-" * 36

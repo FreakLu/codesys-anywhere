@@ -138,7 +138,7 @@ export interface OnlineAccessStatus {
   label: string;
   approved: boolean;
   pending: boolean;
-  state: 'offline' | 'run' | 'stop' | 'online';
+  state: 'offline' | 'run' | 'stop' | 'online' | 'unknown';
   programMatches: boolean;
   readable: boolean;
   owned: boolean;

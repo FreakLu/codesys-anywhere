@@ -273,7 +273,8 @@ export async function onlineSession(workspace:string, mode:OnlineOperation, leas
     const res=await engine.transport.sendRequest<AccessReply>('online_access',params,params.mode==='login'?60000:10000);
     if(!res.ok || !res.data) throw new OnlineAccessError(res.code || 'ONLINE_ACCESS_FAILED');
     const a=res.data;
-    if(!['simulation','device'].includes(a.target) || !['offline','online','run','stop'].includes(a.state) ||
+    if(!['simulation','device'].includes(a.target) || !['offline','online','run','stop','unknown'].includes(a.state) ||
+        (a.state==='unknown' && (a.readable || a.owned || a.programMatches || typeof a.issue!=='string' || !a.issue)) ||
         typeof a.label!=='string' || ![a.approved,a.pending,a.readable,a.programMatches,a.owned].every(v=>typeof v==='boolean') ||
         (a.readable && (!a.approved || !a.programMatches || a.state!=='run')) ||
         (a.lease!==undefined && (params.mode!=='login' || !a.owned || !uuid.test(a.lease))))
@@ -283,6 +284,7 @@ export async function onlineSession(workspace:string, mode:OnlineOperation, leas
   const initial=await call({mode:'status'});
   let result=initial;
   if(mode!=='status') {
+    if(initial.state==='unknown' && mode!=='revoke') throw new OnlineAccessError(initial.issue!);
     if(!initial.ticket || !uuid.test(initial.ticket)) throw Error('ONLINE_REQUEST_EXPIRED');
     if(mode==='login' && !initial.approved) throw Error('LOCAL_APPROVAL_REQUIRED: use online-request first');
     result=await call({mode,ticket:initial.ticket,...(lease ? {lease} : {})});

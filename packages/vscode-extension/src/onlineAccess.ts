@@ -32,7 +32,9 @@ export class OnlineAccess {
       const target=(info.target==='device'?tr('Device'):tr('Simulation'))+' · '+info.label;
       const key='onlineLease:'+root;
       const lease=await this.context.secrets.get(key);
-      if(!info.owned && lease) await this.context.secrets.delete(key);
+      if(info.state==='unknown') {
+        if(offer || (!info.approved && !info.pending)) throw new OnlineAccessError(info.issue!);
+      } else if(!info.owned && lease) await this.context.secrets.delete(key);
       const request=tr('Request read access'), revoke=tr('Revoke read access');
       const login=tr('Log in without download'), logout=tr('Log out');
       const options:string[]=[];
@@ -52,7 +54,9 @@ export class OnlineAccess {
       const result=await onlineSession(root,op,op==='logout'?lease:undefined);
       if(result.lease) await this.context.secrets.store(key,result.lease);
       if(op==='logout') await this.context.secrets.delete(key);
-      if(result.issue) void vscode.window.showWarningMessage(target+' · '+tr(onlineIssueHint(result.issue)));
+      if(op==='revoke' && !result.approved && !result.pending)
+        void vscode.window.showInformationMessage(target+' · '+tr('Read access disabled'));
+      else if(result.issue) void vscode.window.showWarningMessage(target+' · '+tr(onlineIssueHint(result.issue)));
       else if(result.pending) void vscode.window.showInformationMessage(tr('Check CODESYS for approval'));
     } catch(err) {
       const detail=err instanceof OnlineAccessError ? tr(onlineIssueHint(err.code)) : String(err);

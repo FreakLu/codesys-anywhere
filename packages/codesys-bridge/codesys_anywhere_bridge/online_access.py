@@ -285,20 +285,30 @@ class OnlineAccess(object):
         except Exception:
             raise AgentError("ONLINE_OPERATION_FAILED", "Check CODESYS authentication and the active target.")
 
+    def _access_status(self):
+        # A dirty project or an ambiguous IDE session must not prevent the
+        # operator from withdrawing the grant for the original binding.
+        result = self.heartbeat()
+        if "target" not in result:
+            result.update(target=self.route[0], label=self.title, approved=self.approved(),
+                          pending=self.form is not None, state="unknown", programMatches=False, owned=False)
+        return result
+
     def _request_checked(self, params):
         _require(isinstance(params, dict), "INVALID_REQUEST")
         mode = params.get("mode")
         if params == {"mode": "status"}:
-            result = self.summary()
+            result = self._access_status()
             # Status polling by another MCP client must not invalidate a VS Code action.
             now = time.time()
-            self.tickets = dict((key, ts) for key, ts in self.tickets.items() if 0 <= now - ts <= 8)
+            self.tickets = dict((key, entry) for key, entry in self.tickets.items() if 0 <= now - entry[0] <= 8)
             if len(self.tickets) >= 32:
-                del self.tickets[min(self.tickets, key=self.tickets.get)]
+                del self.tickets[min(self.tickets, key=lambda k: self.tickets[k][0])]
             result["ticket"] = str(uuid.uuid4())
-            self.tickets[result["ticket"]] = now
+            blocked = result["issue"] if result["state"] == "unknown" else None
+            self.tickets[result["ticket"]] = (now, blocked)
             return result
-        issued = self.tickets.pop(params.get("ticket"), None)
+        issued, blocked = self.tickets.pop(params.get("ticket"), (None, None))
         _require(issued is not None and 0 <= time.time() - issued <= 8, "ONLINE_REQUEST_EXPIRED")
         keys = {"mode", "ticket", "lease"} if mode == "logout" else {"mode", "ticket"}
         _require(set(params) == keys, "INVALID_REQUEST")
@@ -306,10 +316,12 @@ class OnlineAccess(object):
             self.tickets.clear()
             if self.form is not None:
                 self.form.Close()
-            if self.approved():
+            # A profile read failure is not evidence that a grant was removed.
+            if os.path.isfile(self.file) and read_json_file(self.file) == self.binding:
                 os.remove(self.file)
             self._stop_reader()
-            return self.summary()
+            return self._access_status()
+        _require(blocked is None, blocked)
         self.verify()
         if mode == "request":
             self._request()

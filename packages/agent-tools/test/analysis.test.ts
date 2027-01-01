@@ -57,7 +57,7 @@ it('uses the same approved device session from MCP and CLI without accepting tar
   const watch=new FileQueueTransport(path.join(ws,'.codesys-anywhere','resident-watch'));
   watch.ensureDirectories();
   const actions:string[]=[];
-  let approved=false, connected=false;
+  let approved=false, connected=false, dirty=false;
   const publishDevice=(session:string)=>{
     fs.writeFileSync(transport.heartbeatFile,JSON.stringify({...beat,timestamp:Date.now()/1000,
       plcOnline:connected,watchSession:session,onlineAccess:{target:'device',label:'fixture',approved,
@@ -91,8 +91,10 @@ it('uses the same approved device session from MCP and CLI without accepting tar
         (params.mode!=='logout'||params.lease===lease);
       const login=params.mode==='login';
       if(ok && (login || params.mode==='logout')) connected=login;
+      if(ok && params.mode==='revoke') approved=false;
       const data={target:'device',label:'fixture',approved,pending:params.mode==='request',
         state:connected?'run':'offline',programMatches:connected,owned:connected,readable:connected,
+        ...(dirty?{state:'unknown',issue:'SAVE_PROJECT_FIRST'}:{}),
         ...(params.mode==='status'?{ticket}:login?{lease}:{})};
       fs.writeFileSync(path.join(transport.responsesDir,'res-'+id+'.json'),JSON.stringify({id,ok,data}));
     }
@@ -132,6 +134,10 @@ it('uses the same approved device session from MCP and CLI without accepting tar
     publishDevice('active');
     await expect(query('watch-snapshot',{signals:'Main.Motor.Speed'})).rejects.toThrow('Project or target changed');
     expect(modes.filter(m=>!m.endsWith('/status'))).toEqual(['online_access/request','online_access/login','online_access/logout']);
+    dirty=true;
+    await expect(query('online-login')).rejects.toThrow('SAVE_PROJECT_FIRST');
+    expect(modes.filter(m=>m.endsWith('/login'))).toHaveLength(1);
+    expect(await query('online-revoke')).toMatchObject({state:'unknown',approved:false,readable:false});
     fs.writeFileSync(transport.heartbeatFile,JSON.stringify({...beat,openProjectPath:'wrong.project'}));
     await expect(query('online-login')).rejects.toThrow('PROJECT_MISMATCH');
   } finally { clearInterval(timer); }
