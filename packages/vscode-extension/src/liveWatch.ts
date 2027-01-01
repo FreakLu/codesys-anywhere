@@ -1,8 +1,53 @@
+import { writeFile } from 'node:fs/promises';
+import path from 'node:path';
 import * as vscode from 'vscode';
 import { liveWatchSession } from '@codesys-anywhere/core';
 import { sampleChartHtml } from './ui/sampleChart';
 import { tr } from './ui/language';
 
+type WatchClient = Awaited<ReturnType<typeof liveWatchSession>>;
+
+async function reviewHistory(client: WatchClient, workspace: string, signal: AbortSignal) {
+  const duration = await vscode.window.showQuickPick([1, 5, 15, 30].map(minutes => ({
+    label: minutes + ' min', seconds: minutes * 60,
+  })), { title: tr('Watch history'), placeHolder: tr('Review recent samples while monitoring continues') });
+  if (!duration || signal.aborted) return;
+  const window = await vscode.window.withProgress({
+    location: vscode.ProgressLocation.Window, title: tr('Loading Watch history…'),
+  }, () => client.history(duration.seconds, signal));
+  if (signal.aborted) return;
+  const title = tr('Watch history');
+  const view = vscode.window.createWebviewPanel('codesysAnywhere.watchHistory', title,
+    vscode.ViewColumn.Active, { enableScripts: true, localResourceRoots: [] });
+  const range = window.startMs/1000 + ' – ' + window.endExclusiveMs/1000 + ' s';
+  view.webview.onDidReceiveMessage(async event => {
+    if (event?.type !== 'export') return;
+    try {
+      const file = await vscode.window.showSaveDialog({
+        defaultUri: vscode.Uri.file(path.join(workspace, 'Watch-' + Date.now() + '.csv')),
+        filters: { CSV: ['csv'] },
+      });
+      if (!file) return;
+      if (file.scheme !== 'file' || !file.fsPath.toLowerCase().endsWith('.csv'))
+        throw Error(tr('Choose a new local CSV file.'));
+      const lines = ['time,signal,value'];
+      for (let i = 0; i < window.series[0].points.length; i++) {
+        for (const {name, points} of window.series) {
+          const {timeMs, value} = points[i];
+          lines.push([timeMs, name, value ?? ''].join(','));
+        }
+      }
+      await writeFile(file.fsPath, lines.join('\n') + '\n', {flag:'wx'});
+      void vscode.window.showInformationMessage(tr('Watch history exported') + ' · ' + file.fsPath);
+    } catch (error) {
+      void vscode.window.showErrorMessage(String(error));
+    }
+  });
+  view.webview.html = sampleChartHtml(range, window.series, window.gapMs, undefined,
+    false, false, false, false, true);
+}
+
+let running = false;
 let choosing = false;
 let current: vscode.WebviewPanel | undefined;
 let remembered = { session: '', names: [] as string[] };
@@ -35,12 +80,17 @@ export async function openLiveWatch(workspace: string | null, fromEditor = false
     if (!choice) return;
     if (!choice.length || choice.length > 8) return vscode.window.showWarningMessage(tr('Select 1–8 simulation signals'));
     const names = choice.map(item => item.label);
+    if (current && running && previous.length === names.length && names.every(n => previous.includes(n))) {
+      current.reveal();
+      return;
+    }
     current?.dispose();
     await released;
     remembered = { session: client.session, names };
     const panel = vscode.window.createWebviewPanel('codesysAnywhere.liveWatch', tr('Live Watch'),
       vscode.ViewColumn.Active, { enableScripts: true, localResourceRoots: [], retainContextWhenHidden: true });
     current = panel;
+    running = true;
     const controller = new AbortController();
     let started = false;
     let last: object | undefined;
@@ -52,16 +102,56 @@ export async function openLiveWatch(workspace: string | null, fromEditor = false
       controller.abort();
       if (current === panel) current = undefined;
     });
-    panel.onDidChangeViewState(() => { if (last) send(last); });
-    panel.webview.onDidReceiveMessage(event => {
+    panel.onDidChangeViewState(() => {
+      if (last) send(last);
+      if (panel.visible && !changing) updateSharing();
+    });
+    let shared = false, changing = false, loading = false, ended = false;
+    const updateSharing = () => void panel.webview.postMessage({type: 'sharing', shared});
+    const report = (error: unknown) => {
+      if (current === panel && !controller.signal.aborted) void vscode.window.showErrorMessage(String(error));
+    };
+    panel.webview.onDidReceiveMessage(async event => {
+      if (event?.type === 'history' && !loading) {
+        loading = true;
+        try { await reviewHistory(client, workspace, controller.signal); }
+        catch (error) { report(error); }
+        finally { loading = false; }
+        return;
+      }
+      if (event?.type === 'share' && !changing && !controller.signal.aborted) {
+        changing = true;
+        try {
+          await client.share(!shared);
+          shared = !shared;
+        } catch (error) {
+          // A lost acknowledgement leaves sharing uncertain. Stop renewing the lease.
+          report(error);
+          controller.abort();
+        } finally {
+          changing = false;
+          if (current === panel) updateSharing();
+        }
+        return;
+      }
+      if (event?.type === 'endSession' && !ended) {
+        try {
+          await client.end();
+          ended = true;
+          controller.abort();
+          send({type: 'end', ended: true, text: tr('Watch session ended')});
+        } catch (error) { void vscode.window.showErrorMessage(String(error)); }
+        return;
+      }
       if (event?.type === 'edit') return openLiveWatch(workspace);
       if (event?.type === 'cancel') controller.abort();
       if (event?.type !== 'ready' || started) return;
       started = true;
       released = client.monitor(names, controller.signal, value => send({ type: 'preview', value }))
-        .then(() => send({ type: 'end', text: tr('Watch stopped') }))
+        .then(() => send({ type: 'end', text: tr(ended ? 'Watch session ended' : 'Watch stopped') }))
         .catch(error => send({ type: 'end', failed: !controller.signal.aborted,
-          text: controller.signal.aborted ? tr('Watch stopped') : String(error) }));
+          text: ended ? tr('Watch session ended') : controller.signal.aborted ? tr('Watch stopped') : String(error) }))
+        .finally(() => { if (current === panel) running = false; });
     });
     panel.webview.html = sampleChartHtml('', choice.map(s => ({
       name: s.label, kind: s.description === 'BOOL' ? 'bool' : 'number', points: [],

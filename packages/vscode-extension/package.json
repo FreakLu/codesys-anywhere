@@ -208,6 +208,7 @@
       {
         "command": "codesysAnywhere.liveWatch",
         "title": "%codesysAnywhere.liveWatch%",
+        "icon": "$(pulse)",
         "category": "CODESYS Anywhere"
       },
       {
@@ -302,6 +303,11 @@
         { "command": "codesysAnywhere.addToWatch", "when": "resourceExtname == .st", "group": "navigation@9" }
       ],
       "view/title": [
+        {
+          "command": "codesysAnywhere.liveWatch",
+          "when": "view == codesysAnywhere.telemetryView",
+          "group": "navigation@1"
+        },
         {
           "command": "codesysAnywhere.createObject",
           "when": "view == codesysAnywhere.objectsView",

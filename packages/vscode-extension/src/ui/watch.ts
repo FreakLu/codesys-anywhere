@@ -7,10 +7,13 @@ export function watchMarkup(names: string[], project = false, replay = false, fi
     <div class="toolbar"><strong>SP15 · ${replay ? esc(file) : project ? t('Project Watch') : 'WatchSimulation'}</strong>
       <span class="badge">${t(replay ? 'Offline replay' : 'Read-only simulation')}</span>
       <button id="hold" disabled aria-pressed="false">${t('Freeze display')}</button>
-      ${continuous ? '<button id="edit">' + t('Edit signals') + '</button>' : ''}
+      ${continuous ? `<button id="history" disabled>${t('History')}</button>
+        <button id="edit">${t('Edit signals')}</button>
+        <button id="share" disabled aria-pressed="false" title="${t('Share this selection and its history with local MCP and CLI clients')}">${t('Share with MCP')}</button>
+        <button id="endSession" title="${t('Clear history and release Watch access without logging out')}">${t('End session')}</button>` : ''}
       <button id="cancel">${t(continuous ? 'Stop Watch' : replay ? 'Replay again' : 'Cancel capture')}</button>
     </div>
-    <progress max="10000" value="0" aria-label="${t('Capture progress')}"></progress>
+    <progress ${continuous ? 'hidden' : ''} max="10000" value="0" aria-label="${t('Capture progress')}"></progress>
     <p id="status" role="status">${continuous ? t('Waiting for samples') : replay ? t('Offline replay') : t(project ? 'Run watch_project.py in the simulation IDE and select variables (up to 2 min).' : 'Waiting for arm_simulation.py in the running simulation (up to 2 min).')}</p>
     <table><thead><tr><th>${t('Plot')}</th><th>${t('Signal')}</th><th>${t('Value')}</th>
       <th>${t('Changes')}</th></tr></thead>
@@ -26,6 +29,7 @@ export const watchStyle = `
 .toolbar strong{overflow-wrap:anywhere}
 .toolbar{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:10px}
 .badge{color:var(--vscode-descriptionForeground);margin-right:auto}
+.watch button[aria-pressed=true]{background:var(--vscode-button-background);color:var(--vscode-button-foreground)}
 .watch progress{width:100%;height:4px;accent-color:var(--vscode-progressBar-background)}
 .watch table{border-collapse:collapse;width:100%;text-align:left;font:inherit}
 .watch th,.watch td{padding:4px 8px;border-bottom:1px solid var(--vscode-panel-border,GrayText)}
@@ -53,7 +57,13 @@ export const watchScript = `
 const api=acquireVsCodeApi();
 const rows=Array.from(document.querySelectorAll('.watch tbody tr'));
 const statusLine=byId('status');
-byId('edit')?.addEventListener('click',()=>api.postMessage({type:'edit'}));
+let sharingBusy=false,watchEnded=false;
+if(continuous){
+  for(const id of ['edit','history','share','endSession']) byId(id).onclick=()=>{
+    if(id==='share') sharingBusy=byId(id).disabled=true;
+    api.postMessage({type:id});
+  };
+}
 let pending, frozen=false, frameCount=0, missed=-1;
 const progress=document.querySelector('progress');
 const heads=Array.from(document.querySelectorAll('.head'));
@@ -131,7 +141,17 @@ byId('cancel').onclick=()=>{
   api.postMessage({type:'cancel'});
 };
 window.addEventListener('message',({data:m})=>{
+  if(continuous && m.type==='sharing'){
+    sharingBusy=false;
+    byId('share').disabled=watchEnded;
+    byId('share').textContent=m.shared && !watchEnded?ui.unshare:ui.share;
+    byId('share').setAttribute('aria-pressed',String(m.shared && !watchEnded));
+  }
   if(m.type==='preview'){
+    if(continuous){
+      byId('share').disabled=sharingBusy;
+      byId('history').disabled=false;
+    }
     pending=m.value;
     const c=pending.capture;
     if(replay){
@@ -147,6 +167,13 @@ window.addEventListener('message',({data:m})=>{
       drawPreview(pending);
     }
   } else if(m.type==='end'){
+    if(continuous){
+      watchEnded=true;
+      if(m.ended) byId('endSession').disabled=byId('edit').disabled=true;
+      byId('history').disabled=byId('share').disabled=true;
+      byId('share').textContent=ui.share;
+      byId('share').setAttribute('aria-pressed','false');
+    }
     byId('cancel').disabled=true;
     statusLine.classList.toggle('error',m.failed);
     statusLine.textContent=m.text;

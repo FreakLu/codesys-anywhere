@@ -13,7 +13,7 @@ interface Series {
 const colors = ['blue', 'orange', 'green', 'purple', 'yellow', 'red', 'teal', 'pink'];
 
 export function sampleChartHtml(file: string, series: Series[], gapMs: number,
-  capture?: { endReason: string; elapsedMs: number; durationMs: number }, live = false, project = false, replay = false, continuous = false) {
+  capture?: { endReason: string; elapsedMs: number; durationMs: number }, live = false, project = false, replay = false, continuous = false, history = false) {
   const nonce = randomBytes(16).toString('hex');
   const labels = (s: string) => esc(tr(s));
   const data = series.map(s => s.points.map(p => [p.timeMs, p.value]));
@@ -55,11 +55,12 @@ export function sampleChartHtml(file: string, series: Series[], gapMs: number,
     ['#3783ce','#dd812e','#259b70','#a871d7','#b69218','#db525c','#149c93','#d16ba5'][i]+')}').join('')}
   ${live ? watchStyle : ''}
   </style></head><body><header>
-  <h1>${continuous ? labels('Live Watch') : replay ? labels('Watch replay') : live ? labels(project ? 'Project Watch' : 'Simulation Watch') : labels('Offline samples') + ' · ' + esc(file)}</h1>
+  <h1>${history ? labels('Watch history') : continuous ? labels('Live Watch') : replay ? labels('Watch replay') : live ? labels(project ? 'Project Watch' : 'Simulation Watch') : labels('Offline samples') + ' · ' + esc(file)}</h1>
+  ${history ? '<div class="legend"><span>' + labels('Time since Watch started') + ' · ' + esc(file) + '</span><button id="export">' + labels('Export CSV') + '</button></div>' : ''}
   ${live ? watchMarkup(series.map(s => s.name), project, replay, file, continuous) : ''}
   ${capture && !replay ? '<p>' + labels('Capture') + ' · ' + esc(capture.endReason) + ' · ' +
     capture.elapsedMs + ' / ' + capture.durationMs + ' ms</p>' : ''}
-  <p>${labels(live ? '10 s window' : 'Full-file statistics')} · ${labels('Gap threshold')} ${gapMs} ms · ${labels(continuous ? 'Dashed lines mark delayed samples. Shading marks missing data. Click to place A and B on samples.' : 'Shading marks missing data. Click to place A and B on samples.')}</p>
+  <p>${labels(history ? 'Snapshot statistics' : live ? '10 s window' : 'Full-file statistics')} · ${labels('Gap threshold')} ${gapMs} ms · ${labels(continuous ? 'Dashed lines mark delayed samples. Shading marks missing data. Click to place A and B on samples.' : 'Shading marks missing data. Click to place A and B on samples.')}</p>
   <nav><button id="out" aria-label="${labels('Zoom out')}">−</button><button id="in" aria-label="${labels('Zoom in')}">+</button>
   <button id="all">${labels('Fit all')}</button><input id="pan" type="range" min="0" max="10000" value="0" aria-label="${labels('Pan')}">
   <button id="a" aria-pressed="true">A</button><button id="b" aria-pressed="false">B</button>
@@ -71,7 +72,8 @@ export function sampleChartHtml(file: string, series: Series[], gapMs: number,
   const gapMs = ${gapMs}, continuous = ${continuous};
   const live = ${live}, replay = ${replay};
   ${chartScript}
-  ${live ? 'const ui=' + JSON.stringify({ freeze: tr('Freeze display'), resume: tr('Resume display'),
+  ${history ? "const host=acquireVsCodeApi();byId('export').onclick=()=>host.postMessage({type:'export'});" : ''}
+  ${live ? 'const ui=' + JSON.stringify({ share: tr('Share with MCP'), unshare: tr('Stop sharing'), freeze: tr('Freeze display'), resume: tr('Resume display'),
     range: tr('Range'), mean: tr('Mean'), valid: tr('Valid samples'), frames: tr('Frames'), missed: tr('Missed') }).replace(/</g, '\\u003c') + ';' + watchScript : ''}
   </script></body></html>`;
 }
