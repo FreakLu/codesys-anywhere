@@ -160,6 +160,15 @@ class AccessTest(unittest.TestCase):
             self.service.check_read()
         self.device.get_children.assert_not_called()
 
+    def test_device_errors_do_not_send_operators_to_simulation(self):
+        self.project.dirty = True
+        self.assertEqual(self.service.heartbeat()["issue"], "SAVE_PROJECT_FIRST")
+        self.project.dirty = False
+        self.agent.online_issue = "NO_PROJECT_OPEN"
+        self.agent.online_access = None
+        self.project.xml_format = "sp15_lines"
+        self.assertEqual(self.agent.build_status_payload()["onlineIssue"], "ONLINE_RELOAD_REQUIRED")
+
     def test_changed_parent_cannot_reuse_approval(self):
         other = NS(guid="another", get_children=lambda deep: [self.app])
         self.app.parent = other

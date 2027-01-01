@@ -5,6 +5,8 @@ import {
   AgentHeartbeat,
   EngineRuntimeState,
   evaluateHeartbeatProtocol,
+  onlineIssueHint,
+  supportsOnlineSession,
   WorkspaceConfig,
 } from '@codesys-anywhere/core';
 
@@ -211,17 +213,18 @@ function project(snap:TelemetryViewSnapshot) {
     : editIssue || pending || (s.syncState==='error' ? hint : ''));
   const sessionEnabled = !sessionIssue;
   const access = !snap.mismatch && h?.projectOpen && h.onlineAccess && 'target' in h.onlineAccess
-    && h.capabilities?.includes('online_session_v1') ? h.onlineAccess : undefined;
+    && supportsOnlineSession(h) ? h.onlineAccess : undefined;
   const useAccess = access && (access.target==='device' || !supports);
   // A failed capability probe is not evidence that this is a simulation.
   const blockedAccess = !access && !snap.mismatch && h?.projectOpen && !state && !snap.activity?.button
-    ? h.onlineAccess?.issue || h.onlineIssue : undefined;
-  const blockedHint = blockedAccess ? tr('Online access unavailable')+' · '+blockedAccess : '';
+    ? h.onlineAccess?.issue || h.onlineIssue || (h.onlineAccess ? 'ONLINE_BRIDGE_UPDATE_REQUIRED' : undefined) : undefined;
+  const blockedHint = blockedAccess ? tr(onlineIssueHint(blockedAccess)) : '';
   const readReady = access?.approved && access.readable && access.programMatches && access.state==='run' &&
     h?.plcOnline===true && h.capabilities?.includes('online_watch_v1');
   const canWatch = !working && (!!readReady || (simulation && state==='run' && !!h?.capabilities?.includes('simulation_watch_v1')));
-  const accessLabel = access?.pending ? tr('Check CODESYS for approval') : !access?.approved ? tr('Request read access')
-    : access.issue || (access.state==='offline' ? tr('Log in without download') : tr('Read access enabled'));
+  const accessLabel = access?.pending ? tr('Check CODESYS for approval') : access?.issue ? tr(onlineIssueHint(access.issue))
+    : !access?.approved ? tr('Request read access')
+    : access.state==='offline' ? tr('Log in without download') : tr('Read access enabled');
   const targetLabel = access?.target==='device' ? 'PLC' : tr('Simulation');
   const buildInfo = tr('Last build')+' · '+translateStatus(build.label);
   const contextAction = !!cmd && cmd!=='verifyAndSave' && !working;
@@ -277,7 +280,7 @@ function project(snap:TelemetryViewSnapshot) {
       ${contextAction ? control(cmd,'next',buildLabel,tr(label),false,!emphasizeSession && !online)
         : pause ? buildButton : splitButton('buildOptions','Build options',buildButton,buildActions,!emphasizeSession && !online)}
     </div>
-    ${blockedHint ? control('onlineAccess','watch','Read access',blockedHint,true)
+    ${blockedHint ? control('onlineAccess','watch','Read access',blockedHint+' · '+blockedAccess,true)
       : useAccess ? control('onlineAccess','watch','Read access',accessLabel,working,!access.approved)
       : showLogout ? control('simulationLogout','leave','Log out',sessionIssue || tr('Log out of simulation'),!sessionEnabled)
       : splitButton('loginOptions','Login options',loginButton,loginActions,emphasizeSession)}

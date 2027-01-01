@@ -556,7 +556,8 @@ class CodesysBridge(object):
         access = self.online_access.heartbeat() if self.online_access else None
         return {
             "onlineAccess": access,
-            "onlineIssue": self.online_issue,
+            "onlineIssue": ("ONLINE_RELOAD_REQUIRED" if project is not None and self.online_issue == "NO_PROJECT_OPEN"
+                            else self.online_issue),
             "pid": os.getpid(),
             "timestamp": now_ts,
             "isoTime": iso_now,

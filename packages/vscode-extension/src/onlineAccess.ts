@@ -1,11 +1,11 @@
 import * as vscode from 'vscode';
-import { AgentHeartbeat, onlineSession } from '@codesys-anywhere/core';
+import { AgentHeartbeat, onlineSession, onlineIssueHint, OnlineAccessError, supportsOnlineSession } from '@codesys-anywhere/core';
 import { tr } from './ui/language';
 
 export function readableTarget(h:AgentHeartbeat|null|undefined) {
   if(!h?.projectOpen || h.plcOnline!==true) return false;
   return (h.simulationState==='run' && !!h.capabilities?.includes('simulation_watch_v1')) ||
-    (h.onlineAccess?.readable===true && h.onlineAccess.state==='run' && h.onlineAccess.approved &&
+    (supportsOnlineSession(h) && h.onlineAccess?.readable===true && h.onlineAccess.state==='run' && h.onlineAccess.approved &&
       h.onlineAccess.programMatches && !!h.capabilities?.includes('online_watch_v1'));
 }
 
@@ -18,7 +18,7 @@ export class OnlineAccess {
   offer(root:string,h:AgentHeartbeat) {
     const key='offerOnline:'+root;
     if(this.busy || this.offered.has(root) || !vscode.workspace.isTrusted ||
-       !this.context.globalState.get(key) || !h.onlineAccess || !('approved' in h.onlineAccess)) return;
+       !this.context.globalState.get(key) || !supportsOnlineSession(h) || !h.onlineAccess || !('approved' in h.onlineAccess)) return;
     this.offered.add(root);
     void this.context.globalState.update(key,undefined);
     if(!h.onlineAccess.approved && !h.onlineAccess.pending) void this.manage(root,true);
@@ -43,7 +43,7 @@ export class OnlineAccess {
       const title=target+' · '+(info.pending?tr('Check CODESYS for approval'):info.approved?tr('Read access enabled'):tr('Read access disabled'));
       const choice=offer ? await vscode.window.showInformationMessage(
         tr('Allow Agent login and read-only monitoring for this target?')+' '+target,request,tr('Not now'))
-        : await vscode.window.showQuickPick(options,{title,placeHolder:info.issue || tr('No download, start or variable writes.')});
+        : await vscode.window.showQuickPick(options,{title,placeHolder:info.issue ? tr(onlineIssueHint(info.issue)) : tr('No download, start or variable writes.')});
       if(!choice || choice===tr('Not now')) return;
       if(vscode.workspace.workspaceFolders?.[0]?.uri.fsPath!==root || !vscode.workspace.isTrusted) return;
       const op=choice===request?'request':choice===login?'login':choice===logout?'logout':'revoke';
@@ -52,10 +52,11 @@ export class OnlineAccess {
       const result=await onlineSession(root,op,op==='logout'?lease:undefined);
       if(result.lease) await this.context.secrets.store(key,result.lease);
       if(op==='logout') await this.context.secrets.delete(key);
-      if(result.issue) void vscode.window.showWarningMessage(target+' · '+result.issue);
+      if(result.issue) void vscode.window.showWarningMessage(target+' · '+tr(onlineIssueHint(result.issue)));
       else if(result.pending) void vscode.window.showInformationMessage(tr('Check CODESYS for approval'));
     } catch(err) {
-      void vscode.window.showErrorMessage(tr('Online access unavailable')+' · '+String(err));
+      const detail=err instanceof OnlineAccessError ? tr(onlineIssueHint(err.code)) : String(err);
+      void vscode.window.showErrorMessage(tr('Online access unavailable')+' · '+detail);
     } finally {
       this.busy=false;
       this.refresh();

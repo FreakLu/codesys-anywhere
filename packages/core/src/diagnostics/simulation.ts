@@ -1,5 +1,5 @@
 import { ThreeWaySyncEngine } from '../sync/threeWaySyncEngine';
-import type { OnlineAccessStatus } from '../types';
+import type { AgentHeartbeat, OnlineAccessStatus } from '../types';
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -215,6 +215,44 @@ function checkQueue(root: string) {
   subfolder(transport, 'responses');
 }
 
+const onlineHints:Record<string,string> = {
+  ONLINE_BRIDGE_UPDATE_REQUIRED: 'Update the interactive Bridge and reload it in CODESYS.',
+  ONLINE_RELOAD_REQUIRED: 'Reload the Bridge with the saved project open.',
+  ONLINE_TARGET_CHANGED: 'Project or target changed. Verify it and reload the Bridge.',
+  ONLINE_VERSION_UNVERIFIED: 'This IDE version has no verified online adapter.',
+  MONITOR_API_UNAVAILABLE: 'This IDE lacks the required monitoring interfaces.',
+  ONLINE_API_UNAVAILABLE: 'The IDE could not initialize its online interfaces.',
+  DEVICE_ROUTE_UNVERIFIED: 'Check the gateway and device address in CODESYS.',
+  PROGRAM_MISMATCH: 'The running program differs from the saved application.',
+  PROGRAM_NOT_RUNNING: 'The application is not in RUN. Check its state in CODESYS.',
+  PROJECT_MISMATCH: 'Open the project bound to this workspace.',
+  SAVE_PROJECT_FIRST: 'Save the project in CODESYS, then reload the Bridge.',
+  NO_ACTIVE_APPLICATION: 'Select an active application and reload the Bridge.',
+  APPROVAL_NOT_SAVED: 'Check the Windows user profile and request access again.',
+  APPROVAL_COOLDOWN: 'Wait 30 seconds before requesting access again.',
+  KEEP_UNAVAILABLE: 'The IDE cannot guarantee a login without download.',
+  ONLINE_OPERATION_FAILED: 'Check authentication and session state in CODESYS before retrying.',
+  AGENT_TIMEOUT: 'No final reply. Check the session status before retrying.',
+  SESSION_NOT_OWNED: 'Only the client holding the original login lease can log out.',
+  LOGIN_NOT_UNIQUE: 'Check that only the selected application is logged in.',
+};
+
+export function onlineIssueHint(code:string):string {
+  return Object.prototype.hasOwnProperty.call(onlineHints,code) ? onlineHints[code] : code;
+}
+
+export class OnlineAccessError extends Error {
+  constructor(readonly code:string) {
+    const hint=onlineIssueHint(code);
+    super(hint===code ? code : code+': '+hint);
+  }
+}
+
+export function supportsOnlineSession(beat:AgentHeartbeat) {
+  return beat.safetyFirewall==='approved_online_read_only' &&
+    evaluateHeartbeatProtocol(beat).protocolCompatible && !!beat.capabilities?.includes('online_session_v1');
+}
+
 export type OnlineOperation = 'status'|'request'|'login'|'logout'|'revoke';
 type AccessReply = OnlineAccessStatus & { ticket?: string; lease?: string };
 const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
@@ -226,15 +264,14 @@ export async function onlineSession(workspace:string, mode:OnlineOperation, leas
   const engine=new ThreeWaySyncEngine(workspace);
   const beat=engine.transport.getHeartbeat(3000);
   if(!beat) throw Error('BRIDGE_OFFLINE');
-  if(!evaluateHeartbeatProtocol(beat).protocolCompatible || beat.safetyFirewall!=='approved_online_read_only' ||
-      !beat.capabilities?.includes('online_session_v1'))
-    throw Error(beat.onlineIssue || 'ONLINE_BRIDGE_UPDATE_REQUIRED');
+  if(!supportsOnlineSession(beat))
+    throw new OnlineAccessError(beat.onlineIssue || 'ONLINE_BRIDGE_UPDATE_REQUIRED');
   if(!beat.projectOpen || beat.projectKind!=='project' || !engine.sameProject(engine.getConfig().projectFile,beat.openProjectPath))
-    throw Error('PROJECT_MISMATCH');
+    throw new OnlineAccessError('PROJECT_MISMATCH');
   checkQueue(workspace);
   const call=async(params:Record<string,string>)=>{
     const res=await engine.transport.sendRequest<AccessReply>('online_access',params,params.mode==='login'?60000:10000);
-    if(!res.ok || !res.data) throw Error(res.code || 'ONLINE_ACCESS_FAILED');
+    if(!res.ok || !res.data) throw new OnlineAccessError(res.code || 'ONLINE_ACCESS_FAILED');
     const a=res.data;
     if(!['simulation','device'].includes(a.target) || !['offline','online','run','stop'].includes(a.state) ||
         typeof a.label!=='string' || ![a.approved,a.pending,a.readable,a.programMatches,a.owned].every(v=>typeof v==='boolean') ||
@@ -249,7 +286,7 @@ export async function onlineSession(workspace:string, mode:OnlineOperation, leas
     if(!initial.ticket || !uuid.test(initial.ticket)) throw Error('ONLINE_REQUEST_EXPIRED');
     if(mode==='login' && !initial.approved) throw Error('LOCAL_APPROVAL_REQUIRED: use online-request first');
     result=await call({mode,ticket:initial.ticket,...(lease ? {lease} : {})});
-    if(result.target!==initial.target) throw Error('ONLINE_TARGET_CHANGED');
+    if(result.target!==initial.target) throw new OnlineAccessError('ONLINE_TARGET_CHANGED');
   }
   // The action ticket is private to this transaction. Only the caller that created
   // a login receives the corresponding logout lease.

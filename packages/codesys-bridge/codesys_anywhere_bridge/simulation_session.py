@@ -35,15 +35,16 @@ def _target(agent, allow_device=False, bound_device=None):
     project = agent._require_open_project()
     path = os.path.normcase(os.path.abspath(project.path or ""))
     root = os.path.normcase(os.path.abspath(agent.workspace_root)) + os.sep
+    mismatch = "PROJECT_MISMATCH" if allow_device else "SIMULATION_WORKSPACE_REQUIRED"
     _require(path.startswith(root) and path.endswith(".project") and os.path.isfile(path),
-             "SIMULATION_WORKSPACE_REQUIRED")
+             mismatch)
     config = os.path.join(agent.meta_dir, "config.json")
-    _require(os.path.isfile(config), "SIMULATION_WORKSPACE_REQUIRED")
+    _require(os.path.isfile(config), mismatch)
     bound = read_json_file(config).get("projectFile")
     _require(bound and os.path.normcase(os.path.abspath(os.path.join(root, bound))) == path,
-             "SIMULATION_WORKSPACE_REQUIRED")
+             mismatch)
     stamp = agent._save_stamp(project)
-    _require(stamp and project.dirty is False, "SAVE_SIMULATION_FIRST")
+    _require(stamp and project.dirty is False, "SAVE_PROJECT_FIRST" if allow_device else "SAVE_SIMULATION_FIRST")
     app = project.active_application
     _require(app is not None, "NO_ACTIVE_APPLICATION")
     active = normalize_guid(app.guid)
