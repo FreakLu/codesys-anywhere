@@ -371,8 +371,10 @@ export async function openLiveWatch(workspace: string | null, fromEditor = false
       }, () => {
         settings = vscode.workspace.onDidChangeConfiguration(change => {
           if (change.affectsConfiguration('codesysAnywhere.shareWatchHistory')) void syncSharing();
-          if (change.affectsConfiguration('codesysAnywhere.autoSaveWatchRecordings'))
-            recorder=autoSave() ? new WatchRecorder(choice,project,client.target) : undefined;
+          if (change.affectsConfiguration('codesysAnywhere.autoSaveWatchRecordings')) {
+            if(!autoSave()) recorder=undefined;
+            else recorder ??= new WatchRecorder(choice,project,client.target,'nextSlot');
+          }
         });
         return syncSharing();
       },(offset,capture)=>recorder?.append(offset,capture))

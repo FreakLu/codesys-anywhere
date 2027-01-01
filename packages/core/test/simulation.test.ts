@@ -10,6 +10,18 @@ it('anchors hints at ST tokens, excluding comments, strings and named parameters
   expect(refs[0].declarationEnd).toBe(rows[2].indexOf(';')+1);
 });
 
+it('starts a re-enabled recording after the overlapping preview, without backfilling disabled history',()=>{
+  const rec=new WatchRecorder([{name:'Main.x',kind:'INT'}],undefined,'device','nextSlot');
+  const frame=(slot:number,value:number)=>({slot,timeMs:slot*250+2,readMs:2,values:{'Main.x':value}});
+  rec.append(1800000,{elapsedMs:9754,frames:[frame(38,1),frame(39,2)]});
+  expect(rec.snapshot('Demo.project')).toBeUndefined();
+  rec.append(1800250,{elapsedMs:9754,frames:[frame(37,1),frame(38,2),frame(39,3)]});
+  rec.append(1800750,{elapsedMs:9754,frames:[frame(36,2),frame(37,3),frame(39,4)]});
+  const saved=rec.snapshot('Demo.project')!;
+  expect(saved).toMatchObject({offset:1810000,durationMs:750,rows:[[2,2,3],[502,2,4]]});
+  expect(recordingPlayback(expandRecording(saved)).full.capture.missedSlots).toBe(1);
+});
+
 it('archives overlapping windows once, retaining 30 minutes and real missing slots',()=>{
   const signals=[{name:'Main.Pump.Speed',kind:'REAL'}];
   const rec=new WatchRecorder(signals,undefined,'device');

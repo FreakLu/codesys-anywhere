@@ -22,16 +22,26 @@ export class WatchRecorder {
   private readonly ring=new Map<number,Row>();
   private end=0;
   private origin?:number;
+  private firstSlot?:number;
 
   constructor(signals:WatchSignal[], private readonly project?:string,
-    private readonly target?:'device'|'simulation') { this.signals=watchSignals(signals); }
+    private readonly target?:'device'|'simulation', start:'subscription'|'nextSlot'='subscription') {
+    this.signals=watchSignals(signals);
+    if(start==='subscription') this.firstSlot=0;
+  }
 
   append(offset:number, capture:unknown) {
     const window=capture as {elapsedMs:number;frames:{slot:number;timeMs:number;readMs:number;values:Record<string,number|boolean>}[]};
     this.origin ??= Date.now()-offset-window.elapsedMs;
+    // After re-enabling, the first preview can contain ten seconds of disabled
+    // history. Use it only to establish a boundary on the Bridge's timeline.
+    if(this.firstSlot===undefined) {
+      this.firstSlot=Math.ceil((offset+window.elapsedMs)/period);
+      return;
+    }
     for(const f of window.frames) {
       const slot=offset/period+f.slot;
-      if(slot<this.end-slots || this.ring.has(slot)) continue;
+      if(slot<this.firstSlot || slot<this.end-slots || this.ring.has(slot)) continue;
       const time=offset+f.timeMs;
       this.ring.set(slot,[time,f.readMs,...this.signals.map(s=>f.values[s.name])]);
       const end=Math.floor((time+f.readMs)/period)+1;
@@ -44,8 +54,8 @@ export class WatchRecorder {
   }
 
   snapshot(project:string) {
-    if(!this.ring.size || this.origin===undefined) return;
-    const first=Math.max(0,this.end-slots);
+    if(!this.ring.size || this.origin===undefined || this.firstSlot===undefined) return;
+    const first=Math.max(this.firstSlot,this.end-slots);
     const offset=first*period;
     const rows=Array.from(this.ring.values(),([time,read,...values])=>[time-offset,read,...values]);
     return {format:'watch-v1',project,target:this.target,recordedAt:new Date(this.origin+offset).toISOString(),
