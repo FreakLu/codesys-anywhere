@@ -308,6 +308,11 @@ def _replace_doc_text(doc, new_text):
 
 
 def _bind_sp15_login_query():
+    query, _ = _bind_sp15_applications()
+    return lambda: int(query().Length)
+
+
+def _bind_sp15_applications():
     # Resolve only the public SP15 contract. Cache metadata, never a session or result.
     import clr
     import System
@@ -338,7 +343,7 @@ def _bind_sp15_login_query():
     if param.Name != "bIgnoreHidden" or param.ParameterType != clr.GetClrType(System.Boolean):
         raise ValueError("Unexpected query parameter")
 
-    def query_count():
+    def query_apps():
         manager = getter.GetValue(None, None)
         if manager is None or not iface.IsInstanceOfType(manager):
             raise ValueError("Existing manager unavailable or incompatible")
@@ -346,9 +351,9 @@ def _bind_sp15_login_query():
         apps = query.Invoke(manager, System.Array[System.Object]([False]))
         if apps is None:
             raise ValueError("Null application list")
-        return int(apps.Length)
+        return apps
 
-    return query_count
+    return query_apps, app
 
 
 class CodesysBridge(object):
