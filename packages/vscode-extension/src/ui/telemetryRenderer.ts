@@ -23,6 +23,7 @@ export interface TelemetryViewSnapshot {
   dirty?: number;
   mismatch?: boolean;
   draftHint?: string;
+  activity?: {label:string; since:number};
   checking?:boolean;
   connecting?: boolean;
   objectCount: number;
@@ -104,6 +105,27 @@ function statusGlyph(label:string, tone:string) {
   return `<svg class="statusGlyph" viewBox="0 0 16 16" aria-hidden="true"><path d="${glyph}"/></svg>`;
 }
 
+const marks = {
+  folder:'M1.5 12.8V3h5l1.6 2h5.5v1.6M1.5 12.8l2.2-6.2h11l-2.1 6.2Z',
+  sync:'M2 7a6 6 0 0 1 10-3l2 2m0-4v4h-4M14 9a6 6 0 0 1-10 3l-2-2m0 4v-4h4',
+  build:'M2 5l4-3 5 4-2 2-2-1.6L4 9 1.5 7l2-2M8 7l6 6-1.5 1.5-6-6',
+  enter:'M9 2h4v12H9M1.5 8h8m-3-3 3 3-3 3',
+  leave:'M7 2H3v12h4m-1-6h8m-3-3 3 3-3 3',
+  watch:'M1 8h3l2-5 3 10 2-5h4',
+  replay:'M2 6a6 6 0 1 1 .6 5M2 2v4h4M8 5v3l2 1.5',
+  next:'M2 8h11m-4-4 4 4-4 4',
+  log:'M3 2h10v12H3zM6 5h4M6 8h4M6 11h2',
+};
+
+function mark(id:keyof typeof marks) {
+  return `<svg aria-hidden="true" viewBox="0 0 16 16"><path d="${marks[id]}"/></svg>`;
+}
+
+function control(cmd:string, icon:keyof typeof marks, text:string, title:string, disabled:boolean, primary=false) {
+  return `<button class="${primary?'primary':'action'}" data-command="${cmd}" title="${esc(title)}"
+    aria-label="${esc(title)}" ${disabled?'disabled':''}>${mark(icon)}<span>${esc(tr(text))}</span></button>`;
+}
+
 function project(snap:TelemetryViewSnapshot) {
   const {state:s,heartbeat:h,config} = snap;
   const {bridge,sync,build} = indicators(s,h,snap.building,snap.connecting || snap.checking,snap.mismatch);
@@ -112,7 +134,7 @@ function project(snap:TelemetryViewSnapshot) {
   const conflicts = Object.values(s.conflicts);
   const saved = !config.projectFile || !h?.projectOpen || snap.mismatch || typeof h.projectDirty!=='boolean'
     ? 'Save unknown' : h.projectDirty ? 'Project unsaved' : 'Project saved';
-  const working = snap.connecting || snap.busy || snap.building || (h && s.syncState==='syncing');
+  const working = !!snap.activity || snap.connecting || snap.busy || snap.building || (h && s.syncState==='syncing');
   const local = snap.dirty ? tr('Unsaved ST')+' · '+snap.dirty
     : s.queuedRelPaths.length ? tr('PENDING')+' · '+s.queuedRelPaths.length
     : !s.baseCommitSha ? tr('Not initialized') : tr('Local files');
@@ -128,10 +150,10 @@ function project(snap:TelemetryViewSnapshot) {
   const syncing = !!healthy && sync.label==='SYNCING' && !snap.building;
   const tone = snap.dirty && !urgent && sync.label!=='SYNCING' ? 'amber' : sync.tone;
   // Online, one sync tone drives the whole link. Offline, keep local edits distinct from the absent peer.
-  const remoteTone = h ? tone : snap.connecting || snap.checking ? 'cyan' : 'disconnected';
+  const remoteTone = h ? tone : snap.connecting || snap.checking || snap.activity ? 'cyan' : 'disconnected';
   const localTone = h || tone!=='standby' ? tone : s.baseCommitSha ? 'local' : 'standby';
   const switchLabel = tr(config.projectFile?'Switch project':'Choose project');
-  const canSync = !!h?.projectOpen && h.plcOnline===false && h.writeCompatible===true &&
+  const canSync = s.syncState!=='git_paused' && !!h?.projectOpen && h.plcOnline===false && h.writeCompatible===true &&
     evaluateHeartbeatProtocol(h).protocolCompatible &&
     !!config.projectFile && !working && !snap.dirty && !!s.baseCommitSha && !snap.mismatch && !conflicts.length;
   const syncHelp = tr(canSync?'Sync saved ST changes between VS Code and CODESYS':'Check the connection, save ST and resolve any write restrictions first.');
@@ -152,12 +174,35 @@ function project(snap:TelemetryViewSnapshot) {
     : snap.mismatch ? tr('Check the open project in Windows.') :
       s.syncState==='error' ? tr('Sync stopped. Check the log before retrying.') :
       h?.projectOpen && h.plcOnline!==false ? tr('Writes paused. Check PLC status in CODESYS.') : '';
-  return `<div class="target" title="${esc(target)}">${esc(path.win32.basename(target))}</div>
-  <div class="actions">
-    <button class="action" data-command="openProject" title="${tr('Choose a project or library in this workspace')}">
-      <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M1.5 13V3h5l2 2H14v2M1.5 13l2-6H15l-2 6Z"/></svg>${switchLabel}</button>
-    <button class="action" data-command="syncNow" title="${syncHelp}" ${canSync?'':'disabled'}>
-      <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2 7a6 6 0 0 1 10-3l2 2m0-4v4h-4M14 9a6 6 0 0 1-10 3l-2-2m0 4v-4h4"/></svg>${tr('Sync now')}</button>
+  const state = h?.simulationState;
+  const simulation = !snap.mismatch && h?.plcOnline === true && (state==='run'||state==='stop'||state==='online');
+  const online = h?.plcOnline === true;
+  const supports = !!h?.capabilities?.includes('simulation_session_v1') && !snap.mismatch &&
+    h.projectKind==='project' && h.writeCompatible===true && evaluateHeartbeatProtocol(h).protocolCompatible;
+  const sessionEnabled = !!h && supports && !working && !h.projectDirty && (simulation ||
+    (state==='ready' && h.plcOnline===false && !snap.dirty && !pause && !conflicts.length && !s.queuedRelPaths.length));
+  const canWatch = simulation && state==='run' && !working && !!h?.capabilities?.includes('simulation_watch_v1');
+  const buildInfo = tr('Last build')+' · '+translateStatus(build.label);
+  const contextAction = !!cmd && cmd!=='verifyAndSave' && !working;
+  const canBuild = cmd==='verifyAndSave' && !working;
+  const emphasizeSession = sessionEnabled && !pause && !online && (!contextAction || cmd==='connect');
+  const shortAction:Record<string,string> = {
+    connect: h?.projectOpen && !snap.mismatch ? 'Load ST' : 'Connect',
+    review:'Review', applyMerge:'Apply', capabilities:'Check', diagnose:'Inspect',
+    problems:'Issues', syncNow:'Review', 'workbench.view.scm':'Resolve', openProject:'Choose',
+  };
+  const buildLabel = contextAction ? shortAction[cmd] || label : pause ? 'Waiting' : 'Build';
+  const sessionHelp = simulation ? 'Log out of simulation' : supports && !state
+    ? 'Reload the interactive Bridge with the saved simulation project open and simulation enabled.'
+    : 'Log in and run simulation';
+  const notice = simulation && sync.label.startsWith('PLC-LOCKED')
+    ? tr('Writes paused') + (s.queuedRelPaths.length ? ' · '+s.queuedRelPaths.length+' '+tr('pending') : '') : activity;
+  const stage = snap.activity;
+  return `<div class="projectRow">
+    <button class="target" data-command="openProject" aria-label="${esc(switchLabel)}"
+      title="${esc(switchLabel+' · '+target)}" ${working?'disabled':''}>${mark('folder')}<span>${esc(path.win32.basename(target))}</span></button>
+    ${s.lastBuildAt || s.buildErrors || s.buildWarnings ? `<button class="build ${build.tone}" data-command="problems"
+      title="${esc([buildInfo,s.lastBuildAt].filter(Boolean).join(' · '))}">${esc(translateStatus(build.label))}</button>` : ''}
   </div>
   <div class="channel ${working?'working':''} ${!h?'offline':''}" role="group" aria-label="${esc(linkLabel)}" title="${esc(linkLabel)}">
     <span class="endpoint">${editorMark}VS Code</span>
@@ -166,13 +211,27 @@ function project(snap:TelemetryViewSnapshot) {
       <div class="wire">${healthy?'<i class="signal"></i>':''}</div>
       <i class="light ${remoteTone} ${h?'lit':''}"></i>
     </div>
-    <span class="endpoint">${bridgeMark(remoteTone,syncing)}CODESYS</span>
+    <span class="endpoint">${bridgeMark(remoteTone,syncing || !!stage)}CODESYS</span>
   </div>
-  <div class="status" role="status"><span class="${tone}">${statusGlyph(tone==='amber'?'PENDING':sync.label,tone)}${esc(activity)}</span> · ${tr(saved)}</div>
-  ${hint?`<div class="hint">${esc(hint)}</div>`:''}
-  ${button(cmd,label,true)}
-  <div class="build ${build.tone}" title="${esc([s.lastBuildAt,s.baseCommitSha].filter(Boolean).join(' · '))}">
-    ${button('problems',tr('Last build')+' · '+translateStatus(build.label))}</div>`;
+  ${stage ? `<div class="progress" role="status" title="${esc(stage.label)}"><span>${esc(stage.label)}</span><time data-start="${stage.since}"></time>
+    <button data-command="showOutput" title="${tr('View log')}" aria-label="${tr('View log')}">${mark('log')}</button></div>`
+    : `<div class="status" role="status"><span class="${tone}" title="${esc(syncText)}">${statusGlyph(tone==='amber'?'PENDING':sync.label,tone)}${esc(notice)}</span> · ${tr(saved)}</div>`}
+  ${hint && !stage && !(simulation && !pause && !conflicts.length && s.syncState!=='error') ? `<div class="hint">${esc(hint)}</div>` : ''}
+  <div class="commandBar">
+    <div class="editActions" role="group" aria-label="${tr('Project actions')}">
+      ${control('syncNow','sync','Sync',tr('Sync now')+' · '+syncHelp, !canSync)}
+      ${control(contextAction ? cmd : 'verifyAndSave',contextAction?'next':'build',buildLabel,
+        contextAction || pause ? tr(label) : tr('Build and save'), !contextAction && !canBuild, !emphasizeSession && !online)}
+    </div>
+    ${control(simulation?'simulationLogout':'simulationLogin',simulation?'leave':'enter',simulation?'Log out':'Log in',
+        tr(sessionHelp),!sessionEnabled,emphasizeSession)}
+  </div>
+  <div class="debugBar" role="group" aria-label="${tr('Online debugging')}">
+    <span class="mode ${simulation?'live':''}" data-state="${esc(state)}">${simulation ?
+      (state==='run'?'RUN':state==='stop'?'STOP':tr('Online')) : tr('Debug')}</span>
+    ${control('liveWatch','watch','Watch',tr('Live Watch'),!canWatch,!!online)}
+    ${control('watchReplay','replay','Replay',tr('Replay Watch recording'),false)}
+  </div>`;
 }
 
 export function renderTelemetryHtml(snap:TelemetryViewSnapshot):string {
@@ -194,14 +253,46 @@ export function renderTelemetryHtml(snap:TelemetryViewSnapshot):string {
   button:disabled{cursor:default;color:var(--vscode-foreground);background:var(--vscode-button-secondaryBackground)}
   .link:hover{text-decoration:underline}
   .welcome .link{display:block;color:var(--vscode-textLink-foreground);text-align:left;margin:4px 0}
-  .target{font-weight:600;white-space:nowrap;text-overflow:ellipsis;overflow:hidden;padding:2px 0}
+  .projectRow,.commandBar,.editActions,.debugBar,.progress,.channel,.endpoint,.track{display:flex;align-items:center}
   svg{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.5;flex:none}
-  .actions,.action,.channel,.endpoint,.track{display:flex;align-items:center}
-  .actions{gap:10px;margin:0 -3px;flex-wrap:wrap}
-  .action{gap:5px;padding:2px 3px;line-height:1.35;font-size:.93em}
-  .action svg{width:14px;height:14px}
-  .action:hover:enabled{background:var(--vscode-toolbar-hoverBackground);color:var(--vscode-textLink-foreground)}
-  .action:disabled{background:transparent;color:var(--vscode-disabledForeground)}
+  main button svg{stroke-linecap:round;stroke-linejoin:round;width:15px;height:15px;flex:none}
+  .projectRow{gap:6px;justify-content:space-between}
+  .projectRow button,.progress button{display:flex;align-items:center;gap:6px;min-width:0;padding:3px 2px}
+  .target{font-weight:600;text-align:left;font-size:1em}
+  .target span,.build,.progress span{white-space:nowrap;text-overflow:ellipsis;overflow:hidden}
+  .target svg,.status,.mode,.progress time{color:var(--vscode-descriptionForeground)}
+  .projectRow .build{font-size:.82em;display:block;max-width:40%;flex:none}
+  .target:hover:enabled,.build:hover,.progress button:hover{background:var(--vscode-toolbar-hoverBackground)}
+  .commandBar{margin:7px 0 8px;gap:8px}
+  .commandBar button,.debugBar button{border:1px solid transparent;min-width:0;display:flex;justify-content:center;
+    align-items:center;gap:4px;font-size:.9em;line-height:1.25;min-height:28px;margin:0;padding:4px 5px;width:auto}
+  .editActions{flex:2 1 0;min-width:0;align-items:stretch}
+  .commandBar button{flex:1 1 0;border-color:var(--vscode-contrastBorder,color-mix(in srgb,currentColor 22%,transparent));border-radius:5px}
+  .editActions button{background:color-mix(in srgb,var(--vscode-foreground) 4%,transparent)}
+  .editActions button:first-child{border-radius:5px 0 0 5px}
+  .editActions button:last-child{border-radius:0 5px 5px 0;margin-left:-1px}
+  .editActions button:focus-visible{z-index:1}
+  .commandBar .primary:enabled,.debugBar .primary:enabled{background:var(--vscode-button-background);color:var(--vscode-button-foreground);border-color:var(--vscode-button-border,transparent)}
+  .commandBar .primary:hover:enabled,.debugBar .primary:hover:enabled{background:var(--vscode-button-hoverBackground)}
+  .commandBar .action:hover:enabled,.debugBar .action:hover:enabled{background:var(--vscode-toolbar-hoverBackground)}
+  .commandBar button:disabled,.debugBar button:disabled,.target:disabled{background:transparent;color:var(--vscode-disabledForeground);cursor:default}
+  .debugBar{gap:5px;padding:6px 0;border-top:1px solid var(--vscode-contrastBorder,color-mix(in srgb,currentColor 12%,transparent))}
+  .debugBar button{padding-inline:8px;min-height:26px;border-radius:4px}
+  .mode{display:flex;gap:6px;align-items:center;margin-right:auto;font-size:.86em;font-weight:500}
+  .mode.live::before{content:"";border:1px solid currentColor;border-radius:50%;width:5px;height:5px;background:currentColor}
+  .mode.live{color:var(--vscode-foreground);font-weight:600}
+  .commandBar button[data-command=simulationLogout]:enabled{border-color:color-mix(in srgb,currentColor 33%,transparent)}
+  .projectRow .target:hover span{text-decoration:underline;text-underline-offset:3px}
+  @media(max-width:240px){.progress button{padding:1px}.progress{font-size:.83em}}
+  .mode[data-state=run]::before{color:var(--vscode-testing-iconPassed,#4bb787)}
+  .mode[data-state=stop]::before{color:var(--vscode-editorWarning-foreground)}
+  .commandBar button span,.debugBar button span{white-space:nowrap;text-overflow:ellipsis;overflow:hidden}
+  .progress{font-size:.86em;gap:5px;min-height:23px}
+  .progress time{margin-left:auto;flex:none;font-variant-numeric:tabular-nums;white-space:nowrap}
+  .progress button{padding:3px}
+  @media(max-width:275px){.commandBar{gap:5px}.commandBar button,.debugBar button{padding-inline:3px}.debugBar{gap:3px}}
+  @media(max-width:256px){.commandBar button svg,.debugBar button svg{display:none}}
+  @media(max-width:190px){.commandBar{flex-wrap:wrap}.editActions{flex-basis:100%}.debugBar{flex-wrap:wrap}}
   .channel{gap:8px;margin:7px 0 3px;cursor:default}
   .endpoint{gap:5px;font-weight:500;font-size:.93em;white-space:nowrap}
   .editorMark,.ideMark,.statusGlyph{stroke-linecap:round;stroke-linejoin:round}
@@ -217,7 +308,7 @@ export function renderTelemetryHtml(snap:TelemetryViewSnapshot):string {
     body.vscode-light [data-syncing=true] .facet,body.vscode-high-contrast-light [data-syncing=true] .facet{fill:currentColor}
     ${facets.map((_,i)=>'.facet:nth-child('+(i+1)+'){--delay:'+i*280+'ms}').join('')}
   }
-  @media(max-width:250px){.endpoint{gap:3px;font-size:.86em}.channel{gap:5px}.endpoint svg{width:14px;height:14px}.actions{gap:5px}}
+  @media(max-width:250px){.endpoint{gap:3px;font-size:.86em}.channel{gap:5px}.endpoint svg{width:14px;height:14px}}
   .light{box-sizing:border-box;width:5px;height:5px;border:1px solid currentColor;border-radius:50%;position:relative}
   .local{color:var(--vscode-textLink-foreground,#61b6ff)}
   .lit{background:currentColor}
@@ -229,13 +320,16 @@ export function renderTelemetryHtml(snap:TelemetryViewSnapshot):string {
   .signal{position:absolute;inset:2px 0 1px;opacity:0;background:linear-gradient(90deg,transparent,currentColor 45%,transparent)}
   @media(forced-colors:active){.lit{background:CanvasText}.lit::before,.signal{display:none}}
   @media(max-width:195px){.channel{gap:3px}.endpoint{font-size:.79em}.endpoint svg{width:12px;height:12px}}
-  .status,.hint,.build{text-align:center;font-size:.95em}
+  .status,.hint{text-align:center;font-size:.86em;line-height:1.45}
+  .status .statusGlyph{height:12px;width:12px}
+  .progress button svg{width:14px;height:14px}
+  .status{min-height:19px}
   .hint{margin:2px 0;color:var(--vscode-foreground)}
   .standby{color:var(--vscode-descriptionForeground)}
   .emerald{color:var(--vscode-testing-iconPassed,#4bb787)}
   .cyan{color:var(--vscode-terminal-ansiCyan,var(--vscode-charts-blue,#3bbdd1))}
   .amber{color:var(--vscode-editorWarning-foreground)}
-  .orange{color:var(--vscode-charts-orange)}
+  .orange{color:var(--vscode-charts-orange,#df920c)}
   .rose{color:var(--vscode-errorForeground,#ff8088)}
   body.vscode-dark main .rose{color:#ff8088}
   body.vscode-light main .rose{color:#b42332}
@@ -246,6 +340,11 @@ export function renderTelemetryHtml(snap:TelemetryViewSnapshot):string {
   <script nonce="${snap.nonce}">
   const api=acquireVsCodeApi();
   document.querySelectorAll('button[data-command]').forEach(b=>b.onclick=()=>api.postMessage({command:b.dataset.command,arg:b.dataset.arg||undefined}));
+  const clock=document.querySelector('time[data-start]');
+  if(clock) {
+    const update=()=>{clock.textContent=Math.max(0,Math.floor((Date.now()-Number(clock.dataset.start))/1000))+' s'};
+    update(); setInterval(update,1000);
+  }
   const signal=document.querySelector('.signal');
   // Sample fresh heartbeats without stacking animations or changing Bridge polling.
   let nextPulseAt=0;

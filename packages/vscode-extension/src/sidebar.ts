@@ -5,7 +5,7 @@ import {tr} from './ui/language';
 import {esc} from './ui/telemetryRenderer';
 
 const choices = [...actionEntries(false).entries,...actionEntries(true).entries,...actionEntries(true).advanced];
-export const sidebarCommands = new Set(choices.map(c=>c[2]).filter(Boolean));
+export const sidebarCommands = new Set([...choices.map(c=>c[2]).filter(Boolean), 'watchReplay']);
 
 const arrow = '<svg class="arrow" viewBox="0 0 16 16"><path d="M6 3l5 5-5 5"/></svg>';
 function section(id:string,title:string,body:string,tools='') {
@@ -28,7 +28,8 @@ function row(node:ObjectTreeNode,icon:(key:string)=>string):string {
 function list(tools:boolean) {
   const {entries,advanced}=actionEntries(tools);
   const button=([name,,id]:typeof entries[number])=>`<button class="entry" data-command="${id}">${tr(name)}</button>`;
-  return entries.map(e=>e[2]?button(e):`<details><summary>${tr(e[0])}</summary>${advanced.map(button).join('')}</details>`).join('');
+  return entries.filter(e=>!['simulationLogin','simulationLogout','liveWatch'].includes(e[2]||''))
+    .map(e=>e[2]?button(e):`<details><summary>${tr(e[0])}</summary>${advanced.map(button).join('')}</details>`).join('');
 }
 
 export function sidebar(nodes:ObjectTreeNode[],icon:(key:string)=>string) {

@@ -324,11 +324,6 @@
       ],
       "view/title": [
         {
-          "command": "codesysAnywhere.liveWatch",
-          "when": "view == codesysAnywhere.telemetryView",
-          "group": "navigation@1"
-        },
-        {
           "command": "codesysAnywhere.createObject",
           "when": "view == codesysAnywhere.objectsView",
           "group": "navigation@1"
