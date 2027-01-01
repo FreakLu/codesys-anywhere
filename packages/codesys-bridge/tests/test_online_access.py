@@ -205,6 +205,51 @@ class AccessTest(unittest.TestCase):
         self.attach()
         self.assertIsNone(self.agent.build_status_payload()["watchSession"])
 
+    def test_read_only_host_discards_device_batch_if_route_changes_during_read(self):
+        # Fake only the IDE and CLR boundary. Exercise the resident reader,
+        # declaration expansion and grant checks on a non-write-compatible host.
+        from codesys_anywhere_bridge import sp15_reader
+        from codesys_anywhere_bridge.resident import ResidentBridge
+        from codesys_anywhere_bridge.watch_symbols import POU
+
+        self.agent.system.version = "3.5.12.0"
+        self.agent.system.ui_present = True
+        service = access.OnlineAccess(self.agent, {})
+        atomic_write_json(service.file, service.binding)
+        self.attach()
+        native = self.apps[0]
+        native.ApplicationState, native.CodeId, native.DataId = "run", "code", "data"
+        native.OnlineDevice = NS(AreStatusAndMonitoringUpdatesSuspended=False, MonitoringIntervalTicks=250)
+        service.contract.Assembly.GetType = lambda name: NS(
+            GetProperty=service.contract.GetProperty, IsInstanceOfType=lambda obj: obj is native.OnlineDevice)
+        sys.modules["System"].Array = {str: list}
+        sys.modules["System"].String = str
+        main = NS(type=POU, guid="main", get_name=lambda: "Main", get_children=lambda deep: [],
+                  textual_declaration=NS(text="PROGRAM Main VAR Bits : ARRAY[0..1] OF WORD; END_VAR"))
+        self.app.get_children = lambda deep: [main]
+        bridge = ResidentBridge(os.path.join(self.root, "watch"), self.agent.projects,
+                                self.agent.system, self.agent.online)
+        bridge.approved_reader, bridge.session_handle = service, self.handle
+        self.assertFalse(bridge._write_compatible())
+        with patch.object(sp15_reader, "_bind_sp15_applications", return_value=(service.query, service.contract)):
+            bridge.arm(lambda: 0)
+        self.addCleanup(bridge.job.close)
+        params = dict(session=bridge.job.arm, names=["Main.Bits[1]"])
+        self.handle.read_values.return_value = ["WORD#16#A5_00"]
+        self.assertEqual(bridge.job.request("watch_inline", params)["values"], {"Main.Bits[1]": 42240})
+
+        def switch_route(paths):
+            self.device.get_address = lambda: "00BE"
+            return ["1"]
+        self.handle.read_values.side_effect = switch_route
+        with self.assertRaisesRegex(AgentError, "ONLINE_TARGET_CHANGED"):
+            bridge.job.request("watch_inline", params)
+        with self.assertRaisesRegex(AgentError, "ONLINE_TARGET_CHANGED"):
+            bridge.job.request("watch_inline", params)
+        self.assertEqual(self.handle.read_values.call_count, 2)
+        self.handle.login.assert_not_called()
+        self.handle.logout.assert_not_called()
+
     def test_fast_external_relogin_retires_reader_even_if_session_id_is_reused(self):
         self.agent.use_sp15_manager = True
         self.agent._login_count = lambda: len(self.apps)
