@@ -148,6 +148,35 @@ class AccessTest(unittest.TestCase):
         with self.assertRaisesRegex(AgentError, "IDENTITY_CHANGED"):
             grant.check(Observation(key, True, True, 1, True, obs.symbols), ["Main.x"], "snapshot", 2)
 
+    def test_saved_device_uses_parent_chain_and_still_checks_the_live_route(self):
+        self.app.parent = NS(parent=self.device)
+        self.device.get_children = Mock(side_effect=AssertionError("unexpected subtree scan"))
+        self.approve()
+        self.attach()
+        self.service.check_read()
+        self.assertTrue(self.service.heartbeat()["readable"])
+        self.device.get_address = lambda: "00FF"
+        with self.assertRaisesRegex(AgentError, "ONLINE_TARGET_CHANGED"):
+            self.service.check_read()
+        self.device.get_children.assert_not_called()
+
+    def test_changed_parent_cannot_reuse_approval(self):
+        other = NS(guid="another", get_children=lambda deep: [self.app])
+        self.app.parent = other
+        self.device.get_children = lambda deep: []
+        self.project.get_children = lambda deep: [self.device, other]
+        with self.assertRaisesRegex(AgentError, "ONLINE_TARGET_CHANGED"):
+            self.request("login")
+        self.handle.login.assert_not_called()
+
+    def test_idle_ticks_throttle_status_only_and_detect_clock_rollback(self):
+        self.agent._last_online_beat = 100
+        with patch.object(self.agent, "write_heartbeat") as beat:
+            for now in (100.1, 100.2, 100.3, 100.5, 99):
+                with patch("codesys_anywhere_bridge.bridge_core.time.time", return_value=now):
+                    self.agent.process_pending_requests()
+            self.assertEqual(beat.call_count, 2)
+
     def test_incomplete_monitor_contract_refuses_before_login(self):
         self.service.contract.Assembly.GetType = lambda name: None
         with self.assertRaisesRegex(AgentError, "MONITOR_API_UNAVAILABLE"):

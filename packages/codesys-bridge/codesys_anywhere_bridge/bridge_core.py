@@ -361,6 +361,7 @@ class CodesysBridge(object):
         self.use_sp15_manager = False
         self.simulation_session = None
         self.online_access = None
+        self._last_online_beat = None
         self.online_issue = None
         self.opening_project = False
         self.watch_launcher = None
@@ -584,10 +585,16 @@ class CodesysBridge(object):
     def write_heartbeat(self):
         payload = self.build_status_payload()
         atomic_write_json(self.heartbeat_path, payload)
+        self._last_online_beat = payload["timestamp"]
         return payload
 
     def process_pending_requests(self, max_requests=10):
-        self.write_heartbeat()
+        # Keep the queue responsive without touching the shared project and
+        # Windows profile on every 120 ms idle tick. Command replies still
+        # publish a fresh state, and all reads validate the target independently.
+        if (self.online_access is None or self._last_online_beat is None or
+                not 0 <= time.time() - self._last_online_beat < 0.4):
+            self.write_heartbeat()
         if not os.path.isdir(self.requests_dir):
             return 0
         files = sorted(

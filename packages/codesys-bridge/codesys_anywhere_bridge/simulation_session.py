@@ -9,7 +9,29 @@ from .read_grant import _require
 from .xml_compat import normalize_guid, ZERO_GUID
 
 
-def _target(agent, allow_device=False):
+def _active_device(project, app, active, bound):
+    roots = list(project.get_children(False))
+    if bound is not None:
+        # The initial full lookup already proved uniqueness. On a saved project
+        # follow the current app's parent chain instead of revisiting every POU.
+        # ScriptObject equality checks both the GUID and the project handle.
+        current = app
+        for _ in range(64):
+            current = getattr(current, "parent", None)
+            if current is None:
+                break
+            if current == bound:
+                matches = [root for root in roots if normalize_guid(root.guid) == normalize_guid(bound.guid)]
+                _require(len(matches) == 1 and matches[0] == bound, "ONLINE_TARGET_CHANGED")
+                return matches[0]
+    # Older hosts may not supply parent objects. Retain the original full lookup.
+    devices = [d for d in roots if any(normalize_guid(c.guid) == active for c in d.get_children(True))]
+    _require(len(devices) == 1, "AMBIGUOUS_DEVICE")
+    _require(bound is None or devices[0] == bound, "ONLINE_TARGET_CHANGED")
+    return devices[0]
+
+
+def _target(agent, allow_device=False, bound_device=None):
     project = agent._require_open_project()
     path = os.path.normcase(os.path.abspath(project.path or ""))
     root = os.path.normcase(os.path.abspath(agent.workspace_root)) + os.sep
@@ -26,10 +48,7 @@ def _target(agent, allow_device=False):
     _require(app is not None, "NO_ACTIVE_APPLICATION")
     active = normalize_guid(app.guid)
     _require(active != ZERO_GUID, "IDENTITY_UNVERIFIED")
-    devices = [d for d in project.get_children(False)
-               if any(normalize_guid(c.guid) == active for c in d.get_children(True))]
-    _require(len(devices) == 1, "AMBIGUOUS_DEVICE")
-    device = devices[0]
+    device = _active_device(project, app, active, bound_device)
     device_id = normalize_guid(device.guid)
     mode = device.get_simulation_mode()
     _require(device_id != ZERO_GUID and (mode is True or (allow_device and mode is False)),

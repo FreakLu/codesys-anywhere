@@ -76,6 +76,7 @@ class OnlineAccess(object):
         _monitor_contract(self.contract)
         self.query()  # resolve the manager now, on the ScriptEngine stack
         app, self.key, device = _target(agent, allow_device=True)
+        self.bound_device = device
         self.route = _route(device)
         self.device = self.route[0] == "device"
         self.title = text(device.get_name()) + " / " + text(app.get_name())
@@ -92,7 +93,7 @@ class OnlineAccess(object):
             raise AgentError("MONITOR_API_UNAVAILABLE", "Missing ScriptOnlineApplication operations")
 
     def verify(self):
-        app, key, device = _target(self.agent, allow_device=True)
+        app, key, device = _target(self.agent, allow_device=True, bound_device=self.bound_device)
         _require(key == self.key and _route(device) == self.route, "ONLINE_TARGET_CHANGED")
         return app
 
