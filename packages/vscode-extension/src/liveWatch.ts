@@ -1,7 +1,7 @@
 import { writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import * as vscode from 'vscode';
-import { liveWatchSession, summarizeSamples, WatchRange } from '@codesys-anywhere/core';
+import { FileQueueTransport, liveWatchSession, summarizeSamples, WatchConnectionError, WatchRange } from '@codesys-anywhere/core';
 import { sampleChartHtml } from './ui/sampleChart';
 import { tr } from './ui/language';
 
@@ -102,7 +102,7 @@ export async function endWatchSession(workspace: string | null) {
   if (!vscode.workspace.isTrusted) return vscode.window.showWarningMessage(tr('Simulation Watch requires a trusted workspace.'));
   choosing = true;
   try {
-    const client = await liveWatchSession(workspace);
+    const client = await liveWatchSession(workspace, false);
     current?.dispose();
     await released;
     await client.end();
@@ -111,6 +111,59 @@ export async function endWatchSession(workspace: string | null) {
     void vscode.window.showErrorMessage(String(error));
   } finally {
     choosing = false;
+  }
+}
+
+async function prepareLiveWatch(workspace: string) {
+  const connect = () => vscode.window.withProgress({
+    location: vscode.ProgressLocation.Window,
+    title: tr('Preparing Live Watch · confirm access in CODESYS if prompted'),
+  }, () => liveWatchSession(workspace));
+  const check = tr('Check Bridge');
+  try {
+    return await connect();
+  } catch (error) {
+    if (!(error instanceof WatchConnectionError)) throw error;
+    if (error.code === 'SELECTION_CANCELLED') return;
+    if (error.code === 'SIMULATION_REQUIRED') throw Error(tr('Only a running simulation can be monitored.'));
+    if (error.code === 'WATCH_UNSUPPORTED') {
+      const choice = await vscode.window.showWarningMessage(tr('Live Watch needs the updated interactive SP15 Bridge.'), check);
+      if (choice === check) await vscode.commands.executeCommand('codesysAnywhere.checkUpdateBridge', 'watch');
+      return;
+    }
+    if (error.code === 'BRIDGE_OFFLINE') {
+      const launch = tr('Start interactive Bridge');
+      const choice = await vscode.window.showInformationMessage(
+        tr('No Bridge is connected. Starting one opens a new IDE. To use an existing IDE, load the workspace Bridge there once.'),
+        launch, check);
+      if (choice === check) await vscode.commands.executeCommand('codesysAnywhere.checkUpdateBridge', 'watch');
+      if (choice !== launch) return;
+      await vscode.commands.executeCommand('codesysAnywhere.launchDaemon', 'interactive');
+    } else if (!['NO_PROJECT_OPEN','LOGIN_NOT_UNIQUE','PROGRAM_NOT_RUNNING_OR_STALE'].includes(error.code)) {
+      throw error;
+    }
+    return vscode.window.withProgress({
+      location: vscode.ProgressLocation.Notification, cancellable: true,
+      title: tr('Waiting for you to open the saved simulation and log in to RUN in CODESYS…'),
+    }, async (_progress, token) => {
+      const bridge = new FileQueueTransport(workspace);
+      const until = performance.now() + 120000;
+      while (!token.isCancellationRequested && performance.now() < until) {
+        const beat = bridge.getHeartbeat();
+        if (!beat || !beat.capabilities?.includes('simulation_watch_v1'))
+          throw Error(tr('Live Watch needs the updated interactive SP15 Bridge.'));
+        if (beat.projectOpen && beat.plcOnline === true && beat.projectDirty === false) {
+          try { return await connect(); }
+          catch (cause) {
+            if (!(cause instanceof WatchConnectionError)) throw cause;
+            if (cause.code === 'SELECTION_CANCELLED') return;
+            if (cause.code !== 'PROGRAM_NOT_RUNNING_OR_STALE') throw cause;
+          }
+        }
+        await new Promise(resolve => setTimeout(resolve, 1000));
+      }
+      if (!token.isCancellationRequested) throw Error(tr('Check that the simulation is running and its project is saved.'));
+    });
   }
 }
 
@@ -124,7 +177,8 @@ export async function openLiveWatch(workspace: string | null, fromEditor = false
   const word = range && editor?.document.getText(range).trim().toLowerCase();
   choosing = true;
   try {
-    const client = await liveWatchSession(workspace);
+    const client = await prepareLiveWatch(workspace);
+    if (!client) return;
     const previous = remembered.session === client.session ? remembered.names : [];
     const matches = client.signals.filter(s => s.name.toLowerCase() === word ||
       s.name.toLowerCase().split('.')[1] === word);
@@ -179,6 +233,7 @@ export async function openLiveWatch(workspace: string | null, fromEditor = false
         finally { loading = false; }
         return;
       }
+      if (event?.type === 'stop') return panel.dispose();
       if (event?.type === 'edit') return openLiveWatch(workspace);
       if (event?.type !== 'ready' || started) return;
       started = true;

@@ -593,13 +593,13 @@ export function activate(context: vscode.ExtensionContext): void {
         await vscode.commands.executeCommand('codesysAnywhere.launchDaemon');
       }
     }),
-    vscode.commands.registerCommand('codesysAnywhere.checkUpdateBridge', async () => {
+    vscode.commands.registerCommand('codesysAnywhere.checkUpdateBridge', async (mode?: string) => {
       const active = engine;
       if (!active) {
         void vscode.window.showWarningMessage(tr('Open a single workspace folder per window.'));
         return;
       }
-      await showBridgeCheckDialog(active);
+      await showBridgeCheckDialog(active, mode === 'watch');
     }),
     vscode.commands.registerCommand('codesysAnywhere.checkGit', async () => {
       await showGitCheck(getWorkspaceRoot() || undefined);
@@ -688,7 +688,7 @@ export function activate(context: vscode.ExtensionContext): void {
     }
   }
 
-  async function showBridgeCheckDialog(active: ThreeWaySyncEngine): Promise<void> {
+  async function showBridgeCheckDialog(active: ThreeWaySyncEngine, watch = false): Promise<void> {
     const hb = active.transport.getHeartbeat();
     const status = inspectBridgeStatus(active.workspaceRoot, {
       clientVersion: extensionVersion,
@@ -721,10 +721,11 @@ export function activate(context: vscode.ExtensionContext): void {
     };
 
     const actions: string[] = [];
-    if (!status.bridgeNewer && (status.upgradeAvailable || status.state === 'not_deployed')) {
+    // A developmental build can add Watch without changing the published semver.
+    if (!status.bridgeNewer && (watch || status.upgradeAvailable || status.state === 'not_deployed')) {
       actions.push(tr(status.state === 'not_deployed' ? 'Deploy Bridge' : 'Update Bridge'));
     }
-    if (status.reloadRequired) {
+    if (status.reloadRequired || watch) {
       actions.push(tr('Copy reload script path'));
     }
     if (status.launchRequired) {

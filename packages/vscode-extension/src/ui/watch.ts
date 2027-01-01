@@ -8,7 +8,8 @@ export function watchMarkup(names: string[], project = false, replay = false, fi
       <span class="badge">${t(replay ? 'Offline replay' : 'Read-only simulation')}</span>
       <button id="hold" disabled aria-pressed="false">${t(replay ? 'Pause replay' : 'Freeze display')}</button>
       ${continuous ? `<button id="history" disabled>${t('History')}</button>
-        <button id="edit">${t('Edit signals')}</button>` :
+        <button id="edit">${t('Edit signals')}</button>
+        <button id="stop">${t('Stop Watch')}</button>` :
         `<button id="cancel">${t(replay ? 'Replay again' : 'Cancel capture')}</button>`}
     </div>
     <progress ${continuous ? 'hidden' : ''} max="10000" value="0" aria-label="${t('Capture progress')}"></progress>
@@ -57,7 +58,7 @@ const api=acquireVsCodeApi();
 const rows=Array.from(document.querySelectorAll('.watch tbody tr'));
 const statusLine=byId('status');
 if(continuous){
-  for(const id of ['edit','history']) byId(id).onclick=()=>{
+  for(const id of ['edit','history','stop']) byId(id).onclick=()=>{
     api.postMessage({type:id});
   };
 }
