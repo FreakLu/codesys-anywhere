@@ -11,9 +11,11 @@
 2. **Never Corrupt User Data or Git History**:
    - Sync baselines live exclusively in `refs/codesys-anywhere/base` using a temporary `GIT_INDEX_FILE`. Never move `HEAD`, alter `.git/index`, or create commits on user branches.
    - Always verify IDE textual mutations via read-back before advancing an object's baseline.
-3. **Hard Physical-Safety Firewall**:
-   - `codesys-bridge` must **never** implement or expose `login`, `download`, `start`, `stop`, `reset`, `write_variable`, or `online_change` against physical PLCs.
-   - When an engineer manually logs into a live PLC in CODESYS, `codesys-bridge` detects the online state and refuses mutating operations (`PLC_ONLINE`), causing the host sync scheduler to queue edits safely on disk.
+3. **PLC session and operation boundaries**
+   - Development may cover login, read-only monitoring, program download and application start on physical PLCs. Keep unverified targets and capabilities disabled by default. Verify the selected project, application, target identity, session and supported version before each operation. Fail closed on missing or ambiguous evidence.
+   - Login and monitoring must never implicitly download, perform an online change or start an application. Require separate, explicit operator authorization for each download and each start, bound to the target and program. An Agent request alone is not operator authorization.
+   - Never write, prepare or force PLC variable values. Stop, reset and online change remain outside this scope. Keep ordinary source synchronization locked while online or when the online state is unknown.
+   - Use offline fixtures or simulation for development. Physical tests require separate explicit approval. Record actual verification per target and version before enabling a capability.
 4. **Strict IP & Clean-Room Hygiene**:
    - Never copy proprietary controller business code into this repository or test fixtures. Use only clean-room synthetic IEC 61131-3 / CODESYS XML fixtures.
    - Preserve MIT attribution in `THIRD_PARTY_NOTICES.md` and inside packaged `.vsix` distributions.
