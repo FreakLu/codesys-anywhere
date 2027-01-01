@@ -68,6 +68,26 @@ class TestSimulationSession(unittest.TestCase):
         self.assertEqual(self.session.display_state(project, self.params["stamp"], False), "ready")
         self.handle.login.assert_not_called()
 
+    def test_session_reply_follows_status_even_when_shared_folder_is_busy(self):
+        agent = self.agent
+        for fail_once in (False, True):
+            order = []
+            def beat():
+                order.append("beat")
+                if fail_once and order == ["beat", "execute", "beat"]:
+                    raise IOError("busy")
+            def execute(req):
+                order.append("execute")
+                return dict(ok=True, data=dict(success=True))
+            agent.write_heartbeat = beat
+            agent.dispatch_request = execute
+            with open(os.path.join(agent.requests_dir, "req-session.json"), "w") as f:
+                json.dump(dict(id="session", action="simulation_execute"), f)
+            with patch("codesys_anywhere_bridge.bridge_core.atomic_write_json",
+                       side_effect=lambda path, data: order.append("reply")):
+                agent.process_pending_requests()
+            self.assertEqual(order, ["beat", "execute", "beat", "reply", "beat"])
+
     def test_prepared_handle_is_required_and_pinned(self):
         self.sim = False
         with self.assertRaises(AgentError):

@@ -611,8 +611,13 @@ class CodesysBridge(object):
             req_id = req.get("id", filename[4:-5])
             # Connect checks write compatibility as soon as it sees the reply.
             # A slow open can outlive the previous heartbeat by several seconds.
-            if req.get("action") == "open_project" and res.get("ok"):
-                self.write_heartbeat()
+            if req.get("action") in ("open_project", "simulation_execute") and res.get("ok"):
+                # Publish the post-command state before the UI releases its busy
+                # button. A failed status write must not lose an executed reply.
+                try:
+                    self.write_heartbeat()
+                except Exception as err:
+                    print("[CODESYS Anywhere] Heartbeat before reply failed: " + type(err).__name__)
             res_path = os.path.join(self.responses_dir, "res-{0}.json".format(req_id))
             atomic_write_json(res_path, res)
             processed += 1
