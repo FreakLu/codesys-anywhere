@@ -227,7 +227,8 @@ export async function openLiveWatch(workspace: string | null, fromEditor = false
   try {
     const client = fromEditor || add ? await liveWatchSession(workspace,!add) : await prepareLiveWatch(workspace);
     if (!client) return;
-    const previous = remembered.session === client.session ? remembered.names : [];
+    const available = new Set(client.signals.map(v=>v.name));
+    const previous = remembered.session === client.session ? remembered.names.filter(n=>available.has(n)) : [];
     let requested:string[]|undefined;
     if(add) {
       if(add.session!==client.session || !client.signals.some(v=>v.name===add.name))
@@ -236,7 +237,10 @@ export async function openLiveWatch(workspace: string | null, fromEditor = false
     } else if(word && file) {
       const matches=editorCandidates(client.signals,word,file);
       if(!matches.length) return vscode.window.showWarningMessage(tr('No readable instance matches this variable.')+' '+word);
-      const selected=matches.length===1 ? matches[0].name :
+      // A unique suffix from a different file can still refer to an unrelated local.
+      const resolved=matches.length===1 && (matches[0].sourceFile===file ||
+        matches[0].name.toLowerCase()===word.toLowerCase());
+      const selected=resolved ? matches[0].name :
         (await vscode.window.showQuickPick(matches.map(v=>({label:v.name,description:v.kind,detail:v.sourceFile})),
           {title:tr('Choose a runtime instance'),matchOnDetail:true}))?.label;
       if(!selected) return;
