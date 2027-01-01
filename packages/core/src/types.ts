@@ -134,6 +134,7 @@ export interface EngineRuntimeState {
 }
 
 export interface AgentHeartbeat {
+  watchSession?: string | null;
   simulationArm?: string | null;
   simulationConsumer?: 'agent' | 'watch' | 'fixture';
   pid: number;
@@ -156,6 +157,7 @@ export interface AgentHeartbeat {
 }
 
 export type AgentAction =
+  | 'watch_catalog' | 'watch_subscribe' | 'watch_poll' | 'watch_release'
   | 'capture_simulation'
   | 'poll_simulation'
   | 'cancel_simulation'

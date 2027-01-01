@@ -189,3 +189,52 @@ export async function captureSimulation(workspace: string, signal?: AbortSignal,
     if (!finished) await queue.sendRequest('cancel_simulation', { jobId }, 1500).catch(() => undefined);
   }
 }
+
+/** A session is created and scoped by the IDE. The host can only select catalog entries. */
+export async function liveWatchSession(workspace: string) {
+  const meta = subfolder(workspace, '.codesys-anywhere');
+  if (!fs.existsSync(path.join(meta, 'resident-watch'))) throw Error('Run start_watch.py in the SP15 simulation IDE.');
+  const folder = subfolder(meta, 'resident-watch');
+  const queue = new FileQueueTransport(folder);
+  const session = queue.getHeartbeat(3000)?.watchSession;
+  if (!session) throw Error('Run start_watch.py in the SP15 simulation IDE.');
+  const transport = subfolder(subfolder(folder, '.codesys-anywhere'), 'transport');
+  subfolder(transport, 'requests');
+  subfolder(transport, 'responses');
+  const reply = await queue.sendRequest<{ signals: unknown }>('watch_catalog', { session }, 3000);
+  if (!reply.ok || !Array.isArray(reply.data?.signals)) throw Error(reply.code || 'Watch catalog unavailable');
+  const signals = reply.data.signals.map(item => watchSignals([item])[0]);
+  const catalog = new Map(signals.map(item => [item.name, item]));
+  if (!signals.length || catalog.size !== signals.length) throw Error('Invalid Watch catalog');
+  return {
+    session, signals,
+    async monitor(names: string[], signal: AbortSignal,
+      preview: (value: ReturnType<typeof simulationPreview> & { offset: number }) => void) {
+      const selected = watchSignals(names.map(name => catalog.get(name)));
+      signal.throwIfAborted();
+      const sub = await queue.sendRequest<{ stream: string }>('watch_subscribe', { session, names }, 3000);
+      const stream = sub.data?.stream;
+      if (!sub.ok || !stream) throw Error(sub.code || 'Watch subscription unavailable');
+      let previous = -1;
+      try {
+        while (!signal.aborted) {
+          const poll = await queue.sendRequest<{ offset: number; capture?: unknown }>(
+            'watch_poll', { session, stream }, 3000);
+          signal.throwIfAborted();
+          if (!poll.ok || !poll.data) throw Error(poll.code || 'Watch disconnected');
+          const { capture, offset } = poll.data;
+          if (capture) {
+            if (!Number.isSafeInteger(offset) || offset < 0 || offset % 250) throw Error('Invalid Watch offset');
+            const value = simulationPreview(capture, false, selected);
+            const elapsed = offset + value.capture.elapsedMs;
+            if (elapsed > previous) preview({ ...value, offset });
+            previous = elapsed;
+          }
+          await delay(125, undefined, { signal });
+        }
+      } finally {
+        await queue.sendRequest('watch_release', { session, stream }, 1500).catch(() => undefined);
+      }
+    },
+  };
+}
