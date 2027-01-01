@@ -71,11 +71,12 @@ function subfolder(parent: string, name: string) {
 
 /** A fresh, validated view over at most 40 slots. No raw queue objects enter the webview. */
 export function simulationPreview(input: unknown, finished = false, selected = fixtureSignals) {
+  const archive=!!input && typeof input==='object' && 'format' in input && input.format==='watch-v1';
   const schema = watchSignals(selected);
   const series = schema.map(({ name, kind: iecType }) => {
     const kind = iecType === 'BOOL' ? 'bool' as const : 'number' as const;
     const { points, capture } = captureSamples(input, name);
-    if (capture.durationMs !== 10000 || capture.intervalMs !== 250 ||
+    if ((!archive && capture.durationMs !== 10000) || capture.intervalMs !== 250 ||
         !(finished ? ['complete', 'read_timeout'] : ['running']).includes(capture.endReason))
       throw Error('Unexpected simulation window');
     const { summary, events } = summarizeSamples(points, kind, gapMs);
@@ -555,7 +556,7 @@ export async function liveWatchSession(workspace: string, prepare = true) {
     },
     async monitor(names: string[], signal: AbortSignal,
       preview: (value: ReturnType<typeof simulationPreview> & { offset: number }) => void,
-      onSubscribed?: () => Promise<void>) {
+      onSubscribed?: () => Promise<void>, record?: (offset:number,capture:unknown)=>void) {
       const selected = watchSignals(names.map(name => catalog.get(name)));
       signal.throwIfAborted();
       const sub = await queue.sendRequest<{ stream: string }>('watch_subscribe', { session, names }, 3000);
@@ -577,7 +578,10 @@ export async function liveWatchSession(workspace: string, prepare = true) {
             if (!Number.isSafeInteger(offset) || offset < 0 || offset % 250) throw Error('Invalid Watch offset');
             const value = simulationPreview(capture, false, selected);
             const elapsed = offset + value.capture.elapsedMs;
-            if (elapsed > previous) preview({ ...value, offset });
+            if (elapsed > previous) {
+              record?.(offset,capture);
+              preview({ ...value, offset });
+            }
             previous = elapsed;
           }
           await delay(125, undefined, { signal });

@@ -1,12 +1,13 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { safeFile, safeSourceRoot } from './sourceIndex';
+import { expandRecording } from './watchRecording';
 import type { MonitorSample } from './monitorSamples';
 
 export function readCaptureFile(workspace: string, file: string): unknown {
   const folder = safeSourceRoot(workspace, path.join(workspace, '.codesys-anywhere', 'evidence'));
   const source = safeFile(folder, file, /\.capture\.json$/i);
-  return JSON.parse(fs.readFileSync(source, 'utf8').replace(/^\uFEFF/, ''));
+  return expandRecording(JSON.parse(fs.readFileSync(source, 'utf8').replace(/^\uFEFF/, '')));
 }
 
 export function captureSignalNames(input: unknown): string[] {

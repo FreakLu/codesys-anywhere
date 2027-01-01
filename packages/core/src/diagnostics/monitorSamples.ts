@@ -101,12 +101,14 @@ function milliseconds(value: unknown): value is number {
 export function captureSamples(input: unknown, variable: string) {
   if (!record(input)) throw Error('Invalid capture');
   const { durationMs, elapsedMs, intervalMs, endReason, missedSlots, frames } = input;
-  if (!milliseconds(durationMs) || !Number.isInteger(durationMs) || durationMs > 60000 ||
+  const extended = input.format==='watch-v1' && intervalMs===250;
+  const maxSlots=extended ? 7200 : 1000;
+  if (!milliseconds(durationMs) || !Number.isInteger(durationMs) || durationMs > (extended ? 1800000 : 60000) ||
       !milliseconds(intervalMs) || !Number.isInteger(intervalMs) || intervalMs < 1 || intervalMs > durationMs ||
       !milliseconds(elapsedMs) || elapsedMs > durationMs || !Number.isSafeInteger(missedSlots) ||
       typeof endReason !== 'string' || !/^[a-zA-Z_]{1,64}$/.test(endReason) ||
       (endReason === 'complete' && elapsedMs !== durationMs) ||
-      !Array.isArray(frames) || frames.length > 1000 || durationMs > intervalMs * 1000)
+      !Array.isArray(frames) || frames.length > maxSlots || durationMs > intervalMs * maxSlots)
     throw Error('Invalid capture metadata');
 
   const points: MonitorSample[] = [];

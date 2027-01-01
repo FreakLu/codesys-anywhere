@@ -1,4 +1,25 @@
 import { expect, it } from 'vitest';
+import { WatchRecorder, expandRecording, recordingPlayback } from '../src';
+
+it('archives overlapping windows once, retaining 30 minutes and real missing slots',()=>{
+  const signals=[{name:'Main.Pump.Speed',kind:'REAL'}];
+  const rec=new WatchRecorder(signals);
+  const append=(offset:number,slot:number)=>rec.append(offset,{elapsedMs:slot*250+8,
+    frames:[{slot,timeMs:slot*250+2,readMs:6,values:{'Main.Pump.Speed':42}}]});
+  append(0,0);append(0,1);append(250,0);append(1800000,0);
+  const saved=rec.snapshot('Demo.project')!;
+  expect(saved.offset).toBe(250);
+  expect(saved.rows).toHaveLength(2);
+  const report=simulationPreview(expandRecording(saved),true,signals);
+  expect(report.capture.missedSlots).toBe(7198);
+  const replay=recordingPlayback(expandRecording(saved));
+  expect(replay.at(0).capture.receivedFrames).toBe(0);
+  expect(replay.at(8).capture.receivedFrames).toBe(1);
+  expect(replay.at(1799760).series[0].points.length).toBeLessThanOrEqual(40);
+  expect(replay.at(1800000)).toBe(replay.full);
+  expect(report.series[0].points.at(-1)?.value).toBe(42);
+  expect(()=>expandRecording({...saved,rows:[[2,2,'bad']]})).toThrow();
+});
 import { simulationPreview, simulationSignals, watchSignals, searchWatchVariables, editorCandidates } from '../src';
 
 it('resolves instance paths and ranks searches without accepting expressions',()=>{
