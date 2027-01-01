@@ -35,6 +35,7 @@
   "codesysAnywhere.objectsView": "Project objects",
   "welcome0": "No PLC workspace folder mounted.\n[Get Started](command:codesysAnywhere.getStarted)",
   "welcome1": "Open the project to see ST objects.",
+  "codesysAnywhere.autoSaveWatchRecordings.description": "On stopping or changing variables, save up to the last 30 minutes of each Live Watch to .codesys-anywhere/evidence in the workspace. Recordings remain until deleted. Turn off to discard the active recording and disable new saves.",
   "codesysAnywhere.shareWatchHistory.description": "Allow local MCP and CLI clients to read the active Live Watch selection and its last 30 minutes of simulation history. Enabled by default. Turn off to keep Watch private. Changes apply immediately.",
   "codesysAnywhere.autoSyncOnSave.description": "Automatically run 3-way sync into CODESYS when saving .st files.",
   "codesysAnywhere.debounceMs.description": "Debounce window in milliseconds for coalescing rapid .st file saves.",

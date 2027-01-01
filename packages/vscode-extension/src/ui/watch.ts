@@ -10,7 +10,7 @@ export function watchMarkup(names: string[], project = false, replay = false, fi
       ${continuous ? `<button id="history" disabled>${t('History')}</button>
         <button id="edit">${t('Choose variables')}</button>
         <button id="stop">${t('Stop Watch')}</button>` :
-        `<button id="cancel">${t(replay ? 'Replay again' : 'Cancel capture')}</button>`}
+        ` ${replay?'<button id="overview">'+t('Full recording')+'</button>':''}<button id="cancel">${t(replay ? 'Replay again' : 'Cancel capture')}</button>`}
     </div>
     ${continuous ? `<div class="lookup">
       <input id="variable" role="combobox" autocomplete="off" aria-autocomplete="list" maxlength="256"
@@ -166,8 +166,9 @@ function moveHead(now){
   progress.value=t;
   heads.forEach((head,i)=>{
     const w=tracks[i].w;
-    head.hidden=!running || !w || t<left || t>left+width;
-    if(!head.hidden) head.style.transform='translateX('+((t-left)/width*(w-2)+1)+'px)';
+    const local=t-timeOffset;
+    head.hidden=!running || !w || local<left || local>left+width;
+    if(!head.hidden) head.style.transform='translateX('+((local-left)/width*(w-2)+1)+'px)';
   });
   if(running && t<c.durationMs) animation=requestAnimationFrame(moveHead);
 }
@@ -177,6 +178,10 @@ function syncHead(){
 function drawPreview(update) {
   const {series,capture}=update;
   timeOffset=update.offset??0;
+  if(replay){
+    const span=capture.endReason==='running'?Math.min(capture.durationMs,10000):capture.durationMs;
+    if(full!==span){full=span;fit()}
+  }
   frameCount=capture.receivedFrames;
   times=series[0].points.map(p=>p.timeMs);
   if(locationTime!=null && times.length) locationTime=times[nearestIndex(locationTime)];
@@ -233,6 +238,13 @@ byId('hold').onclick=()=>{
   if(!replay && !frozen && pending) drawPreview(pending);
   document.querySelector('.watch').classList.toggle('frozen',frozen);
 };
+if(replay) byId('overview').onclick=()=>{
+  frozen=false;playbackStart=0;
+  byId('hold').setAttribute('aria-pressed','false');
+  byId('hold').textContent=ui.freeze;
+  document.querySelector('.watch').classList.remove('frozen');
+  api.postMessage({type:'overview'});
+};
 if(!continuous) byId('cancel').onclick=()=>{
   if(replay){
     frozen=false;
@@ -267,6 +279,7 @@ window.addEventListener('message',({data:m})=>{
       return;
     }
     if(replay){
+      progress.max=c.durationMs;
       if(m.playbackMs===0 || !playbackStart) playbackStart=performance.now()-m.playbackMs;
       syncHead();
     } else progress.value=c.elapsedMs;

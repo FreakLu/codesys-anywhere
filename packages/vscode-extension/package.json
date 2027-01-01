@@ -403,6 +403,12 @@
     "configuration": {
       "title": "CODESYS Anywhere",
       "properties": {
+        "codesysAnywhere.autoSaveWatchRecordings": {
+          "type": "boolean",
+          "scope": "application",
+          "default": true,
+          "description": "%codesysAnywhere.autoSaveWatchRecordings.description%"
+        },
         "codesysAnywhere.shareWatchHistory": {
           "type": "boolean",
           "scope": "application",

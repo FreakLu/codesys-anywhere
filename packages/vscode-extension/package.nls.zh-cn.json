@@ -35,6 +35,7 @@
   "codesysAnywhere.objectsView": "工程对象",
   "welcome0": "未打开 PLC 工作区。\n[开始使用](command:codesysAnywhere.getStarted)",
   "welcome1": "打开工程后显示 ST 对象。",
+  "codesysAnywhere.autoSaveWatchRecordings.description": "停止监视或更换变量时，将最近 30 分钟的采样保存到工作区 .codesys-anywhere/evidence。历史记录保留至手动删除。关闭后丢弃本次未保存的录制并停止自动保存。",
   "codesysAnywhere.shareWatchHistory.description": "允许本地 MCP 和 CLI 读取当前监视中已选变量最近 30 分钟的仿真历史。默认开启，关闭后仅供 Watch 查看。更改立即生效。",
   "codesysAnywhere.autoSyncOnSave.description": "保存 ST 时自动执行三方同步。",
   "codesysAnywhere.debounceMs.description": "合并连续保存事件的等待时间（毫秒）。",

@@ -1,7 +1,7 @@
 import { writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import * as vscode from 'vscode';
-import { editorCandidates, safeFile, searchWatchVariables, variableLine, WatchVariable, FileQueueTransport, liveWatchSession, summarizeSamples, WatchConnectionError, WatchRange } from '@codesys-anywhere/core';
+import { WatchRecorder, loadWorkspaceConfig, editorCandidates, safeFile, searchWatchVariables, variableLine, WatchVariable, FileQueueTransport, liveWatchSession, summarizeSamples, WatchConnectionError, WatchRange } from '@codesys-anywhere/core';
 import { sampleChartHtml } from './ui/sampleChart';
 import { tr } from './ui/language';
 
@@ -92,6 +92,8 @@ async function reviewHistory(client: WatchClient, workspace: string, signal: Abo
 let running = false;
 let choosing = false;
 let current: vscode.WebviewPanel | undefined;
+
+export function closeLiveWatch() { current?.dispose(); }
 let remembered = { session: '', names: [] as string[] };
 let released = Promise.resolve();
 
@@ -256,6 +258,20 @@ export async function openLiveWatch(workspace: string | null, fromEditor = false
     current = panel;
     running = true;
     const controller = new AbortController();
+    const project=loadWorkspaceConfig(workspace).projectFile;
+    const autoSave=()=>vscode.workspace.getConfiguration('codesysAnywhere').get<boolean>('autoSaveWatchRecordings',true);
+    let recorder=autoSave() ? new WatchRecorder(choice,project) : undefined;
+    let finalized=false;
+    const finishRecording=()=>{
+      if(finalized) return;
+      finalized=true;
+      try {
+        if(autoSave() && recorder?.save(workspace))
+          vscode.window.setStatusBarMessage('$(history) '+tr('Watch saved to Replay'),5000);
+      } catch(error) {
+        void vscode.window.showErrorMessage(tr('Could not save Watch recording.')+' '+String(error));
+      } finally {recorder=undefined;}
+    };
     let started = false;
     let last: object | undefined;
     const send = (message: object) => {
@@ -264,6 +280,7 @@ export async function openLiveWatch(workspace: string | null, fromEditor = false
     };
     panel.onDidDispose(() => {
       controller.abort();
+      finishRecording();
       if (current === panel) current = undefined;
     });
     panel.onDidChangeViewState(() => { if (last) send(last); });
@@ -321,13 +338,15 @@ export async function openLiveWatch(workspace: string | null, fromEditor = false
       released = client.monitor(names, controller.signal, value => send({ type: 'preview', value }), () => {
         settings = vscode.workspace.onDidChangeConfiguration(change => {
           if (change.affectsConfiguration('codesysAnywhere.shareWatchHistory')) void syncSharing();
+          if (change.affectsConfiguration('codesysAnywhere.autoSaveWatchRecordings'))
+            recorder=autoSave() ? new WatchRecorder(choice,project) : undefined;
         });
         return syncSharing();
-      })
+      },(offset,capture)=>recorder?.append(offset,capture))
         .then(() => send({ type: 'end', text: tr('Watch stopped') }))
         .catch(error => send({ type: 'end', failed: !controller.signal.aborted,
           text: controller.signal.aborted ? tr('Watch stopped') : String(error) }))
-        .finally(() => { settings?.dispose(); if (current === panel) running = false; });
+        .finally(() => { settings?.dispose(); finishRecording(); if (current === panel) running = false; });
     });
     panel.webview.html = sampleChartHtml('', choice.map(s => ({
       name: s.name, kind: s.kind === 'BOOL' ? 'bool' : 'number', points: [],

@@ -3,6 +3,16 @@ import { Script } from 'node:vm';
 import { expect, it } from 'vitest';
 import { sampleChartHtml } from '../src/ui/sampleChart';
 
+it('keeps local suggestions in live mode and overview in offline replay',()=>{
+  const lane=[{name:'Main.Motor.Speed',kind:'number' as const,points:[]}];
+  for(const replay of [false,true]) {
+    const html=sampleChartHtml('test',lane,375,undefined,true,true,replay,!replay);
+    expect(html.includes('id="variable"')).toBe(!replay);
+    expect(html.includes('id="overview"')).toBe(replay);
+    expect(()=>new Script(html.match(/<script nonce="[^"]+">([\s\S]*?)<\/script>/)![1])).not.toThrow();
+  }
+});
+
 it('starts Watch with empty lanes and keeps the interactive chart in the same webview', () => {
   const html = sampleChartHtml('', [{ name: 'Main.caSimWave', kind: 'number', points: [] }], 375, undefined, true);
   expect(html).toContain('Freeze display');

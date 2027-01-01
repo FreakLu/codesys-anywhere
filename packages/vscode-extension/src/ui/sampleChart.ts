@@ -65,7 +65,7 @@ export function sampleChartHtml(file: string, series: Series[], gapMs: number,
   ${live ? watchMarkup(series.map(s => s.name), project, replay, file, continuous) : ''}
   ${capture && !replay ? '<p>' + labels('Capture') + ' · ' + esc(capture.endReason) + ' · ' +
     capture.elapsedMs + ' / ' + capture.durationMs + ' ms</p>' : ''}
-  <p>${labels(history ? 'Snapshot statistics' : live ? '10 s window' : 'Full-file statistics')} · ${labels('Gap threshold')} ${gapMs} ms · ${labels(continuous ? 'Dashed lines mark delayed samples. Shading marks missing data.' : 'Shading marks missing data.')}</p>
+  <p>${labels(history ? 'Snapshot statistics' : replay ? 'Recording timeline' : live ? '10 s window' : 'Full-file statistics')} · ${labels('Gap threshold')} ${gapMs} ms · ${labels(continuous ? 'Dashed lines mark delayed samples. Shading marks missing data.' : 'Shading marks missing data.')}</p>
   <nav><button id="out" aria-label="${labels('Zoom out')}">−</button><button id="in" aria-label="${labels('Zoom in')}">+</button>
   <button id="all">${labels('Fit all')}</button>
   <input id="pan" type="range" min="0" max="10000" value="0" aria-label="${labels('Locate sample')}" data-seek="${labels('Locate sample')}" data-pan="${labels('Pan')}">
@@ -105,7 +105,8 @@ window.addEventListener('message',({data:m})=>{
 const chartScript = `
 const byId = id => document.getElementById(id);
 let times = [...new Set(data.flatMap(points => points.map(p => p[0])))].sort((a,b) => a-b);
-const start = live ? 0 : times[0], end = live ? 10000 : times[times.length-1], full = end-start || 1;
+const start = live ? 0 : times[0], end = live ? 10000 : times[times.length-1];
+let full = end-start || 1;
 const slider=byId('pan');
 let dragging=false, locationTime=null, pointerTime=null, hover=null, timeOffset=0;
 function makeTrack(canvas,points,gaps) {
@@ -117,7 +118,7 @@ function makeTrack(canvas,points,gaps) {
 }
 const tracks = Array.from(document.querySelectorAll('canvas'),(canvas,i)=>makeTrack(canvas,data[i],JSON.parse(canvas.dataset.gaps)));
 let left=start, width=full;
-const fmt = t => continuous ? Number(((timeOffset+t)/1000).toFixed(3))+' s' : Number(t.toFixed(6))+' ms';
+const fmt = t => continuous || replay ? Number(((timeOffset+t)/1000).toFixed(3))+' s' : Number(t.toFixed(6))+' ms';
 let paintQueued=false;
 function render(){
   if(paintQueued) return;

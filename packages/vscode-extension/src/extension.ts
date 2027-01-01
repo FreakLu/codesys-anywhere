@@ -8,7 +8,7 @@ import {newObject} from './newObject';
 import {identity,digest,draftStatus} from './draft';
 import {actionsView} from './actionsView';
 import { simulationSession } from './simulationSession';
-import { endWatchSession, openLiveWatch } from './liveWatch';
+import { closeLiveWatch, endWatchSession, openLiveWatch } from './liveWatch';
 import { openWatchReplay } from './watchReplay';
 import { openSimulationWatch } from './simulationWatch';
 import {openSampleChart} from './sampleView';
@@ -597,7 +597,7 @@ export function activate(context: vscode.ExtensionContext): void {
         return vscode.window.showWarningMessage(tr('Run the simulation to monitor variables.'));
       return openLiveWatch(getWorkspaceRoot(), true);
     }),
-    vscode.commands.registerCommand('codesysAnywhere.watchReplay', () => openWatchReplay(getWorkspaceRoot())),
+    vscode.commands.registerCommand('codesysAnywhere.watchReplay', () => openWatchReplay(getWorkspaceRoot(),context.workspaceState)),
     vscode.commands.registerCommand('codesysAnywhere.projectWatch', () => openSimulationWatch(getWorkspaceRoot(), true)),
     vscode.commands.registerCommand('codesysAnywhere.simulationWatch', () => openSimulationWatch(getWorkspaceRoot())),
     vscode.commands.registerCommand('codesysAnywhere.sampleChart', () => openSampleChart(getWorkspaceRoot())),
@@ -1840,5 +1840,5 @@ export function activate(context: vscode.ExtensionContext): void {
 }
 
 export function deactivate(): void {
-  // Subscriptions clean up timers and watchers automatically
+  closeLiveWatch();
 }
