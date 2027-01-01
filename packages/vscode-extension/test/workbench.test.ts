@@ -3,6 +3,24 @@ import {createDefaultWorkspaceConfig,createInitialRuntimeState,ConflictRecord,Ag
 import {draftStatus,digest} from '../src/draft';
 import {primaryAction,renderTelemetryHtml,TelemetryViewSnapshot} from '../src/ui/telemetryRenderer';
 import {configureLanguage} from '../src/ui/language';
+import {ObjectTreeNode,projectViews} from '../src/ui/objectTreeModel';
+
+it('separates shared folders from renamed devices and keeps ST navigation by GUID',()=>{
+  const main:ObjectTreeNode={id:'obj:m',guid:'m',label:'Main',description:'PRG',tooltip:'Main',nodeType:'object',
+    iconKey:'program',contextValue:'stObject',children:[]};
+  const shared={...main,id:'obj:s',guid:'s',label:'Common'};
+  const {devices,pous}=projectViews([main,shared],[
+    {parent:-1,name:'Line 1',kind:'device'}, {parent:0,name:'App',kind:'application'},
+    {parent:1,name:'Main',guid:'M'}, {parent:1,name:'Libraries',kind:'libraries'},
+    {parent:1,name:'Fast',kind:'task',calls:['Main']}, {parent:-1,name:'Shared'}, {parent:5,name:'Common',guid:'s'},
+  ]);
+  const children=devices[0].children[0].children;
+  expect(children[0].id).toBe(main.id);
+  expect(children[1].inspect).toBe('inspectLibraries');
+  expect(children[2].children[0].label).toBe('Main');
+  expect(pous[0].children[0].id).toBe(shared.id);
+  expect(projectViews([{...main,nodeType:'folder',guid:undefined,label:'Device',children:[main]},shared]).devices).toHaveLength(1);
+});
 
 const config=createDefaultWorkspaceConfig('/workspace',{projectFile:'project/Controller.project'});
 const state={...createInitialRuntimeState(),baseCommitSha:'abc',syncState:'synced' as const};

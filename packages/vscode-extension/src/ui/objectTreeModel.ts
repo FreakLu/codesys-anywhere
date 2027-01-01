@@ -28,6 +28,7 @@ export interface ObjectTreeNode {
   relPath?: string;
   guid?: string;
   kind?: StObjectKind;
+  inspect?: 'inspect' | 'inspectLibraries' | 'inspectTasks' | 'inspectDevices';
   children: ObjectTreeNode[];
 }
 
@@ -199,4 +200,63 @@ export function buildObjectTreeNodes(
   }
 
   return rootNodes;
+}
+
+type OutlineRow = Record<string,unknown>;
+
+/** Keep editable ST nodes keyed by GUID. A display path is never a source path. */
+export function projectViews(roots:ObjectTreeNode[], rows:OutlineRow[] = [], library=false) {
+  const devices:ObjectTreeNode[] = [], pous:ObjectTreeNode[] = [];
+  const byGuid = new Map<string,ObjectTreeNode>();
+  function index(nodes:ObjectTreeNode[]) {
+    for(const node of nodes) {
+      if(node.guid) byGuid.set(node.guid.toLowerCase(),node);
+      index(node.children);
+    }
+  }
+  index(roots);
+  const parents:ObjectTreeNode[] = [];
+  const hardware = new Set<ObjectTreeNode>();
+  function metadata(id:string,label:string,inspect:ObjectTreeNode['inspect']):ObjectTreeNode {
+    return {id,label,description:'',tooltip:label,iconKey:'folder',nodeType:'folder',contextValue:'stFolder',inspect,children:[]};
+  }
+  for(const [i,item] of rows.entries()) {
+    const parent=typeof item.parent==='number' ? parents[item.parent] : undefined;
+    const guid=String(item.guid||'').toLowerCase();
+    const source=byGuid.get(guid);
+    const inspect=item.kind==='libraries'?'inspectLibraries':item.kind==='task'?'inspectTasks':
+      item.kind==='device'?'inspectDevices':'inspect';
+    const node=source ? {...source,children:[] as ObjectTreeNode[]} :
+      metadata('tree:'+i+':'+guid,String(item.name||tr('Object')),inspect);
+    if(source) byGuid.delete(guid);
+    parents.push(node);
+    if(item.kind==='device'||item.kind==='application'||item.kind==='task') hardware.add(node);
+    if(parent) parent.children.push(node);
+    if(item.kind==='task' && Array.isArray(item.calls)) {
+      for(const [j,call] of item.calls.entries()) {
+        node.children.push(metadata('call:'+i+':'+j,String(call),'inspectTasks'));
+      }
+    }
+  }
+  // A top-level folder may contain a renamed device. Propagate its scope upwards.
+  for(let i=parents.length-1;i>=0;i--) {
+    const parent=parents[Number(rows[i].parent)];
+    if(parent && hardware.has(parents[i])) hardware.add(parent);
+  }
+  parents.forEach((node,i)=>{
+    if(rows[i].parent===-1) (hardware.has(node) && !library ? devices : pous).push(node);
+  });
+
+  // Older Bridges and unsynced additions may only have the local ST projection.
+  function remaining(node:ObjectTreeNode):ObjectTreeNode[] {
+    const children=node.children.flatMap(remaining);
+    if(node.guid && !byGuid.has(node.guid.toLowerCase())) return children;
+    return node.guid || children.length ? [{...node,children}] : [];
+  }
+  for(const node of roots.flatMap(remaining)) {
+    const localDevice=node.nodeType==='folder' && (/^(device|设备|application)([ _-]?\d+)?$/i.test(node.label) ||
+      node.children.some(c=>c.nodeType==='folder' && /^application/i.test(c.label)));
+    (localDevice && !library ? devices : pous).push(node);
+  }
+  return {devices,pous};
 }

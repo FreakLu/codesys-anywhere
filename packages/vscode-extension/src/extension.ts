@@ -184,6 +184,32 @@ class TelemetryWebviewProvider implements vscode.WebviewViewProvider {
   private readonly initialShare:number;
   private readonly session = crypto.randomBytes(8).toString('hex');
   private lastTemplateWithoutNonce = '';
+  private outline?: {engine:ThreeWaySyncEngine; target:string; key:string; rows:Record<string,unknown>[]};
+
+  private projectOutline(engine:ThreeWaySyncEngine, hb:ReturnType<ThreeWaySyncEngine['transport']['getHeartbeat']>, count:number) {
+    const target=engine.getConfig().projectFile;
+    if(!hb && this.outline?.engine===engine && this.outline.target===target) return this.outline.rows;
+    if (!target || mismatch(engine,hb) || !hb?.projectOpen || !hb.capabilities?.includes('project_tree_v1')) {
+      if(hb) this.outline=undefined;
+      return undefined;
+    }
+    const key=JSON.stringify([target,hb.pid,hb.projectSaveStamp,hb.projectDirty,count]);
+    if(this.outline?.engine===engine && this.outline.key===key) return this.outline.rows;
+    if(hb.projectActivity || !vscode.workspace.isTrusted) return undefined;
+    const entry={engine,target,key,rows:[] as Record<string,unknown>[]};
+    this.outline=entry;
+    void engine.inspectProject('tree').then(report=>{
+      if(this.outline!==entry) return;
+      const tree=report.sections.tree;
+      if(tree.status==='ok' && Array.isArray(tree.items) && tree.items.every((item,i)=>
+          item && typeof item.name==='string' && typeof item.parent==='number' &&
+          Number.isInteger(item.parent) && item.parent>=-1 && item.parent<i)) {
+        entry.rows=tree.items;
+        this.refresh();
+      }
+    }).catch(()=>{ /* The local ST tree remains available on older or disconnected IDEs. */ });
+    return entry.rows;
+  }
 
   constructor(
     private readonly extensionUri: vscode.Uri,
@@ -282,7 +308,8 @@ class TelemetryWebviewProvider implements vscode.WebviewViewProvider {
           sidebar:isConfigured && !nativeSections() ? {
             session:this.session,share:this.initialShare,
             html:sidebar(this.tree.getChildren(), key=>this.view!.webview.asWebviewUri(vscode.Uri.joinPath(
-              this.extensionUri,'resources','icons',vscode.window.activeColorTheme.kind===vscode.ColorThemeKind.Light?'light':'dark',key+'.svg')).toString()),
+              this.extensionUri,'resources','icons',vscode.window.activeColorTheme.kind===vscode.ColorThemeKind.Light?'light':'dark',key+'.svg')).toString(),
+              this.projectOutline(engine,heartbeat,objectCount),engine.getConfig().projectFile),
             css:sidebarCss,script:sidebarScript
           }:undefined,
           config: engine.getConfig(),

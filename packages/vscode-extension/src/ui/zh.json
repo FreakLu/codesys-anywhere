@@ -596,6 +596,8 @@
   "Nothing created. Save ST, resolve conflicts and check the project connection and PLC status. Then retry.": "未创建对象。请保存 ST、解决冲突，并确认已连接正确的工程且 PLC 已退出登录后重试。",
   "Local file created. Check sync before retrying. Do not recreate it.": "已生成本地文件，尚未确认同步成功。请检查同步状态，无需重复创建。",
   "Project objects": "工程对象",
+  "No device objects. See POUs for shared objects.": "暂无设备对象。工程共享对象请查看 POUs。",
+  "No project-wide objects. Application objects are under Devices.": "暂无工程共享对象。应用内对象请查看“设备”。",
   "Sync history": "同步历史",
   "Project checks": "工程检查",
   "Tools and settings": "工具与设置",
