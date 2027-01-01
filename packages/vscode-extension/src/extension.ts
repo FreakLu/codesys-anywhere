@@ -8,6 +8,7 @@ import {newObject} from './newObject';
 import {identity,digest,draftStatus} from './draft';
 import {actionsView} from './actionsView';
 import { simulationSession } from './simulationSession';
+import { OnlineAccess, readableTarget } from './onlineAccess';
 import { InlineWatch } from './inlineWatch';
 import { closeLiveWatch, endWatchSession, openLiveWatch } from './liveWatch';
 import { openWatchReplay } from './watchReplay';
@@ -685,6 +686,10 @@ export function activate(context: vscode.ExtensionContext): void {
     active=>{ const conflicts=Object.values(active.getState().conflicts); return conflicts.length===1 ? statusFor(active,conflicts[0]) : undefined; }
   );
 
+  const access=new OnlineAccess(context,()=>refreshAllUi());
+  context.subscriptions.push(vscode.commands.registerCommand('codesysAnywhere.onlineAccess',
+    ()=>access.manage(getWorkspaceRoot())));
+
   async function runSession(mode:'connect'|'disconnect'|'replace') {
     if (sessionAction) return;
     sessionAction = {
@@ -716,8 +721,8 @@ export function activate(context: vscode.ExtensionContext): void {
     vscode.commands.registerCommand('codesysAnywhere.liveWatch', () => openLiveWatch(getWorkspaceRoot())),
     vscode.commands.registerCommand('codesysAnywhere.addToWatch', () => {
       const hb=engine?.transport.getHeartbeat(3000);
-      if(!watchEnabled || !engine || !hb?.projectOpen || mismatch(engine,hb) || hb.plcOnline!==true || hb.simulationState!=='run')
-        return vscode.window.showWarningMessage(tr('Run the simulation to monitor variables.'));
+      if(!watchEnabled || !engine || !hb?.projectOpen || mismatch(engine,hb) || !readableTarget(hb))
+        return vscode.window.showWarningMessage(tr('A verified RUN session is required to monitor variables.'));
       return openLiveWatch(getWorkspaceRoot(), true);
     }),
     vscode.commands.registerCommand('codesysAnywhere.watchReplay', () => openWatchReplay(getWorkspaceRoot(),context.workspaceState)),
@@ -1055,7 +1060,8 @@ export function activate(context: vscode.ExtensionContext): void {
     if (hb) {
       if (lastSeen !== engine) output.appendLine('[CODESYS] ' + tr('Bridge connected'));
       lastSeen=engine;
-      if (lastButton==='logout' && hb.plcOnline===false && hb.projectOpen && !mismatch(engine,hb)) {
+      if (hb.projectOpen && !mismatch(engine,hb) && !activity) access.offer(ws,hb);
+      if ((watchEnabled || lastButton==='logout') && hb.plcOnline===false && hb.projectOpen && !mismatch(engine,hb)) {
         // A logout in CODESYS has no corresponding VS Code command callback.
         closeLiveWatch();
         output.appendLine('[CODESYS] ' + tr('Logged out'));
@@ -1081,7 +1087,7 @@ export function activate(context: vscode.ExtensionContext): void {
     activity=label ? {label,since:activity?.since ?? projectWait?.since ?? now,
       pendingLink:waiting || checking || !!sessionAction,button} : undefined;
     enableEditorWatch(!activity && !!engine.getConfig().projectFile && !!hb?.projectOpen && !mismatch(engine,hb) &&
-      hb.plcOnline===true && hb.simulationState==='run' && !!hb.capabilities?.includes('simulation_watch_v1'));
+      readableTarget(hb));
     frame={engine,state,hb,checking};
     try {
     const pills = formatStatusBarPills(configured, state, hb, engine.building, checking||waiting,mismatch(engine,hb));
@@ -1533,6 +1539,7 @@ export function activate(context: vscode.ExtensionContext): void {
 
         deployedOnDisk = true;
         current.gitStore.ensureGitRepo();
+        await context.globalState.update('offerOnline:'+ws,true);
         excludeWorkspaceRuntime(ws, current.getConfig().projectFile);
         current.updateConfig({
           sourceDir,

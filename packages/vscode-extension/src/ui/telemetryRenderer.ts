@@ -209,7 +209,15 @@ function project(snap:TelemetryViewSnapshot) {
     : state!=='ready' ? tr('Enable simulation, then restart the interactive Bridge with this project open.')
     : editIssue || pending || (s.syncState==='error' ? hint : ''));
   const sessionEnabled = !sessionIssue;
-  const canWatch = simulation && state==='run' && !working && !!h?.capabilities?.includes('simulation_watch_v1');
+  const access = !snap.mismatch && h?.projectOpen && h.onlineAccess && 'target' in h.onlineAccess
+    && h.capabilities?.includes('online_session_v1') ? h.onlineAccess : undefined;
+  const useAccess = access && (access.target==='device' || !supports);
+  const readReady = access?.approved && access.readable && access.programMatches && access.state==='run' &&
+    h?.plcOnline===true && h.capabilities?.includes('online_watch_v1');
+  const canWatch = !working && (!!readReady || (simulation && state==='run' && !!h?.capabilities?.includes('simulation_watch_v1')));
+  const accessLabel = access?.pending ? tr('Check CODESYS for approval') : !access?.approved ? tr('Request read access')
+    : access.issue || (access.state==='offline' ? tr('Log in without download') : tr('Read access enabled'));
+  const targetLabel = access?.target==='device' ? 'PLC' : tr('Simulation');
   const buildInfo = tr('Last build')+' · '+translateStatus(build.label);
   const contextAction = !!cmd && cmd!=='verifyAndSave' && !working;
   const canBuild = cmd==='verifyAndSave' && !syncIssue;
@@ -235,7 +243,7 @@ function project(snap:TelemetryViewSnapshot) {
   const loggedOut = !snap.mismatch && h?.projectOpen && h.plcOnline===false && state==='ready';
   const recovery = !working && h?.projectOpen && !online &&
     (connectionIssue || (supports && sessionIssue));
-  const visibleHint = hint && !(simulation && !pause && !conflicts.length && s.syncState!=='error') ? hint : recovery;
+  const visibleHint = useAccess && !working && !conflicts.length && !pause ? (readReady ? '' : accessLabel) : hint && !(simulation && !pause && !conflicts.length && s.syncState!=='error') ? hint : recovery;
   const notice = simulation && sync.label.startsWith('PLC-LOCKED')
     ? tr('Writes paused') + (s.queuedRelPaths.length ? ' · '+s.queuedRelPaths.length+' '+tr('pending') : '') : activity;
   const stage = snap.activity;
@@ -264,13 +272,15 @@ function project(snap:TelemetryViewSnapshot) {
       ${contextAction ? control(cmd,'next',buildLabel,tr(label),false,!emphasizeSession && !online)
         : pause ? buildButton : splitButton('buildOptions','Build options',buildButton,buildActions,!emphasizeSession && !online)}
     </div>
-    ${showLogout ? control('simulationLogout','leave','Log out',sessionIssue || tr('Log out of simulation'),!sessionEnabled)
+    ${useAccess ? control('onlineAccess','watch','Read access',accessLabel,working,!access.approved)
+      : showLogout ? control('simulationLogout','leave','Log out',sessionIssue || tr('Log out of simulation'),!sessionEnabled)
       : splitButton('loginOptions','Login options',loginButton,loginActions,emphasizeSession)}
   </div>
   <div class="debugBar" role="group" aria-label="${tr('Online debugging')}">
-    <span class="mode ${simulation?'live':''}" data-state="${esc(state)}">${simulation ?
+    <span class="mode ${simulation || readReady?'live':''}" data-state="${esc(useAccess ? access.state : state)}">${useAccess ?
+      targetLabel+' · '+(access.state==='offline'?tr('Logged out'):access.state.toUpperCase()) : simulation ?
       (state==='run'?'RUN':state==='stop'?'STOP':tr('Online')) : loggedOut ? tr('Logged out') : tr('Debug')}</span>
-    ${control('liveWatch','watch','Watch',canWatch ? tr('Live Watch') : sessionIssue || tr('Run the simulation to monitor variables.'),!canWatch,!!online)}
+    ${control('liveWatch','watch','Watch',canWatch ? tr('Live Watch') : useAccess ? accessLabel : sessionIssue || tr('Run the simulation to monitor variables.'),!canWatch,!!online)}
     ${control('watchReplay','replay','Replay',tr('Replay Watch recording'),false)}
   </div>`;
 }

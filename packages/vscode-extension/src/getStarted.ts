@@ -172,6 +172,7 @@ export async function getStarted(context: vscode.ExtensionContext, mode?: StartM
     } catch { /* Optional Explorer preference. The copy is usable without it. */ }
   }
   const connect = accepted === tr('Create and open in CODESYS');
+  await context.globalState.update('offerOnline:'+root,true);
   if (current) return {connect};
   if (connect) await context.globalState.update('openOnce:'+root, Date.now());
   await vscode.commands.executeCommand('vscode.openFolder', vscode.Uri.file(root), true);

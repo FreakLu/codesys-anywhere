@@ -212,6 +212,12 @@
         "category": "CODESYS Anywhere"
       },
       {
+        "command": "codesysAnywhere.onlineAccess",
+        "title": "%codesysAnywhere.onlineAccess%",
+        "category": "CODESYS Anywhere",
+        "enablement": "isWorkspaceTrusted"
+      },
+      {
         "command": "codesysAnywhere.simulationLogin",
         "title": "%codesysAnywhere.simulationLogin%",
         "category": "CODESYS Anywhere"

@@ -5,7 +5,7 @@ import {tr} from './ui/language';
 import {esc} from './ui/telemetryRenderer';
 
 const choices = [...actionEntries(false).entries,...actionEntries(true).entries,...actionEntries(true).advanced];
-export const sidebarCommands = new Set([...choices.map(c=>c[2]).filter(Boolean), 'watchReplay']);
+export const sidebarCommands = new Set([...choices.map(c=>c[2]).filter(Boolean), 'watchReplay', 'onlineAccess']);
 
 const arrow = '<svg class="arrow" viewBox="0 0 16 16"><path d="M6 3l5 5-5 5"/></svg>';
 function section(id:string,title:string,body:string,tools='') {

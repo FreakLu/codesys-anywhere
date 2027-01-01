@@ -41,6 +41,22 @@ it.each<[Partial<TelemetryViewSnapshot>,string]>([
   expect(renderTelemetryHtml(snap).match(/class="primary"/g)).toHaveLength(1);
 });
 
+it('separates a verified device reader from all simulation download and logout controls',()=>{
+  const access={target:'device' as const,label:'Demo',state:'run' as const,approved:true,pending:false,
+    owned:false,readable:true,programMatches:true};
+  const hb:AgentHeartbeat={...heartbeat,projectKind:'project',plcOnline:true,writeCompatible:false,
+    capabilities:['sync_v1','write_guard','online_session_v1','online_watch_v1'],onlineAccess:access};
+  const html=renderTelemetryHtml({...base,heartbeat:hb});
+  expect(html).toContain('PLC · RUN');
+  expect(html).toContain('data-command="onlineAccess"');
+  expect(html).not.toMatch(/data-command="simulation(Login|Logout|Download)"/);
+  expect(html).not.toMatch(/data-command="liveWatch"[^>]*disabled/);
+  for(const patch of [{approved:false},{programMatches:false},{readable:false}]) {
+    const blocked=renderTelemetryHtml({...base,heartbeat:{...hb,onlineAccess:{...access,...patch}}});
+    expect(blocked).toMatch(/data-command="liveWatch"[^>]*disabled/);
+  }
+});
+
 it('keeps Watch and replay separate from the project selector and displays a verified session',()=>{
   const hb:AgentHeartbeat={...heartbeat,projectKind:'project',projectSaveStamp:'saved',capabilities:['sync_v1','write_guard','simulation_session_v1','simulation_watch_v1']};
   const live=renderTelemetryHtml({...base,heartbeat:{...hb,plcOnline:true,simulationState:'run'}});

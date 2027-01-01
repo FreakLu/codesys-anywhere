@@ -140,7 +140,11 @@ async function prepareLiveWatch(workspace: string) {
   } catch (error) {
     if (!(error instanceof WatchConnectionError)) throw error;
     if (error.code === 'SELECTION_CANCELLED') return;
-    if (error.code === 'SIMULATION_REQUIRED') throw Error(tr('Only a running simulation can be monitored.'));
+    if (error.code === 'LOCAL_APPROVAL_REQUIRED') {
+      await vscode.commands.executeCommand('codesysAnywhere.onlineAccess');
+      return;
+    }
+    if (error.code === 'SIMULATION_REQUIRED') throw Error(tr('A verified RUN session is required to monitor variables.'));
     if (error.code === 'WATCH_UNSUPPORTED') {
       const choice = await vscode.window.showWarningMessage(tr('Live Watch needs the updated interactive SP15 Bridge.'), check);
       if (choice === check) await vscode.commands.executeCommand('codesysAnywhere.checkUpdateBridge', 'watch');
@@ -165,7 +169,7 @@ async function prepareLiveWatch(workspace: string) {
       const until = performance.now() + 120000;
       while (!token.isCancellationRequested && performance.now() < until) {
         const beat = bridge.getHeartbeat();
-        if (!beat || !beat.capabilities?.includes('simulation_watch_v1'))
+        if (!beat || !beat.capabilities?.some(c=>c==='simulation_watch_v1'||c==='online_watch_v1'))
           throw Error(tr('Live Watch needs the updated interactive SP15 Bridge.'));
         if (beat.projectOpen && beat.plcOnline === true && beat.projectDirty === false) {
           try { return await connect(); }
@@ -270,7 +274,7 @@ export async function openLiveWatch(workspace: string | null, fromEditor = false
     current?.dispose();
     await released;
     remembered = { session: client.session, names };
-    const panel = vscode.window.createWebviewPanel('codesysAnywhere.liveWatch', tr('Live Watch'),
+    const panel = vscode.window.createWebviewPanel('codesysAnywhere.liveWatch', tr('Live Watch')+(client.target==='device'?' · PLC':''),
       vscode.ViewColumn.Active, { enableScripts: true, localResourceRoots: [], retainContextWhenHidden: true });
     current = panel;
     latest=undefined;
