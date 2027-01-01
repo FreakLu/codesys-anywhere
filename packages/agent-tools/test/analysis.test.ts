@@ -54,7 +54,8 @@ it('prepares Watch only for an explicit request and reuses the resulting session
   publish(transport, daemon);
   await expect(query('watch-signals')).rejects.toThrow('interactive SP15');
   await expect(query('watch-sample', {signals: 'Main.x()', seconds: 1})).rejects.toThrow('qualified');
-  await expect(query('watch-sample', {signals: 'Main.x', seconds: 31})).rejects.toThrow('seconds');
+  await expect(query('watch-sample', {signals: 'Main.x', seconds: 1801})).rejects.toThrow('seconds');
+  await expect(query('watch-result', {})).rejects.toThrow('Missing task');
   expect(fs.readdirSync(transport.requestsDir)).toEqual([]);
   publish(transport, {...daemon, capabilities: [...daemon.capabilities, 'simulation_watch_v1'], watchTicket: 'once'});
   const watch = new FileQueueTransport(path.join(ws,'.codesys-anywhere','resident-watch'));

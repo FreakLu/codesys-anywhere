@@ -12,6 +12,36 @@ from .sp15_reader import SimulationReader
 SLOTS = 7200  # 30 minutes at 250 ms
 
 
+class WatchTask(object):
+    """One bounded copy of requested columns, independent of the client's lifetime."""
+    def __init__(self, names, seconds, origin, shared):
+        self.key = str(uuid.uuid4())
+        self.names = tuple(names)
+        self.shared = shared
+        self.origin = origin
+        self.duration = seconds * 1000
+        self.until = origin + self.duration
+        self.rows = [None] * (seconds * 4)
+        self.last = -1
+        self.count = 0
+        self.state = "running"
+        self.elapsed = 0
+
+    def record(self, before, values):
+        if self.state == "running" and self.origin <= before < self.until:
+            slot = (before - self.origin) // 250
+            self.rows[slot] = [before - self.origin] + [values[n] for n in self.names]
+            self.last = slot
+            self.count += 1
+
+    def progress(self, now):
+        elapsed = max(0, min(self.duration, now - self.origin)) if self.state == "running" else self.elapsed
+        slots = max(self.last + 1, elapsed // 250)
+        return dict(task=self.key, state=self.state, shared=self.shared, durationMs=self.duration,
+                    elapsedMs=elapsed, slots=slots, received=self.count, missedSlots=slots-self.count,
+                    names=list(self.names), latest=self.rows[self.last] if self.last >= 0 else None)
+
+
 class ResidentJob(object):
     deadline = None  # Lifetime is bound to the pinned simulation login.
     task = None
@@ -25,9 +55,12 @@ class ResidentJob(object):
         self.armed_at = clock()
         self.next_check = self.armed_at
         self.grant = None
+        self.background = None
         self.release()
 
     def release(self):
+        if self.background and self.background.shared:
+            self.background = None
         if self.grant:
             self.grant.revoke()
         self.grant = self.stream = None
@@ -40,6 +73,7 @@ class ResidentJob(object):
         if not self.delivered:
             self.delivered = True
             self.arm = None
+            self.background = None
             self.release()
             self.reader.close()
 
@@ -49,6 +83,7 @@ class ResidentJob(object):
 
     def tick(self):
         now = self.clock()
+        self.update_background(now)
         if self.stream and now >= self.lease:
             self.release()
         if not self.stream:
@@ -75,6 +110,8 @@ class ResidentJob(object):
         self.grant.check(observed, names, "capture", after)
         _require(after < self.lease and after - before < 1000, "READ_TIMEOUT")
         self.last = (before - self.origin) // 250
+        if self.background:
+            self.background.record(before, values)
         self.end = after - self.origin
         self.frames.append((self.last, before - self.origin, after - before, values))
         self.frames = self.frames[-40:]
@@ -119,10 +156,82 @@ class ResidentJob(object):
         return dict(history=self.history_id, start=start, end=end, rows=rows,
                     signals=[dict(name=n, kind=self.catalog[n].kind) for n in self.reader.names])
 
+    def finish_background(self, now, state):
+        job = self.background
+        job.elapsed = max(0, min(job.duration, now - job.origin))
+        job.state = state
+        job.expires = now + 1800000
+        if not job.shared:
+            self.release()
+
+    def update_background(self, now):
+        job = self.background
+        if not job:
+            return
+        if job.shared and (not self.shared or now >= self.lease):
+            self.background = None
+        elif job.state == "running":
+            if now >= job.until:
+                self.finish_background(now, "complete")
+        elif now >= job.expires:
+            self.background = None
+
+    def background_request(self, action, params, now):
+        self.reader.check_session()
+        self.update_background(now)
+        job = self.background
+        if action == "watch_begin":
+            _require(not job or job.state != "running", "WATCH_TASK_BUSY")
+            seconds = params.get("seconds")
+            _require(type(seconds) is int and 31 <= seconds <= 1800, "INVALID_WINDOW")
+            names = self.selection(params)
+            shared = bool(self.stream)
+            if shared:
+                _require(self.shared and now < self.lease, "WATCH_HISTORY_PRIVATE")
+                _require(all(n in self.reader.names for n in names), "WATCH_BUSY")
+                # Start at the next whole slot; never include a pre-request frame.
+                origin = self.origin + ((now-self.origin)//250+1)*250
+            else:
+                self.subscribe(names)
+                origin = self.origin
+            job = self.background = WatchTask(names, seconds, origin, shared)
+            if not shared:
+                self.lease = job.until + 1000
+        else:
+            _require(job and params.get("task") == job.key, "WATCH_TASK_EXPIRED")
+            if action == "watch_cancel" and job.state == "running":
+                self.finish_background(now, "cancelled")
+        report = job.progress(now)
+        if action == "watch_rows":
+            end = params.get("end", report["slots"]-1)
+            start = params.get("start", 0)
+            _require(type(start) is int and type(end) is int and
+                     0 <= start <= end < report["slots"], "INVALID_WINDOW")
+            return dict(history=job.key, start=start, end=end, rows=job.rows[start:min(end+1, start+600)],
+                        signals=[dict(name=n, kind=self.catalog[n].kind) for n in job.names])
+        return report
+
+    def selection(self, params):
+        names = params.get("names")
+        _require(isinstance(names, list) and 1 <= len(names) <= 8 and
+                 all(isinstance(n, _text) and n in self.catalog for n in names)
+                 and len(set(names)) == len(names), "INVALID_SIGNALS")
+        return names
+
+    def subscribe(self, names):
+        self.reader.bind([self.catalog[n] for n in names])
+        self.history_id = str(uuid.uuid4())
+        self.ring = [None] * SLOTS
+        self.origin = self.clock()
+        self.lease = self.origin + 4000
+        self.stream = str(uuid.uuid4())
+
     def request(self, action, params):
         now = self.clock()
         _require(not self.delivered and isinstance(params, dict)
                  and params.get("session") == self.arm, "WATCH_SESSION_EXPIRED")
+        if action in ("watch_begin", "watch_progress", "watch_cancel", "watch_rows"):
+            return self.background_request(action, params, now)
         if action == "watch_history":
             return self.history(params)
         if action == "watch_end":
@@ -134,22 +243,14 @@ class ResidentJob(object):
             return dict(signals=[dict(name=i.name, kind=i.kind) for i in self.reader.catalog])
         if action == "watch_subscribe":
             _require(not self.stream, "WATCH_BUSY")
-            names = params.get("names")
-            _require(isinstance(names, list) and 1 <= len(names) <= 8 and
-                     all(isinstance(n, _text) and n in self.catalog for n in names)
-                     and len(set(names)) == len(names), "INVALID_SIGNALS")
-            self.reader.bind([self.catalog[n] for n in names])
-            self.history_id = str(uuid.uuid4())
-            self.ring = [None] * SLOTS
-            self.origin = self.clock()
-            self.lease = self.origin + 4000
-            self.stream = str(uuid.uuid4())
+            self.subscribe(self.selection(params))
             return dict(stream=self.stream)
         _require(self.stream and params.get("stream") == self.stream and now < self.lease,
                  "WATCH_STREAM_EXPIRED")
         if action == "watch_share":
             _require(type(params.get("enabled")) is bool, "INVALID_SHARING")
             self.shared = params["enabled"]
+            self.update_background(now)
             return dict(shared=self.shared)
         if action == "watch_release":
             self.release()

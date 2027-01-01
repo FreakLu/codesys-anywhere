@@ -6,6 +6,9 @@ import {
   summarizeLiveWatch,
   liveWatchSession,
   sampleLiveWatch,
+  beginWatchTask,
+  watchTaskProgress,
+  watchTaskResult,
   compareFrames,
   frameCandidates,
   ThreeWaySyncEngine,
@@ -29,11 +32,20 @@ const commands = [
     'Read a fresh simultaneous SP15 simulation batch. Supply 1–8 comma-separated names from watch_signals. Reuses a shared Watch when active.',
     'signals!'],
   ['watch-sample', 'watch_sample',
-    'Collect 1–30 seconds (default 10) of fresh SP15 simulation data. Supply 1–8 comma-separated names from watch_signals. ' +
-      'Returns aligned rows, nulls for missed slots, statistics and edge intervals. Reuses a shared Watch or releases its own subscription. ' +
+    'Sample 1–1800 seconds (default 10), 1–8 comma-separated names from watch_signals. Up to 30 s returns rows and statistics. ' +
+      'Longer windows return a task immediately. Use codesys_watch_progress, codesys_watch_result or codesys_watch_cancel with task. ' +
+      'One task per simulation. Shared sampling requires the same shared Watch to stay open. Independent tasks reserve the reader. ' +
+      'Results expire at session end, on replacement or 30 minutes after completion. For long tasks pass evidence or scope to watch_result instead. ' +
       'Only when requested, set evidence to csv to save under .codesys-anywhere/evidence for Open offline sample chart. ' +
       'Optional scope (saved ST object or file) includes candidate write sites for a single signal.',
     'signals! seconds evidence scope'],
+  ['watch-progress', 'watch_progress',
+    'Read current task state, elapsed time, coverage and latest row by task ID. Does not extend sampling.', 'task!'],
+  ['watch-result', 'watch_result',
+    'Summarize partial or final samples by task ID. Includes recent events. Set offset for raw rows (limit 1–100), evidence=csv for a local snapshot, scope for single-signal source review.',
+    'task! evidence scope'],
+  ['watch-cancel', 'watch_cancel',
+    'Cancel a background sample by task ID. Keeps partial results. Does not stop the shared Watch or the simulation.', 'task!'],
   [
     'watch-history',
     'watch_history',
@@ -177,14 +189,13 @@ export const analysisTools = commands.map(([command, suffix, description, option
     limit: { type: 'integer', minimum: 1, maximum: 100 },
     offset: { type: 'integer', minimum: 0 },
   };
-  if (command === 'watch-sample' || command === 'watch-snapshot' || command === 'watch-history' || command === 'capture-simulation' || command === 'capture-project' || command === 'read-watch-capture') {
+  if (command === 'watch-progress' || command === 'watch-cancel' || command === 'watch-sample' || command === 'watch-snapshot' || command === 'watch-history' || command === 'capture-simulation' || command === 'capture-project' || command === 'read-watch-capture') {
     delete properties.limit;
     delete properties.offset;
   }
   for (const key of keys) {
     const k = key.replace('!', '');
-    properties[k] = command === 'watch-sample' && k === 'seconds'
-      ? {type:'integer', minimum:1, maximum:30} : fields[k] || string;
+    properties[k] = fields[k] || string;
   }
   const required = keys.filter((k) => k.endsWith('!')).map((k) => k.slice(0, -1));
   return {
@@ -252,7 +263,8 @@ export async function analyze(command: string, workspace: string, args: Record<s
       throw Error('Invalid ' + k);
   }
   function withWriters<T extends {signals: {name: string}[]}>(report: T) {
-    if (!args.scope) return report;
+    if (!args.scope || !report.signals.length) return report;
+    if (report.signals.length !== 1) throw Error('Choose one signal for source review');
     try {
       const sourceReview = sampleWriters(workspace, report.signals[0].name, String(args.scope));
       return { ...report, sourceReview };
@@ -261,9 +273,18 @@ export async function analyze(command: string, workspace: string, args: Record<s
       return { ...report, sourceReview: { status: 'unavailable', executionVerified: false, writers: [] } };
     }
   }
+  if (command === 'watch-progress' || command === 'watch-cancel')
+    return watchTaskProgress(workspace, String(args.task), command === 'watch-cancel');
+  if (command === 'watch-result')
+    return withWriters(await watchTaskResult(workspace, String(args.task), args.evidence === 'csv',
+      args.limit !== undefined || args.offset !== undefined ? Number(args.offset ?? 0) : undefined, Number(args.limit ?? 100)));
   if (command === 'watch-sample' || command === 'watch-snapshot') {
     const names = String(args.signals).split(',').map(n => n.trim());
     if (args.scope && names.length !== 1) throw Error('Choose one signal for source review');
+    if (command === 'watch-sample' && Number(args.seconds) > 30) {
+      if (args.scope || args.evidence) throw Error('Pass scope or evidence to watch-result for background samples');
+      return beginWatchTask(workspace, names, Number(args.seconds));
+    }
     return withWriters(await sampleLiveWatch(workspace, names,
       command === 'watch-sample' ? Number(args.seconds ?? 10) : undefined, args.evidence === 'csv'));
   }

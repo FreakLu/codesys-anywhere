@@ -279,14 +279,16 @@ export interface WatchRange { fromMs: number; toMs: number }
 
 /** Pin one selection and one ending slot across pages. Times are relative to subscription. */
 async function historyWindow({queue, session}: ReturnType<typeof residentTransport>, seconds: number,
-  stream?: string, signal?: AbortSignal, range?: WatchRange, identity?: {id?: string}) {
+  stream?: string, signal?: AbortSignal, range?: WatchRange, identity?: {id?: string},
+  background?: {task: string; end: number}) {
   if (range && (!Number.isSafeInteger(range.fromMs) || !Number.isSafeInteger(range.toMs) ||
       range.fromMs < 0 || range.toMs <= range.fromMs || range.fromMs % 250 || range.toMs % 250))
     throw Error('Expected fromMs < toMs on 250 ms slot boundaries');
   if (!Number.isSafeInteger(seconds) || seconds < 1 || seconds > 1800) throw Error('Invalid history duration');
   const read = async (cursor: object) => {
     signal?.throwIfAborted();
-    const result = await queue.sendRequest<HistoryPage>('watch_history', { session, seconds, stream, ...cursor }, 3000);
+    const result = await queue.sendRequest<HistoryPage>(background ? 'watch_rows' : 'watch_history',
+      { session, seconds, stream, ...background, ...cursor }, 3000);
     signal?.throwIfAborted();
     if (!result.ok || !result.data) throw Error(result.code === 'WATCH_HISTORY_PRIVATE'
       ? 'Start Live Watch and check codesysAnywhere.shareWatchHistory in VS Code user settings.' : result.code || 'Watch history unavailable');
@@ -298,7 +300,7 @@ async function historyWindow({queue, session}: ReturnType<typeof residentTranspo
   const { history, end: latest } = page;
   const end = range ? range.toMs / 250 - 1 : latest;
   if (typeof history !== 'string' || !history || history.length > 64 ||
-      !Number.isSafeInteger(latest) || latest < end || end < 0 || !Number.isSafeInteger((latest + 1) * 250))
+      (background && latest !== background.end) || !Number.isSafeInteger(latest) || latest < end || end < 0 || !Number.isSafeInteger((latest + 1) * 250))
     throw Error('Invalid Watch timeline');
   if (identity) {
     if (identity.id && identity.id !== history) throw Error('Watch selection changed during sampling');
@@ -352,14 +354,111 @@ export async function summarizeLiveWatch(workspace: string, seconds = 60, variab
     }) };
 }
 
+function saveWatchCsv(workspace: string, columns: Awaited<ReturnType<typeof historyWindow>>['series']) {
+  const meta = subfolder(workspace, '.codesys-anywhere');
+  const evidence = path.join(meta, 'evidence');
+  if (!fs.existsSync(evidence)) fs.mkdirSync(evidence);
+  const folder = subfolder(meta, 'evidence');
+  const file = 'watch-' + randomUUID() + '.csv';
+  const lines = ['time,signal,value'];
+  for (let i = 0; i < columns[0].points.length; i++) {
+    for (const {name,points} of columns) {
+      const {timeMs,value} = points[i];
+      lines.push([timeMs,name,value ?? ''].join(','));
+    }
+  }
+  fs.writeFileSync(path.join(folder, file), lines.join('\n') + '\n', {flag:'wx',mode:0o600});
+  return file;
+}
+
+interface TaskProgress {
+  task: string;
+  state: 'running'|'complete'|'cancelled';
+  shared: boolean;
+  durationMs: number;
+  elapsedMs: number;
+  slots: number;
+  received: number;
+  missedSlots: number;
+  names: string[];
+  latest: (number|boolean)[] | null;
+}
+
+function validateTask(id: string) {
+  if (!/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(id)) throw Error('Invalid Watch task ID');
+}
+
+async function taskRequest(transport: ReturnType<typeof residentTransport>,
+  action: 'watch_begin'|'watch_progress'|'watch_cancel', params: {task: string}|{names: string[]; seconds: number}) {
+  if ('task' in params) validateTask(params.task);
+  const {queue, session} = transport;
+  const reply = await queue.sendRequest<TaskProgress>(action, {session, ...params}, 3000);
+  const p = reply.data;
+  if (!reply.ok || !p) throw Error(reply.code === 'UNKNOWN_ACTION' ?
+    'Background sampling requires the 0.9.0 simulation Bridge.' : reply.code || 'Watch task unavailable');
+  validateTask(p.task);
+  if (('task' in params && p.task !== params.task) || !['running','complete','cancelled'].includes(p.state) ||
+      typeof p.shared !== 'boolean' || ![p.durationMs,p.elapsedMs,p.slots,p.received,p.missedSlots]
+        .every(x => Number.isSafeInteger(x) && x >= 0) ||
+      p.durationMs < 31000 || p.durationMs > 1800000 || p.durationMs % 1000 || p.elapsedMs > p.durationMs ||
+      p.slots > p.durationMs/250 || p.missedSlots+p.received !== p.slots ||
+      !Array.isArray(p.names) || ('names' in params && (p.durationMs !== params.seconds*1000 ||
+        JSON.stringify(p.names) !== JSON.stringify(params.names)))) throw Error('Invalid Watch task progress');
+  validateNames(p.names);
+  const latest = p.latest;
+  if (p.received ? !Array.isArray(latest) || latest.length !== p.names.length+1 ||
+      !Number.isSafeInteger(latest[0]) || !latest.slice(1).every(v => typeof v === 'boolean' || Number.isFinite(v))
+      : latest !== null) throw Error('Invalid Watch task sample');
+  return {task:p.task, state:p.state, shared:p.shared, durationMs:p.durationMs, elapsedMs:p.elapsedMs,
+    progressPercent:Math.floor(100*p.elapsedMs/p.durationMs), intervalMs:250, slots:p.slots,
+    received:p.received, missedSlots:p.missedSlots, columns:['timeMs', ...p.names], latest,
+    timeOrigin:'task start (ms)'};
+}
+
+/** The Bridge owns the deadline, even when the CLI exits immediately. */
+export async function beginWatchTask(workspace: string, names: string[], seconds: number) {
+  if (!Number.isSafeInteger(seconds) || seconds < 31 || seconds > 1800) throw Error('Choose 31–1800 seconds');
+  validateNames(names);
+  const transport = await connectWatch(workspace);
+  return taskRequest(transport, 'watch_begin', {names, seconds});
+}
+
+export async function watchTaskProgress(workspace: string, task: string, cancel = false) {
+  return taskRequest(residentTransport(workspace), cancel ? 'watch_cancel' : 'watch_progress', {task});
+}
+
+/** Freeze a prefix before paging. Neither polling nor exporting extends sampling. */
+export async function watchTaskResult(workspace: string, task: string, saveCsv = false, offset?: number, limit = 100) {
+  const transport = residentTransport(workspace);
+  const progress = await taskRequest(transport, 'watch_progress', {task});
+  if (!progress.slots) return {...progress, signals: []};
+  const {series,missedSlots} = await historyWindow(transport, 1800, undefined, undefined, undefined,
+    {id:task}, {task, end:progress.slots-1});
+  if (missedSlots !== progress.missedSlots ||
+      series.some((s,i) => s.name !== progress.columns[i+1]) || series.length+1 !== progress.columns.length)
+    throw Error('Inconsistent Watch task data');
+  const signals = series.map(({name,iecType,points,kind}) => {
+    const {summary,events} = summarizeSamples(points,kind,gapMs);
+    return {name,iecType,...summary,eventCount:events.length,recentEvents:events.slice(-12)};
+  });
+  const page = offset === undefined ? {} : {
+    offset, nextOffset:offset+limit < progress.slots ? offset+limit : null,
+    rows:series[0].points.slice(offset,offset+limit).map((p,i) => [p.timeMs,...series.map(s => s.points[offset+i].value)])};
+  return {...progress, signals, ...page, ...(saveCsv ? {file:saveWatchCsv(workspace,series), timeUnit:'ms'} : {})};
+}
+
+function validateNames(names: string[]) {
+  if (!names.length || names.length > 8 || new Set(names).size !== names.length ||
+      names.some(n => typeof n !== 'string' || n.length > 256 || !/^[A-Za-z_]\w*\.[A-Za-z_]\w*$/.test(n)))
+    throw Error('Select 1–8 unique qualified scalar names');
+}
+
 /** A short independent sample, or a new interval on an existing shared stream.
  * Never change another client's selection, sharing preference or lease. */
 export async function sampleLiveWatch(workspace: string, names: string[], seconds?: number, saveCsv = false) {
   if (seconds !== undefined && (!Number.isSafeInteger(seconds) || seconds < 1 || seconds > 30))
     throw Error('Choose 1–30 seconds');
-  if (!names.length || names.length > 8 || new Set(names).size !== names.length ||
-      names.some(n => n.length > 256 || !/^[A-Za-z_]\w*\.[A-Za-z_]\w*$/.test(n)))
-    throw Error('Select 1–8 unique qualified scalar names');
+  validateNames(names);
   const client = await liveWatchSession(workspace);
   const transport = residentTransport(workspace);
   if (client.session !== transport.session) throw Error('Watch session changed');
@@ -412,22 +511,7 @@ export async function sampleLiveWatch(workspace: string, names: string[], second
       const window = await read(seconds!, {fromMs,toMs});
       if (window.truncated) throw Error('Requested Watch interval expired');
       const columns = select(window);
-      let file: string | undefined;
-      if (saveCsv) {
-        const meta = subfolder(workspace, '.codesys-anywhere');
-        const evidence = path.join(meta, 'evidence');
-        if (!fs.existsSync(evidence)) fs.mkdirSync(evidence);
-        const folder = subfolder(meta, 'evidence');
-        file = 'watch-' + randomUUID() + '.csv';
-        const lines = ['time,signal,value'];
-        for (let i = 0; i < columns[0].points.length; i++) {
-          for (const {name,points} of columns) {
-            const {timeMs,value} = points[i];
-            lines.push([timeMs,name,value ?? ''].join(','));
-          }
-        }
-        fs.writeFileSync(path.join(folder, file), lines.join('\n') + '\n', {flag:'wx',mode:0o600});
-      }
+      const file = saveCsv ? saveWatchCsv(workspace, columns) : undefined;
       return { ...(file ? {file, timeUnit: 'ms'} : {}), source, timeOrigin: 'subscription start (ms)', startMs: fromMs, endExclusiveMs: toMs,
         intervalMs: window.intervalMs, missedSlots: window.missedSlots, gapMs,
         signals: columns.map(({name,iecType,points,kind}) => {

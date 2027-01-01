@@ -75,6 +75,54 @@ class ResidentTest(unittest.TestCase):
             self.assertNotIn("private", result["error"])
             self.assertEqual(bridge.watch_issue, result["error"])
 
+    def test_background_full_window_without_heartbeat(self):
+        now = 0
+        job = ResidentJob(Reader(), lambda: now)
+        client = dict(session=job.arm)
+        start = dict(client, names=["Main.x"], seconds=1800)
+        result = job.request("watch_begin", start)
+        task = dict(client, task=result["task"])
+        with self.assertRaises(AgentError):
+            job.request("watch_begin", start)
+        for now in range(0, 1800001, 250):
+            if now != 500:
+                job.tick()
+            if now == 750:
+                self.assertEqual(job.request("watch_progress", task)["received"], 3)
+        self.assertIsNone(job.stream)
+        report = job.request("watch_progress", task)
+        self.assertEqual((report["state"], report["received"], report["missedSlots"]), ("complete", 7199, 1))
+        self.assertIsNone(job.request("watch_rows", task)["rows"][2])
+        self.assertEqual(job.request("watch_rows", dict(task, start=7199))["rows"], [[1799750, 1]])
+        now += 1800000
+        with self.assertRaises(AgentError):
+            job.request("watch_progress", task)
+
+    def test_background_sharing_and_cancellation(self):
+        now = 0
+        job = ResidentJob(Reader(), lambda: now)
+        client = dict(session=job.arm)
+        start = dict(client, names=["Main.x"], seconds=31)
+        with self.assertRaises(AgentError):
+            job.request("watch_begin", dict(start, seconds=1801))
+        owner = dict(client, **job.request("watch_subscribe", dict(client, names=["Main.x"])))
+        with self.assertRaises(AgentError):
+            job.request("watch_begin", start)
+        job.request("watch_share", dict(owner, enabled=True))
+        task = dict(client, task=job.request("watch_begin", start)["task"])
+        now = 250
+        job.tick()
+        self.assertEqual(job.request("watch_cancel", task)["state"], "cancelled")
+        self.assertEqual(job.stream, owner["stream"])
+        self.assertEqual(job.lease, 4000)
+        job.request("watch_share", dict(owner, enabled=False))
+        with self.assertRaises(AgentError):
+            job.request("watch_rows", task)
+        job.request("watch_release", owner)
+        task = dict(client, task=job.request("watch_begin", start)["task"])
+        job.request("watch_cancel", task)
+        self.assertIsNone(job.stream)
+
     def test_rollover_and_private_history(self):
         now = 0
         job = ResidentJob(Reader(), lambda: now)
