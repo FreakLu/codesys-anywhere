@@ -133,7 +133,22 @@ export interface EngineRuntimeState {
   buildWarnings: number;
 }
 
+export interface OnlineAccessStatus {
+  target: 'simulation' | 'device';
+  label: string;
+  approved: boolean;
+  pending: boolean;
+  state: 'offline' | 'run' | 'stop' | 'online';
+  programMatches: boolean;
+  readable: boolean;
+  owned: boolean;
+  issue?: string;
+}
+
 export interface AgentHeartbeat {
+  onlineAccess?: OnlineAccessStatus | {readable:false;issue:string} | null;
+  onlineIssue?: string | null;
+  watchTarget?: 'device' | 'simulation';
   projectActivity?: 'opening' | 'libraries' | null;
   simulationState?: 'ready' | 'run' | 'stop' | 'online' | null;
   watchSession?: string | null;
@@ -156,12 +171,12 @@ export interface AgentHeartbeat {
   projectDirty: boolean;
   projectSaveStamp?: string | null;
   plcOnline: boolean | null;
-  safetyFirewall: 'offline_only_no_plc_execution';
+  safetyFirewall: 'offline_only_no_plc_execution' | 'approved_online_read_only';
 }
 
 export type AgentAction =
   | 'simulation_prepare' | 'simulation_execute'
-  | 'prepare_watch'
+  | 'online_access' | 'prepare_watch'
   | 'watch_begin' | 'watch_progress' | 'watch_cancel' | 'watch_rows'
   | 'watch_history' | 'watch_share' | 'watch_end'
   | 'watch_catalog' | 'watch_inline' | 'watch_subscribe' | 'watch_poll' | 'watch_release'

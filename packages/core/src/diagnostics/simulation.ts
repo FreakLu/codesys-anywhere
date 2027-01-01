@@ -1,3 +1,5 @@
+import { ThreeWaySyncEngine } from '../sync/threeWaySyncEngine';
+import type { OnlineAccessStatus } from '../types';
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -206,16 +208,60 @@ function checkQueue(root: string) {
   subfolder(transport, 'responses');
 }
 
+export type OnlineOperation = 'status'|'request'|'login'|'logout'|'revoke';
+type AccessReply = OnlineAccessStatus & { ticket?: string; lease?: string };
+const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
+
+/** The IDE supplies the target. A short-lived ticket prevents delayed queue entries from logging in. */
+export async function onlineSession(workspace:string, mode:OnlineOperation, lease?:string) {
+  if (!['status','request','login','logout','revoke'].includes(mode) ||
+      (mode==='logout' ? !lease || !uuid.test(lease) : lease!==undefined)) throw Error('INVALID_ONLINE_REQUEST');
+  const engine=new ThreeWaySyncEngine(workspace);
+  const beat=engine.transport.getHeartbeat(3000);
+  if(!beat) throw Error('BRIDGE_OFFLINE');
+  if(!evaluateHeartbeatProtocol(beat).protocolCompatible || !beat.capabilities?.includes('online_session_v1'))
+    throw Error(beat.onlineIssue || 'ONLINE_BRIDGE_UPDATE_REQUIRED');
+  if(!beat.projectOpen || beat.projectKind!=='project' || !engine.sameProject(engine.getConfig().projectFile,beat.openProjectPath))
+    throw Error('PROJECT_MISMATCH');
+  checkQueue(workspace);
+  const call=async(params:Record<string,string>)=>{
+    const res=await engine.transport.sendRequest<AccessReply>('online_access',params,params.mode==='login'?60000:10000);
+    if(!res.ok || !res.data) throw Error(res.code || 'ONLINE_ACCESS_FAILED');
+    const a=res.data;
+    if(!['simulation','device'].includes(a.target) || !['offline','online','run','stop'].includes(a.state) ||
+        typeof a.label!=='string' || ![a.approved,a.pending,a.readable,a.programMatches,a.owned].every(v=>typeof v==='boolean') ||
+        (a.readable && (!a.approved || !a.programMatches || a.state!=='run')) ||
+        (a.lease!==undefined && (params.mode!=='login' || !a.owned || !uuid.test(a.lease))))
+      throw Error('INVALID_SESSION_REPLY');
+    return a;
+  };
+  const initial=await call({mode:'status'});
+  let result=initial;
+  if(mode!=='status') {
+    if(!initial.ticket || !uuid.test(initial.ticket)) throw Error('ONLINE_REQUEST_EXPIRED');
+    if(mode==='login' && !initial.approved) throw Error('LOCAL_APPROVAL_REQUIRED: use online-request first');
+    result=await call({mode,ticket:initial.ticket,...(lease ? {lease} : {})});
+    if(result.target!==initial.target) throw Error('ONLINE_TARGET_CHANGED');
+  }
+  // The action ticket is private to this transaction. Only the caller that created
+  // a login receives the corresponding logout lease.
+  const {target,label,approved,pending,state,readable,owned,programMatches,issue}=result;
+  return {target,label,approved,pending,state,readable,owned,programMatches,issue,
+    ...(mode==='login' && result.lease ? {lease:result.lease} : {})};
+}
+
 function currentWatch(workspace: string) {
   if (!fs.existsSync(path.join(workspace, '.codesys-anywhere'))) return;
   const meta = subfolder(workspace, '.codesys-anywhere');
   if (!fs.existsSync(path.join(meta, 'resident-watch'))) return;
   const folder = subfolder(meta, 'resident-watch');
   const queue = new FileQueueTransport(folder);
-  const session = queue.getHeartbeat(3000)?.watchSession;
+  const beat = queue.getHeartbeat(3000);
+  const session = beat?.watchSession;
   if (typeof session !== 'string' || !session) return;
   checkQueue(folder);
-  return { queue, session };
+  const target=beat?.watchTarget==='device' ? 'device' as const : 'simulation' as const;
+  return { queue, session, target };
 }
 
 function residentTransport(workspace: string) {
@@ -231,13 +277,13 @@ async function connectWatch(workspace: string) {
   const daemon = new FileQueueTransport(workspace);
   const beat = daemon.getHeartbeat();
   if (!beat) throw new WatchConnectionError('BRIDGE_OFFLINE',
-    'No interactive Bridge in this workspace. Start the Bridge in the IDE running your simulation.');
+    'No interactive Bridge in this workspace. Start the Bridge in the IDE with the saved project.');
   if (!evaluateHeartbeatProtocol(beat).protocolCompatible ||
-      !beat.capabilities?.includes('simulation_watch_v1') || !beat.watchTicket)
+      !beat.capabilities?.some(c=>c==='simulation_watch_v1'||c==='online_watch_v1') || !beat.watchTicket)
     throw new WatchConnectionError('WATCH_UNSUPPORTED',
       'Use the updated interactive SP15 Bridge. A headless or older Bridge cannot prepare Live Watch.');
   if (!beat.projectOpen || beat.projectKind !== 'project')
-    throw new WatchConnectionError('NO_PROJECT_OPEN', 'Open the simulation project in the connected IDE.');
+    throw new WatchConnectionError('NO_PROJECT_OPEN', 'Open the saved project in the connected IDE.');
   checkQueue(workspace);
   const reply = await daemon.sendRequest<{session: string}>('prepare_watch', {ticket: beat.watchTicket}, 60000);
   if (!reply.ok || !reply.data?.session) {
@@ -254,9 +300,11 @@ async function connectWatch(workspace: string) {
     const reasons: Record<string, string> = {
       SELECTION_CANCELLED: 'Watch access declined in CODESYS.',
       PROJECT_CHANGED: 'The current project has changed. Check the saved simulation project.',
-      SIMULATION_REQUIRED: 'Live Watch is only available in simulation mode.',
-      LOGIN_NOT_UNIQUE: 'Live Watch needs exactly one logged-in simulation.',
-      PROGRAM_NOT_RUNNING_OR_STALE: 'The simulation must be in RUN and match the saved application.',
+      SIMULATION_REQUIRED: 'Use the interactive Bridge for this target and verify its capabilities.',
+      LOCAL_APPROVAL_REQUIRED: 'Request read access and confirm the target in CODESYS.',
+      ONLINE_TARGET_CHANGED: 'The target changed. Reload the Bridge and check the active device.',
+      LOGIN_NOT_UNIQUE: 'Live Watch needs exactly one logged-in application.',
+      PROGRAM_NOT_RUNNING_OR_STALE: 'The target must be in RUN and match the saved application.',
       MONITOR_SUSPENDED: 'Monitoring updates are suspended in CODESYS.',
       NO_SIMPLE_SIGNALS: 'No supported scalar signals were found in the active application.',
       SIMULATION_BUSY: 'A simulation capture is already active in this IDE.',
@@ -349,10 +397,11 @@ async function historyWindow({queue, session}: ReturnType<typeof residentTranspo
 
 /** Never subscribe, renew the owner's lease, or expose queue/session identifiers to tools. */
 export async function summarizeLiveWatch(workspace: string, seconds = 60, variable?: string, range?: WatchRange) {
-  const { series, ...window } = await historyWindow(residentTransport(workspace), range ? 1800 : seconds, undefined, undefined, range);
+  const transport = residentTransport(workspace);
+  const { series, ...window } = await historyWindow(transport, range ? 1800 : seconds, undefined, undefined, range);
   const selected = series.filter(s => !variable || s.name === variable);
   if (!selected.length) throw Error('Signal is not in the shared Watch selection');
-  return { source: 'SP15 simulation Live Watch', timeOrigin: 'subscription start (ms)', ...window,
+  return { source: transport.target==='device' ? 'CODESYS device Live Watch' : 'CODESYS simulation Live Watch', timeOrigin: 'subscription start (ms)', ...window,
     signals: selected.map(({name, iecType, points, kind}) => {
       const {summary, events} = summarizeSamples(points, kind, gapMs);
       return {name, iecType, ...summary, eventCount: events.length, recentEvents: events.slice(-12)};
@@ -414,7 +463,7 @@ async function taskRequest(transport: ReturnType<typeof residentTransport>,
   if (p.received ? !Array.isArray(latest) || latest.length !== p.names.length+1 ||
       !Number.isSafeInteger(latest[0]) || !latest.slice(1).every(v => typeof v === 'boolean' || Number.isFinite(v))
       : latest !== null) throw Error('Invalid Watch task sample');
-  return {task:p.task, state:p.state, shared:p.shared, durationMs:p.durationMs, elapsedMs:p.elapsedMs,
+  return {target:transport.target, task:p.task, state:p.state, shared:p.shared, durationMs:p.durationMs, elapsedMs:p.elapsedMs,
     progressPercent:Math.floor(100*p.elapsedMs/p.durationMs), intervalMs:250, slots:p.slots,
     received:p.received, missedSlots:p.missedSlots, columns:['timeMs', ...p.names], latest,
     timeOrigin:'task start (ms)'};
@@ -472,7 +521,7 @@ export async function sampleLiveWatch(workspace: string, names: string[], second
   const sub = await queue.sendRequest<{stream: string}>('watch_subscribe', {session, names}, 3000);
   const stream = sub.ok ? sub.data?.stream : undefined;
   if (!stream && sub.code !== 'WATCH_BUSY') throw Error(sub.code || 'Watch subscription failed');
-  const source = stream ? 'SP15 simulation · independent' : 'SP15 simulation · shared Watch';
+  const source = 'CODESYS '+transport.target+(stream ? ' · independent' : ' · shared Watch');
   const identity: {id?: string} = {};
   const read = (span: number, range?: WatchRange) =>
     historyWindow(transport, span, stream, undefined, range, identity);
@@ -534,7 +583,7 @@ export async function sampleLiveWatch(workspace: string, names: string[], second
 
 /** A session is created and scoped by the IDE. The host can only select catalog entries. */
 export async function liveWatchSession(workspace: string, prepare = true) {
-  const { queue, session } = prepare ? await connectWatch(workspace) : residentTransport(workspace);
+  const { queue, session, target } = prepare ? await connectWatch(workspace) : residentTransport(workspace);
   const reply = await queue.sendRequest<{ signals: unknown }>('watch_catalog', { session }, 3000);
   if (!reply.ok || !Array.isArray(reply.data?.signals)) throw Error(reply.code || 'Watch catalog unavailable');
   const signals = watchVariables(workspace, reply.data.signals.map(item => watchSignals([item])[0]),
@@ -543,7 +592,7 @@ export async function liveWatchSession(workspace: string, prepare = true) {
   if (!signals.length || catalog.size !== signals.length) throw Error('Invalid Watch catalog');
   let active: string | undefined;
   return {
-    session, signals,
+    session, signals, target,
     async inlineValues(names:string[]) {
       const selected=watchSignals(names.map(n=>catalog.get(n)));
       const response=await queue.sendRequest<{values:Record<string,number|boolean>}>('watch_inline',{session,names},2000);
@@ -556,7 +605,7 @@ export async function liveWatchSession(workspace: string, prepare = true) {
     },
     async history(seconds: number, signal?: AbortSignal, range?: WatchRange) {
       if (!active) throw Error('Watch stopped');
-      return historyWindow({queue, session}, range ? 1800 : seconds, active, signal, range);
+      return historyWindow({queue, session, target}, range ? 1800 : seconds, active, signal, range);
     },
     async share(enabled: boolean) {
       if (!active) throw Error('Watch stopped');

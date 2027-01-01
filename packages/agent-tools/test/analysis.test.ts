@@ -43,6 +43,54 @@ afterEach(() => {
 async function query(command: string, args: Record<string, unknown> = {}): Promise<any> {
   return analyze(command, ws, args);
 }
+it('uses the same approved device session from MCP and CLI without accepting targets or write flags', async()=>{
+  const transport=new FileQueueTransport(ws);
+  transport.ensureDirectories();
+  new ThreeWaySyncEngine(ws).updateConfig({projectFile:'Demo.project'});
+  const beat={timestamp:Date.now()/1000,protocolVersion:1,projectOpen:true,projectKind:'project',
+    openProjectPath:path.join(ws,'Demo.project'),capabilities:['sync_v1','write_guard','online_session_v1'],
+    writeCompatible:false};
+  fs.writeFileSync(transport.heartbeatFile,JSON.stringify(beat));
+  const ticket='10000000-0000-4000-8000-000000000001', lease='20000000-0000-4000-8000-000000000002';
+  const modes:string[]=[];
+  let approved=false;
+  const timer=setInterval(()=>{
+    for(const file of fs.readdirSync(transport.requestsDir).filter(f=>f.startsWith('req-'))) {
+      const request=path.join(transport.requestsDir,file);
+      const {id,action,params}=JSON.parse(fs.readFileSync(request,'utf8'));
+      fs.unlinkSync(request);
+      modes.push(action+'/'+params.mode);
+      const ok=action==='online_access' && (params.mode==='status'||params.ticket===ticket) &&
+        (params.mode!=='logout'||params.lease===lease);
+      const login=params.mode==='login';
+      const data={target:'device',label:'fixture',approved,pending:params.mode==='request',
+        state:login?'run':'offline',programMatches:login,owned:login,readable:login,
+        ...(params.mode==='status'?{ticket}:login?{lease}:{})};
+      fs.writeFileSync(path.join(transport.responsesDir,'res-'+id+'.json'),JSON.stringify({id,ok,data}));
+    }
+  },5);
+  try {
+    await expect(query('online-login',{address:'other'})).rejects.toThrow('Unknown argument');
+    await expect(query('online-login',{download:'true'})).rejects.toThrow('Unknown argument');
+    await expect(query('online-logout')).rejects.toThrow('Missing lease');
+    await expect(query('online-login')).rejects.toThrow('LOCAL_APPROVAL_REQUIRED');
+    expect((await query('online-request')).pending).toBe(true);
+    expect(modes).not.toContain('online_access/login');
+    approved=true;
+    const result:any=await new CodesysMcpServer(ws).handleJsonRpcMessage({id:9,jsonrpc:'2.0',method:'tools/call',
+      params:{name:'codesys_online_login',arguments:{}}});
+    const data=JSON.parse(result.result.content[0].text);
+    expect(data).toMatchObject({target:'device',readable:true,lease});
+    expect(data.ticket).toBeUndefined();
+    let stdout='';
+    expect(await runCli(['online-logout','--workspace',ws,'--lease',data.lease,'--json'],
+      {stdout:s=>stdout=s,stderr:()=>{}})).toBe(0);
+    expect(JSON.parse(stdout).data.state).toBe('offline');
+    expect(modes.filter(m=>!m.endsWith('/status'))).toEqual(['online_access/request','online_access/login','online_access/logout']);
+    fs.writeFileSync(transport.heartbeatFile,JSON.stringify({...beat,openProjectPath:'wrong.project'}));
+    await expect(query('online-login')).rejects.toThrow('PROJECT_MISMATCH');
+  } finally { clearInterval(timer); }
+});
 it('prepares Watch only for an explicit request and reuses the resulting session', async () => {
   const transport = new FileQueueTransport(ws);
   transport.ensureDirectories();

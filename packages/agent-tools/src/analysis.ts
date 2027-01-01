@@ -5,6 +5,7 @@ import {
   summarizeWatchCapture,
   summarizeLiveWatch,
   liveWatchSession,
+  onlineSession,
   searchWatchVariables,
   watchDiagnosis,
   sampleLiveWatch,
@@ -27,21 +28,26 @@ import {
 } from '@codesys-anywhere/core';
 
 const commands = [
+  ['online-status','online_status','Check the bound interactive IDE target, operator approval, program match and RUN state. No login or prompt.', ''],
+  ['online-request','online_request','Ask the local operator to allow read access for this workspace and target in CODESYS. Returns immediately. Check online_status for approval. Never self-approve.', ''],
+  ['online-login','online_login','Log in to the approved target with Keep. Never download, change or start a program. Reuse a manual session without taking ownership. Use watch_signals and watch_snapshot only if readable. Save any returned lease for online_logout.', ''],
+  ['online-logout','online_logout','Release only the session created by online_login. Requires its lease. Never releases a manual session or stops the application.', 'lease!'],
+  ['online-revoke','online_revoke','Revoke local read permission and end monitoring. Does not log out. Release an owned session separately.', ''],
   ['watch-signals', 'watch_signals',
-    'Search simulation variables by instance path, leaf, IEC type or declaration file. Returns runtime names and mapped ST locations. Requires a running SP15 simulation in the connected IDE. Does not log in.',
+    'Search online variables by instance path, leaf, IEC type or declaration file. Returns runtime names and mapped ST locations. Requires a running simulation or approved device session. Does not log in.',
     'query'],
   ['watch-diagnose','watch_diagnose',
-    'Read-only simulation diagnosis. Choose ONE: query (instance or variable search), signals (1–8 comma-separated exact names), task (partial/final), or file (offline .capture.json). ' +
+    'Read-only variable diagnosis. Choose ONE: query (instance or variable search), signals (1–8 comma-separated exact names), task (partial/final), or file (offline .capture.json). ' +
     'For a new sample only: seconds 1–1800, default 10. Above 30 seconds returns a task immediately; call again with task. ' +
     'Reports statistics, gaps, bounded edge intervals and possible write sites from saved ST. Simultaneous observations do not prove causality. No login or download.',
     'query signals task file seconds'],
   ['watch-snapshot', 'watch_snapshot',
-    'Read a fresh simultaneous SP15 simulation batch. Supply 1–8 comma-separated names from watch_signals. Reuses a shared Watch when active.',
+    'Read a fresh simultaneous online batch. Supply 1–8 comma-separated names from watch_signals. Reuses a shared Watch when active.',
     'signals!'],
   ['watch-sample', 'watch_sample',
     'Sample 1–1800 seconds (default 10), 1–8 comma-separated names from watch_signals. Up to 30 s returns rows and statistics. ' +
       'Longer windows return a task immediately. Use codesys_watch_progress, codesys_watch_result or codesys_watch_cancel with task. ' +
-      'One task per simulation. Shared sampling requires the same shared Watch to stay open. Independent tasks reserve the reader. ' +
+      'One task per session. Shared sampling requires the same shared Watch to stay open. Independent tasks reserve the reader. ' +
       'Results expire at session end, on replacement or 30 minutes after completion. For long tasks pass evidence or scope to watch_result instead. ' +
       'Only when requested, set evidence to csv to save under .codesys-anywhere/evidence for Open offline sample chart. ' +
       'Optional scope (saved ST object or file) includes candidate write sites for a single signal.',
@@ -56,7 +62,7 @@ const commands = [
   [
     'watch-history',
     'watch_history',
-    'Summarize the active SP15 simulation Live Watch selection when VS Code user setting codesysAnywhere.shareWatchHistory allows it. ' +
+    'Summarize the active Live Watch selection when VS Code user setting codesysAnywhere.shareWatchHistory allows it. ' +
       'Use the last 1–1800 seconds (default 60), optionally one exact variable. Times relative to subscription. ' +
       'Alternatively supply from-ms inclusive and to-ms exclusive on 250 ms boundaries instead of seconds. Check truncated. Includes up to 12 most recent events per signal. ' +
       'With variable, optional scope (saved ST object or file) lists possible writers. Not proof of runtime execution. Does not start sampling, log in or renew access.',
@@ -196,7 +202,7 @@ export const analysisTools = commands.map(([command, suffix, description, option
     limit: { type: 'integer', minimum: 1, maximum: 100 },
     offset: { type: 'integer', minimum: 0 },
   };
-  if (command === 'watch-diagnose' || command === 'watch-progress' || command === 'watch-cancel' || command === 'watch-sample' || command === 'watch-snapshot' || command === 'watch-history' || command === 'capture-simulation' || command === 'capture-project' || command === 'read-watch-capture') {
+  if (command.startsWith('online-') || command === 'watch-diagnose' || command === 'watch-progress' || command === 'watch-cancel' || command === 'watch-sample' || command === 'watch-snapshot' || command === 'watch-history' || command === 'capture-simulation' || command === 'capture-project' || command === 'read-watch-capture') {
     delete properties.limit;
     delete properties.offset;
   }
@@ -269,6 +275,8 @@ export async function analyze(command: string, workspace: string, args: Record<s
     )
       throw Error('Invalid ' + k);
   }
+  if (command.startsWith('online-')) return onlineSession(workspace,
+    command.slice(7) as Parameters<typeof onlineSession>[1], args.lease as string|undefined);
   function withWriters<T extends {signals: {name: string}[]}>(report: T) {
     if (!args.scope || !report.signals.length) return report;
     if (report.signals.length !== 1) throw Error('Choose one signal for source review');
@@ -381,8 +389,10 @@ export async function analyze(command: string, workspace: string, args: Record<s
       nextOffset: offset + items.length < found.length ? offset + items.length : null,
     };
   }
-  if (command === 'watch-signals')
-    return page(searchWatchVariables((await liveWatchSession(workspace)).signals,query), 'SP15 simulation scalar declarations', {}, true);
+  if (command === 'watch-signals') {
+    const client=await liveWatchSession(workspace);
+    return page(searchWatchVariables(client.signals,query), 'CODESYS '+client.target+' scalar declarations', {}, true);
+  }
   if (command === 'summarize-samples') {
     const review = () => args.scope ?
       { sourceReview: sampleWriters(workspace, String(args.variable), String(args.scope)) } : {};

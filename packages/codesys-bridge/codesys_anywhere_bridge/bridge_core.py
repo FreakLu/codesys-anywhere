@@ -582,7 +582,7 @@ class CodesysBridge(object):
             "projectDirty": self._project_dirty(project),
             "plcOnline": logged_in,
             "plcProbe": self.plc_probe,
-            "safetyFirewall": "offline_only_no_plc_execution",
+            "safetyFirewall": "approved_online_read_only" if self.online_access else "offline_only_no_plc_execution",
         }
 
     def write_heartbeat(self):
