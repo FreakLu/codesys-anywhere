@@ -305,7 +305,20 @@ function currentWatch(workspace: string) {
   const session = beat?.watchSession;
   if (typeof session !== 'string' || !session) return;
   checkQueue(folder);
-  const target=beat?.watchTarget==='device' ? 'device' as const : 'simulation' as const;
+  if (beat.watchTarget !== undefined && beat.watchTarget !== 'simulation' && beat.watchTarget !== 'device')
+    throw new WatchConnectionError('ONLINE_TARGET_CHANGED',onlineIssueHint('ONLINE_TARGET_CHANGED'));
+  const target=beat.watchTarget==='device' ? 'device' as const : 'simulation' as const;
+  const daemon=new FileQueueTransport(workspace).getHeartbeat(3000);
+  if (target==='device' || (daemon?.onlineAccess && 'target' in daemon.onlineAccess && daemon.onlineAccess.target==='device')) {
+    const access=daemon?.onlineAccess;
+    if(target!=='device' || !daemon || !supportsOnlineSession(daemon) || daemon.watchSession!==session ||
+        !daemon.projectOpen || daemon.projectKind!=='project' || daemon.plcOnline!==true ||
+        !access?.readable || access.target!=='device' || !access.approved || !access.programMatches || access.state!=='run')
+      throw new WatchConnectionError('ONLINE_TARGET_CHANGED',onlineIssueHint('ONLINE_TARGET_CHANGED'));
+    const engine=new ThreeWaySyncEngine(workspace);
+    if(!engine.sameProject(engine.getConfig().projectFile,daemon.openProjectPath))
+      throw new WatchConnectionError('PROJECT_MISMATCH',onlineIssueHint('PROJECT_MISMATCH'));
+  }
   return { queue, session, target };
 }
 
@@ -515,10 +528,11 @@ async function taskRequest(transport: ReturnType<typeof residentTransport>,
 }
 
 /** The Bridge owns the deadline, even when the CLI exits immediately. */
-export async function beginWatchTask(workspace: string, names: string[], seconds: number) {
+export async function beginWatchTask(workspace: string, names: string[], seconds: number, selectedSession?: string) {
   if (!Number.isSafeInteger(seconds) || seconds < 31 || seconds > 1800) throw Error('Choose 31–1800 seconds');
   validateNames(names);
-  const transport = await connectWatch(workspace);
+  const transport = selectedSession ? residentTransport(workspace) : await connectWatch(workspace);
+  if (selectedSession && selectedSession !== transport.session) throw Error('Watch session changed');
   return taskRequest(transport, 'watch_begin', {names, seconds});
 }
 
@@ -554,11 +568,12 @@ function validateNames(names: string[]) {
 
 /** A short independent sample, or a new interval on an existing shared stream.
  * Never change another client's selection, sharing preference or lease. */
-export async function sampleLiveWatch(workspace: string, names: string[], seconds?: number, saveCsv = false) {
+export async function sampleLiveWatch(workspace: string, names: string[], seconds?: number, saveCsv = false,
+  selection?: {session:string; signals:WatchSignal[]}) {
   if (seconds !== undefined && (!Number.isSafeInteger(seconds) || seconds < 1 || seconds > 30))
     throw Error('Choose 1–30 seconds');
   validateNames(names);
-  const client = await liveWatchSession(workspace);
+  const client = selection ?? await liveWatchSession(workspace);
   const transport = residentTransport(workspace);
   if (client.session !== transport.session) throw Error('Watch session changed');
   const signals = watchSignals(names.map(n => client.signals.find(s => s.name === n)));

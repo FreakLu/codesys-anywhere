@@ -366,6 +366,7 @@ class CodesysBridge(object):
         self.opening_project = False
         self.watch_launcher = None
         self.watch_ticket = None
+        self.last_device_watch = None
         self.watch_issue = None
         self._login_count = None
         self.system = system_api
@@ -554,6 +555,8 @@ class CodesysBridge(object):
         stamp = self._save_stamp(project)
         activity = "opening" if self.opening_project else "libraries" if project is not None and self._loading_libraries() else None
         access = self.online_access.heartbeat() if self.online_access else None
+        if logged_in is False or not access or not access.get("readable"):
+            self.last_device_watch = None
         return {
             "onlineAccess": access,
             "onlineIssue": ("ONLINE_RELOAD_REQUIRED" if project is not None and self.online_issue == "NO_PROJECT_OPEN"
@@ -567,6 +570,7 @@ class CodesysBridge(object):
                             (["online_session_v1", "online_watch_v1"] if self.online_access else []) + \
                             (["simulation_session_v1"] if self.simulation_session else []),
             "watchTicket": self.watch_ticket,
+            "watchSession": self.last_device_watch if logged_in is True else None,
             "watchIssue": self.watch_issue,
             "projectActivity": activity,
             "simulationState": self.simulation_session.display_state(project, stamp, logged_in) if self.simulation_session else None,
@@ -621,7 +625,7 @@ class CodesysBridge(object):
             req_id = req.get("id", filename[4:-5])
             # Connect checks write compatibility as soon as it sees the reply.
             # A slow open can outlive the previous heartbeat by several seconds.
-            if req.get("action") in ("open_project", "simulation_execute", "online_access") and res.get("ok"):
+            if req.get("action") in ("open_project", "simulation_execute", "online_access", "prepare_watch") and res.get("ok"):
                 # Publish the post-command state before the UI releases its busy
                 # button. A failed status write must not lose an executed reply.
                 try:
@@ -722,7 +726,12 @@ class CodesysBridge(object):
         self.watch_issue = None
         try:
             self._require_open_project()
-            return self.watch_launcher()
+            result = self.watch_launcher()
+            # Pair the device reader and the IDE that actually prepared it.
+            # A stale heartbeat from another IDE must never select the target.
+            if self.online_access and self.online_access.device:
+                self.last_device_watch = result["session"]
+            return result
         except AgentError as err:
             self.watch_issue = err.code
             raise

@@ -58,6 +58,11 @@ it('uses the same approved device session from MCP and CLI without accepting tar
   watch.ensureDirectories();
   const actions:string[]=[];
   let approved=false, connected=false;
+  const publishDevice=(session:string)=>{
+    fs.writeFileSync(transport.heartbeatFile,JSON.stringify({...beat,timestamp:Date.now()/1000,
+      plcOnline:connected,watchSession:session,onlineAccess:{target:'device',label:'fixture',approved,
+        pending:false,state:connected?'run':'offline',programMatches:connected,owned:connected,readable:connected}}));
+  };
   const timer=setInterval(()=>{
     for(const file of fs.readdirSync(watch.requestsDir).filter(f=>f.startsWith('req-'))) {
       const request=path.join(watch.requestsDir,file);
@@ -76,6 +81,7 @@ it('uses the same approved device session from MCP and CLI without accepting tar
       const {id,action,params}=JSON.parse(fs.readFileSync(request,'utf8'));
       fs.unlinkSync(request);
       if(action==='prepare_watch' && params.ticket==='start' && connected) {
+        publishDevice('active');
         fs.writeFileSync(watch.heartbeatFile,JSON.stringify({watchTarget:'device',watchSession:'active',timestamp:Date.now()/1000}));
         fs.writeFileSync(path.join(transport.responsesDir,'res-'+id+'.json'),JSON.stringify({id,ok:true,data:{session:'active'}}));
         continue;
@@ -114,12 +120,17 @@ it('uses the same approved device session from MCP and CLI without accepting tar
     expect(catalog.items[0].name).toBe('Main.Motor.Speed');
     const snapshot=await call('codesys_watch_snapshot',{signals:catalog.items[0].name});
     expect(snapshot.source).toContain('device');
+    publishDevice('another');
+    await expect(query('watch-signals')).rejects.toThrow('Project or target changed');
+    publishDevice('active');
     expect(snapshot.signals).toEqual([{name:'Main.Motor.Speed',iecType:'REAL',value:12.5}]);
     expect(actions).toEqual(['watch_catalog','watch_catalog','watch_subscribe','watch_poll','watch_history','watch_release']);
     let stdout='';
     expect(await runCli(['online-logout','--workspace',ws,'--lease',data.lease,'--json'],
       {stdout:s=>stdout=s,stderr:()=>{}})).toBe(0);
     expect(JSON.parse(stdout).data.state).toBe('offline');
+    publishDevice('active');
+    await expect(query('watch-snapshot',{signals:'Main.Motor.Speed'})).rejects.toThrow('Project or target changed');
     expect(modes.filter(m=>!m.endsWith('/status'))).toEqual(['online_access/request','online_access/login','online_access/logout']);
     fs.writeFileSync(transport.heartbeatFile,JSON.stringify({...beat,openProjectPath:'wrong.project'}));
     await expect(query('online-login')).rejects.toThrow('PROJECT_MISMATCH');

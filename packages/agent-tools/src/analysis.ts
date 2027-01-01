@@ -308,10 +308,12 @@ export async function analyze(command: string, workspace: string, args: Record<s
       return {...result,diagnosis:review(result.signals)};
     }
     let names:string[];
+    let selection:Awaited<ReturnType<typeof liveWatchSession>>|undefined;
     if(args.query!==undefined) {
       const query=String(args.query).trim();
       if(!query) throw Error('Specify an instance or variable');
-      const matches=searchWatchVariables((await liveWatchSession(workspace)).signals,query);
+      selection=await liveWatchSession(workspace);
+      const matches=searchWatchVariables(selection.signals,query);
       const exact=matches.find(v=>v.name.toLowerCase()===query.toLowerCase());
       const subtree=matches.filter(v=>v.name.toLowerCase().startsWith(query.toLowerCase()+'.'));
       const selected=exact?[exact]:subtree.length?subtree:matches;
@@ -321,10 +323,10 @@ export async function analyze(command: string, workspace: string, args: Record<s
     } else names=String(args.signals).split(',').map(v=>v.trim());
     const seconds=Number(args.seconds??10);
     if(seconds>30) {
-      const task=await beginWatchTask(workspace,names,seconds);
+      const task=await beginWatchTask(workspace,names,seconds,selection?.session);
       return {...task,next:{tool:'codesys_watch_diagnose',arguments:{task:task.task}}};
     }
-    const result=await sampleLiveWatch(workspace,names,seconds);
+    const result=await sampleLiveWatch(workspace,names,seconds,false,selection);
     if(!('rows' in result) || !result.rows) throw Error('Expected a timed sample');
     const {rows,...summary}=result;
     return {...summary,diagnosis:review(result.signals)};

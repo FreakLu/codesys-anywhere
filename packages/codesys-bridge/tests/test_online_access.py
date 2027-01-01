@@ -160,6 +160,23 @@ class AccessTest(unittest.TestCase):
             self.service.check_read()
         self.device.get_children.assert_not_called()
 
+    def test_device_watch_heartbeat_only_matches_while_readable(self):
+        self.agent.use_sp15_manager = True
+        self.agent._login_count = lambda: len(self.apps)
+        self.project.xml_format = "sp15_lines"
+        self.approve()
+        self.attach()
+        self.agent.watch_launcher = lambda: {"session": "device-session"}
+        self.agent._launch_watch()
+        self.assertEqual(self.agent.build_status_payload()["watchSession"], "device-session")
+        self.app.is_uptodate = False
+        self.assertIsNone(self.agent.build_status_payload()["watchSession"])
+        self.detach()
+        self.assertIsNone(self.agent.build_status_payload()["watchSession"])
+        self.app.is_uptodate = True
+        self.attach()
+        self.assertIsNone(self.agent.build_status_payload()["watchSession"])
+
     def test_device_errors_do_not_send_operators_to_simulation(self):
         self.project.dirty = True
         self.assertEqual(self.service.heartbeat()["issue"], "SAVE_PROJECT_FIRST")
