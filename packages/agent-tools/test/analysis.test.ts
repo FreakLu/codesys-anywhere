@@ -57,7 +57,8 @@ it('uses the same approved device session from MCP and CLI without accepting tar
   const watch=new FileQueueTransport(path.join(ws,'.codesys-anywhere','resident-watch'));
   watch.ensureDirectories();
   const actions:string[]=[];
-  let approved=false, connected=false, dirty=false;
+  let approved=false, connected=false, dirty=false, sharing=false;
+  let sharedReads=0;
   const publishDevice=(session:string)=>{
     fs.writeFileSync(transport.heartbeatFile,JSON.stringify({...beat,timestamp:Date.now()/1000,
       plcOnline:connected,watchSession:session,onlineAccess:{target:'device',label:'fixture',approved,
@@ -70,7 +71,11 @@ it('uses the same approved device session from MCP and CLI without accepting tar
       fs.unlinkSync(request);
       actions.push(action);
       const signals=[{name:'Main.Motor.Speed',kind:'REAL'}];
-      const data=action==='watch_catalog' ? {signals} : action==='watch_subscribe' ? {stream:'owned'} :
+      const data=sharing && action==='watch_subscribe' && params.allowShared
+        ? {history:'one',firstSlot:7}
+        : sharing && action==='watch_history' && ++sharedReads>1
+        ? {history:'one',start:4,end:7,signals,rows:[null,null,null,[1752,19]]}
+        : action==='watch_catalog' ? {signals} : action==='watch_subscribe' ? {stream:'owned'} :
         action==='watch_history' ? {history:'one',start:0,end:0,signals,rows:[[25,12.5]]} : {};
       const ok=connected && params.session==='active' &&
         (action!=='watch_subscribe' || params.names.join(',')===signals[0].name);
@@ -127,6 +132,11 @@ it('uses the same approved device session from MCP and CLI without accepting tar
     publishDevice('active');
     expect(snapshot.signals).toEqual([{name:'Main.Motor.Speed',iecType:'REAL',value:12.5}]);
     expect(actions).toEqual(['watch_catalog','watch_catalog','watch_subscribe','watch_poll','watch_history','watch_release']);
+    sharing=true;
+    const fresh=await call('codesys_watch_snapshot',{signals:catalog.items[0].name});
+    expect(fresh).toMatchObject({timeMs:1752,signals:[{value:19}]});
+    expect(actions.slice(-4)).toEqual(['watch_catalog','watch_subscribe','watch_history','watch_history']);
+    sharing=false;
     let stdout='';
     expect(await runCli(['online-logout','--workspace',ws,'--lease',data.lease,'--json'],
       {stdout:s=>stdout=s,stderr:()=>{}})).toBe(0);

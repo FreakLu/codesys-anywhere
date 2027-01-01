@@ -201,6 +201,11 @@ class ResidentJob(object):
         elif now >= job.expires:
             self.background = None
 
+    def shared_start_slot(self, now):
+        # Use the subscription clock even when the last read was delayed.
+        # Only the owner may renew, replace or release this stream.
+        return (now - self.origin) // 250 + 1
+
     def background_request(self, action, params, now):
         self.reader.check_session()
         self.update_background(now)
@@ -215,7 +220,7 @@ class ResidentJob(object):
                 _require(self.shared and now < self.lease, "WATCH_HISTORY_PRIVATE")
                 _require(all(n in self.reader.names for n in names), "WATCH_BUSY")
                 # Start at the next whole slot; never include a pre-request frame.
-                origin = self.origin + ((now-self.origin)//250+1)*250
+                origin = self.origin + self.shared_start_slot(now)*250
             else:
                 self.subscribe(names)
                 origin = self.origin
@@ -313,6 +318,10 @@ class ResidentJob(object):
             finally:
                 grant.revoke()
         if action == "watch_subscribe":
+            if self.stream and params.get("allowShared") is True and self.shared and now < self.lease:
+                names = self.selection(params)
+                _require(all(n in self.reader.names for n in names), "WATCH_BUSY")
+                return dict(history=self.history_id, firstSlot=self.shared_start_slot(now))
             _require(not self.stream, "WATCH_BUSY")
             self.subscribe(self.selection(params))
             return dict(stream=self.stream)

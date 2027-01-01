@@ -580,9 +580,10 @@ export async function sampleLiveWatch(workspace: string, names: string[], second
   if (client.session !== transport.session) throw Error('Watch session changed');
   const signals = watchSignals(names.map(n => client.signals.find(s => s.name === n)));
   const {queue, session} = transport;
-  const sub = await queue.sendRequest<{stream: string}>('watch_subscribe', {session, names}, 3000);
+  const sub = await queue.sendRequest<{stream?:string; history?:string; firstSlot?:number}>(
+    'watch_subscribe', {session, names, allowShared:true}, 3000);
   const stream = sub.ok ? sub.data?.stream : undefined;
-  if (!stream && sub.code !== 'WATCH_BUSY') throw Error(sub.code || 'Watch subscription failed');
+  if (!sub.ok && sub.code !== 'WATCH_BUSY') throw Error(sub.code || 'Watch subscription failed');
   const source = 'CODESYS '+transport.target+(stream ? ' · independent' : ' · shared Watch');
   const identity: {id?: string} = {};
   const read = (span: number, range?: WatchRange) =>
@@ -594,7 +595,16 @@ export async function sampleLiveWatch(workspace: string, names: string[], second
   });
   try {
     let fromMs = 0;
-    if (!stream) {
+    if (!stream && sub.ok) {
+      // Short and background sampling start at the next whole Bridge slot.
+      // A shared client receives a history ID only, never the owner's stream.
+      const {history,firstSlot}=sub.data ?? {};
+      if(typeof history!=='string' || !history || history.length>64 || typeof firstSlot!=='number' ||
+         !Number.isSafeInteger(firstSlot*250) || firstSlot<1) throw Error('Invalid shared Watch timeline');
+      identity.id=history;
+      fromMs=firstSlot*250;
+    } else if (!stream) {
+      // Older resident scripts report WATCH_BUSY even for a shared stream.
       const existing = await read(1);
       select(existing);
       fromMs = existing.endExclusiveMs;

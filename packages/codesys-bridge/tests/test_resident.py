@@ -218,6 +218,26 @@ class ResidentTest(unittest.TestCase):
         with self.assertRaises(AgentError):
             job.request("watch_progress", task)
 
+    def test_short_sample_pins_shared_selection_before_first_frame_and_during_gaps(self):
+        now = 0
+        job = ResidentJob(Reader(), lambda: now)
+        client = dict(session=job.arm, names=["Main.x"])
+        owner = dict(client, **job.request("watch_subscribe", client))
+        agent = dict(client, allowShared=True)
+        with self.assertRaisesRegex(AgentError, "WATCH_BUSY"):
+            job.request("watch_subscribe", agent)
+        job.request("watch_share", dict(owner, enabled=True))
+        self.assertEqual(job.request("watch_subscribe", agent), dict(history=job.history_id, firstSlot=1))
+        job.tick()
+        now = 1500
+        self.assertEqual(job.request("watch_subscribe", agent), dict(history=job.history_id, firstSlot=7))
+        self.assertEqual((job.stream, job.lease), (owner["stream"], 4000))
+        with self.assertRaisesRegex(AgentError, "WATCH_BUSY"):
+            job.request("watch_subscribe", client)
+        job.request("watch_share", dict(owner, enabled=False))
+        with self.assertRaisesRegex(AgentError, "PRIVATE"):
+            job.request("watch_history", dict(client, history=job.history_id, seconds=1))
+
     def test_background_sharing_and_cancellation(self):
         now = 0
         job = ResidentJob(Reader(), lambda: now)
