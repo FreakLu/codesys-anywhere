@@ -3,6 +3,24 @@ import path from 'node:path';
 import { safeFile, safeSourceRoot } from './sourceIndex';
 import type { MonitorSample } from './monitorSamples';
 
+export function readCaptureFile(workspace: string, file: string): unknown {
+  const folder = safeSourceRoot(workspace, path.join(workspace, '.codesys-anywhere', 'evidence'));
+  const source = safeFile(folder, file, /\.capture\.json$/i);
+  return JSON.parse(fs.readFileSync(source, 'utf8').replace(/^\uFEFF/, ''));
+}
+
+export function captureSignalNames(input: unknown): string[] {
+  if (!input || typeof input !== 'object' || !('frames' in input) || !Array.isArray(input.frames))
+    throw Error('Invalid capture');
+  if (!input.frames.length) return [];
+  const values: unknown = input.frames[0]?.values;
+  if (!values || typeof values !== 'object' || Array.isArray(values)) throw Error('Invalid capture frame');
+  const names = Object.keys(values);
+  if (names.length > 8 || names.some(n => !n.trim() || n.length > 256))
+    throw Error('Invalid capture signal list');
+  return names;
+}
+
 export function readEvidenceRows(workspace: string, file: string) {
   const folder = safeSourceRoot(workspace, path.join(workspace, '.codesys-anywhere', 'evidence'));
   const lines = fs

@@ -1,3 +1,4 @@
+import { captureSignalNames, captureSamples, summarizeCapture } from '@codesys-anywhere/core';
 import { Script } from 'node:vm';
 import { expect, it } from 'vitest';
 import { sampleChartHtml } from '../src/ui/sampleChart';
@@ -16,4 +17,25 @@ it('renders local sample gaps without embedding untrusted labels in the chart sc
   expect(html).toContain("script-src 'nonce-" + nonce + "'");
   expect(source).not.toContain('alert(1)');
   expect(() => new Script(source)).not.toThrow();
+});
+
+it('matches offline capture summaries and exposes an interrupted window without filling an edge', () => {
+  const input = {
+    durationMs: 1000, elapsedMs: 520, intervalMs: 250, endReason: 'cancelled', missedSlots: 1,
+    frames: [
+      { timeMs: 0, slot: 0, readMs: 5, values: { Enable: false, Speed: 0 } },
+      { timeMs: 500, slot: 2, readMs: 5, values: { Enable: true, Speed: 42 } },
+    ],
+  };
+  expect(captureSignalNames(input)).toEqual(['Enable', 'Speed']);
+  const { points, capture } = captureSamples(input, 'Enable');
+  const html = sampleChartHtml('sample.capture.json', [{ name: 'Enable', points, kind: 'bool' }], 900, capture);
+  expect(html).toContain('cancelled');
+  expect(html).toContain('520 / 1000 ms');
+  expect(html).toContain('data-gaps="[[0,500]]"');
+  expect(html).toContain('↑ 0   ↓ 0');
+  expect(html).not.toContain('Speed');
+  expect(summarizeCapture(input, 'Enable', 'bool', 900).summary).toMatchObject({
+    status: 'partial', changes: 0, missing: 1, capture,
+  });
 });

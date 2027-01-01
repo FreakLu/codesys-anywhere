@@ -98,7 +98,7 @@ function milliseconds(value: unknown): value is number {
 
 /** Decode only the selected signal. Missing scheduled slots always break continuity,
  * even if the caller chooses a more permissive wall-time gap threshold. */
-export function summarizeCapture(input: unknown, variable: string, kind: 'number' | 'bool', gapMs: number) {
+export function captureSamples(input: unknown, variable: string) {
   if (!record(input)) throw Error('Invalid capture');
   const { durationMs, elapsedMs, intervalMs, endReason, missedSlots, frames } = input;
   if (!milliseconds(durationMs) || !Number.isInteger(durationMs) || durationMs > 60000 ||
@@ -132,12 +132,18 @@ export function summarizeCapture(input: unknown, variable: string, kind: 'number
   }
   fill(Math.ceil(elapsedMs / intervalMs));
   if (points.length - frames.length !== missedSlots) throw Error('Inconsistent missed slot count');
+  const capture = { durationMs, elapsedMs, intervalMs, endReason, missedSlots, receivedFrames: frames.length };
+  return { points, capture };
+}
+
+export function summarizeCapture(input: unknown, variable: string, kind: 'number' | 'bool', gapMs: number) {
+  const { points, capture } = captureSamples(input, variable);
   const { summary, events } = summarizeSamples(points, kind, gapMs);
   return {
     summary: {
       ...summary,
-      status: endReason !== 'complete' && summary.valid ? 'partial' : summary.status,
-      capture: { durationMs, elapsedMs, intervalMs, endReason, missedSlots, receivedFrames: frames.length },
+      status: capture.endReason !== 'complete' && summary.valid ? 'partial' : summary.status,
+      capture,
     },
     events,
   };

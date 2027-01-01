@@ -11,7 +11,8 @@ interface Series {
 
 const colors = ['blue', 'orange', 'green', 'purple', 'yellow', 'red'];
 
-export function sampleChartHtml(file: string, series: Series[], gapMs: number) {
+export function sampleChartHtml(file: string, series: Series[], gapMs: number,
+  capture?: { endReason: string; elapsedMs: number; durationMs: number }) {
   const nonce = randomBytes(16).toString('hex');
   const labels = (s: string) => esc(tr(s));
   const data = series.map(s => s.points.map(p => [p.timeMs, p.value]));
@@ -49,6 +50,8 @@ export function sampleChartHtml(file: string, series: Series[], gapMs: number) {
     ['#3783ce','#dd812e','#259b70','#a871d7','#b69218','#db525c'][i]+')}').join('')}
   </style></head><body><header>
   <h1>${labels('Offline samples')} · ${esc(file)}</h1>
+  ${capture ? '<p>' + labels('Capture') + ' · ' + esc(capture.endReason) + ' · ' +
+    capture.elapsedMs + ' / ' + capture.durationMs + ' ms</p>' : ''}
   <p>${labels('Full-file statistics')} · ${labels('Gap threshold')} ${gapMs} ms · ${labels('Shading marks missing data. Click to place A and B on samples.')}</p>
   <nav><button id="out" aria-label="${labels('Zoom out')}">−</button><button id="in" aria-label="${labels('Zoom in')}">+</button>
   <button id="all">${labels('Fit all')}</button><input id="pan" type="range" min="0" max="10000" value="0" aria-label="${labels('Pan')}">

@@ -8,6 +8,7 @@ import {
   indexSources,
   safeFile,
   safeSourceRoot,
+  readCaptureFile,
   readEvidenceRows,
   signalSamples,
   summarizeSamples,
@@ -196,8 +197,7 @@ export async function analyze(command: string, workspace: string, args: Record<s
     const kind = args.kind === 'bool' ? 'bool' : 'number';
     if (/\.capture\.json$/i.test(file)) {
       if (args.unit !== 'ms') throw Error('Capture time unit must be ms');
-      const folder = safeSourceRoot(workspace, path.join(workspace, '.codesys-anywhere', 'evidence'));
-      const capture = JSON.parse(fs.readFileSync(safeFile(folder, file, /\.capture\.json$/i), 'utf8'));
+      const capture = readCaptureFile(workspace, file);
       const { summary, events } = summarizeCapture(capture, String(args.variable), kind, Number(args['gap-ms']));
       return page(events, 'offline capture', { file, variable: args.variable, timeUnit: 'ms', summary });
     }

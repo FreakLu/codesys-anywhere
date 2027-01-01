@@ -1,21 +1,55 @@
 import * as vscode from 'vscode';
 import path from 'node:path';
 import fs from 'node:fs';
-import { readEvidenceRows, signalSamples, safeSourceRoot } from '@codesys-anywhere/core';
+import { captureSamples, captureSignalNames, readCaptureFile, readEvidenceRows, signalSamples, safeSourceRoot } from '@codesys-anywhere/core';
 import { tr } from './ui/language';
 import { sampleChartHtml } from './ui/sampleChart';
+
+async function chooseGap(interval: number, prompt: string) {
+  const gap = await vscode.window.showInputBox({
+    title: tr('Break lines when the interval exceeds (ms)'), prompt,
+    value: Number.isFinite(interval) ? String(Math.ceil(interval * 1.5)) : '',
+    validateInput: s => /^\d+$/.test(s) && Number.isSafeInteger(+s) && +s > 0 ? undefined : tr('Enter positive whole milliseconds.'),
+  });
+  return gap ? Number(gap) : undefined;
+}
+
+function show(file: string, html: string) {
+  const panel = vscode.window.createWebviewPanel('codesysAnywhere.sampleChart', tr('Offline samples') + ' · ' + file,
+    vscode.ViewColumn.Active, { enableScripts: true, localResourceRoots: [] });
+  panel.webview.html = html;
+}
 
 export async function openSampleChart(workspace: string | null) {
   if (!workspace) return vscode.window.showInformationMessage(tr('Open a single workspace folder per window.'));
   try {
     const dir = path.join(workspace, '.codesys-anywhere', 'evidence');
-    const help = tr('Place a time,signal,value CSV in .codesys-anywhere/evidence/ in this workspace.');
+    const help = tr('Place a time,signal,value CSV or .capture.json in .codesys-anywhere/evidence/ in this workspace.');
     if (!fs.existsSync(dir)) return vscode.window.showInformationMessage(help);
     const files = fs.readdirSync(safeSourceRoot(workspace, dir), { withFileTypes: true })
-      .filter(entry => entry.isFile() && /\.csv$/i.test(entry.name)).map(entry => entry.name).sort();
+      .filter(entry => entry.isFile() && /\.(csv|capture\.json)$/i.test(entry.name)).map(entry => entry.name).sort();
     if (!files.length) return vscode.window.showInformationMessage(help);
     const file = await vscode.window.showQuickPick(files, { title: tr('Open offline sample chart') });
     if (!file) return;
+    if (/\.capture\.json$/i.test(file)) {
+      const input = readCaptureFile(workspace, file);
+      const names = captureSignalNames(input);
+      if (!names.length) throw Error(tr('No samples in this file.'));
+      const picked = await vscode.window.showQuickPick(names, {
+        canPickMany: true, title: tr('Select recorded signals'),
+      });
+      if (!picked?.length) return;
+      const series = picked.map(name => {
+        const { points, capture } = captureSamples(input, name);
+        const first = points.find(p => p.value !== null);
+        const kind = typeof first?.value === 'boolean' ? 'bool' as const : 'number' as const;
+        return { name, points, kind, capture };
+      });
+      const { capture } = series[0];
+      const gap = await chooseGap(capture.intervalMs, tr('Suggested threshold uses the recorded interval. Missed slots always break the line.'));
+      if (gap) show(file, sampleChartHtml(file, series, gap, capture));
+      return;
+    }
     const rows = readEvidenceRows(workspace, file);
     if (!rows.length) throw Error(tr('No samples in this file.'));
     const signals = new Map<string, Set<string>>();
@@ -48,17 +82,8 @@ export async function openSampleChart(workspace: string | null) {
       .filter(ms => ms > 0).sort((a, b) => a - b);
     const mid = Math.floor(intervals.length / 2);
     const median = intervals.length % 2 ? intervals[mid] : (intervals[mid - 1] + intervals[mid]) / 2;
-    const gap = await vscode.window.showInputBox({
-      title: tr('Break lines when the interval exceeds (ms)'),
-      prompt: tr('The suggested threshold is 1.5 times the median interval across selected signals.'),
-      value: intervals.length ? String(Math.ceil(median * 1.5)) : '',
-      validateInput: s => /^\d+$/.test(s) && Number.isSafeInteger(+s) && +s > 0 ? undefined : tr('Enter positive whole milliseconds.'),
-    });
-    if (!gap) return;
-    const html = sampleChartHtml(file, series, Number(gap));
-    const panel = vscode.window.createWebviewPanel('codesysAnywhere.sampleChart', tr('Offline samples') + ' · ' + file,
-      vscode.ViewColumn.Active, { enableScripts: true, localResourceRoots: [] });
-    panel.webview.html = html;
+    const gap = await chooseGap(median, tr('The suggested threshold is 1.5 times the median interval across selected signals.'));
+    if (gap) show(file, sampleChartHtml(file, series, gap));
   } catch (e) {
     void vscode.window.showErrorMessage(tr('Offline samples') + ' · ' + (e instanceof Error ? e.message : String(e)));
   }
