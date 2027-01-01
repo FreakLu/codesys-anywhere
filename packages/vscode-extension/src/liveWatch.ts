@@ -180,7 +180,7 @@ async function revealVariable(workspace:string, v:WatchVariable) {
   if(!v.sourceFile) return;
   const file=safeFile(workspace,v.sourceFile);
   const doc=await vscode.workspace.openTextDocument(vscode.Uri.file(file));
-  const line=variableLine(doc.getText(),v.name.split('.').at(-1)!);
+  const line=variableLine(doc.getText(),v.name.split('.').at(-1)!.split('[')[0]);
   const selection=line ? doc.lineAt(line-1).range : undefined;
   await vscode.window.showTextDocument(doc,{preview:true,selection});
 }
@@ -225,7 +225,7 @@ export async function openLiveWatch(workspace: string | null, fromEditor = false
   if (!vscode.workspace.isTrusted) return vscode.window.showWarningMessage(tr('Simulation Watch requires a trusted workspace.'));
   const editor=fromEditor ? vscode.window.activeTextEditor : undefined;
   const range=editor && (editor.selection.isEmpty ? editor.document.getWordRangeAtPosition(
-    editor.selection.active,/[a-zA-Z_]\w*(?:\.[a-zA-Z_]\w*)*/) : editor.selection);
+    editor.selection.active,/[a-zA-Z_]\w*(?:\[-?\d+\])?(?:\.[a-zA-Z_]\w*(?:\[-?\d+\])?)*/) : editor.selection);
   const word=range && editor?.document.getText(range).trim();
   const file=editor && path.relative(workspace,editor.document.uri.fsPath).split(path.sep).join('/');
   if(fromEditor && (!word || !file || file.startsWith('..') || path.isAbsolute(file) || !/\.st$/i.test(file)))

@@ -18,7 +18,7 @@ except NameError:
 # The generation must change on relogin even when the SP15 session ID repeats.
 Identity = namedtuple("Identity", "project device application generation program")
 Observation = namedtuple("Observation", "identity simulation logged_in login_count program_verified symbols")
-_PATH = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)+\Z")
+_PATH = re.compile(r"^[a-zA-Z_][a-zA-Z_0-9]*(?:\.[A-Za-z_][a-zA-Z_0-9]*(?:\[-?[0-9]{1,10}\])?){1,8}\Z")
 
 
 def _require(condition, code):
@@ -39,7 +39,7 @@ def _validate(observed, names):
              and observed.program_verified is True, "IDENTITY_UNVERIFIED")
     # A syntactically simple name can still be a property with a getter.
     _require(isinstance(observed.symbols, dict) and
-             all(observed.symbols.get(n) == "data" for n in names), "SYMBOL_NOT_DATA")
+             all(observed.symbols.get(n) == ("indexed-data" if "[" in n else "data") for n in names), "SYMBOL_NOT_DATA")
 
 
 def _finite_ms(value):

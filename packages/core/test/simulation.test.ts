@@ -24,6 +24,12 @@ import { simulationPreview, simulationSignals, watchSignals, searchWatchVariable
 
 it('resolves instance paths and ranks searches without accepting expressions',()=>{
   const vars=['Motor1','Motor2'].map(name=>({name:'Main.'+name+'.Speed',kind:'REAL',sourceFile:'src/Drive.st'}));
+  const sensor={name:'Main.Stations[1].Running',kind:'BOOL',scopes:[{file:'Main.st',prefix:'Main'}]};
+  expect(watchSignals([sensor,{name:'Main.Sensor[-3]',kind:'REAL'}])).toHaveLength(2);
+  expect(editorCandidates([sensor],'Stations','Main.st')).toEqual([sensor]);
+  expect(editorCandidates([sensor],'Stations[1].Running','Main.st')).toEqual([sensor]);
+  for(const path of ['Main.x[i]','Main.x[1+1]','Main.x[2]()','Main.x[1,2]'])
+    expect(()=>watchSignals([{name:path,kind:'INT'}])).toThrow();
   expect(watchSignals(vars)[0].name).toBe('Main.Motor1.Speed');
   expect(()=>watchSignals([{...vars[0],name:'Main.Motor1.Speed()'}])).toThrow();
   expect(searchWatchVariables(vars,'motor2. drive.st')).toEqual([vars[1]]);

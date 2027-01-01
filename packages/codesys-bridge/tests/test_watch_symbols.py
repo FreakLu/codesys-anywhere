@@ -8,6 +8,22 @@ from codesys_anywhere_bridge.watch_symbols import fields, parse_scalar, discover
 
 
 class TestWatchSymbols(unittest.TestCase):
+    def test_struct_arrays_are_bounded_and_resolved_per_instance(self):
+        from types import SimpleNamespace as Obj
+        def node(name, source, kind=POU):
+            return Obj(type=kind, guid=name, get_name=lambda: name, get_children=lambda deep: [],
+                       textual_declaration=Obj(text=source))
+        status = node("State", "TYPE State : STRUCT Run : BOOL; END_STRUCT END_TYPE",
+                      "2db5746d-d284-4425-9f7f-2663a34b0ebc")
+        axis = node("Axis", "FUNCTION_BLOCK Axis VAR status: State; END_VAR")
+        main = node("Main", """PROGRAM Main VAR drives: ARRAY[1..2] OF Axis;
+                    sensor: ARRAY[-1..0] OF INT; bad: ARRAY[0..9999999] OF BOOL;
+                    uncertain: ARRAY[i..j] OF REAL; ptr: POINTER TO Axis; END_VAR""")
+        found = discover(Obj(get_children=lambda deep: [main, axis, status]))
+        self.assertEqual([s.name for s in found], ["Main.drives[1].status.Run", "Main.drives[2].status.Run",
+                                                   "Main.sensor[-1]", "Main.sensor[0]"])
+        self.assertEqual(found[0].chain, (main, axis, status))
+
     def test_direct_fields(self):
         text = """PROGRAM Pump
         VAR

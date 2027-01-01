@@ -147,7 +147,9 @@ class SimulationReader(object):
             _require(self._program_stamp() == self.program, "DECLARATION_CHANGED")
         identity = Identity(self.path, normalize_guid(self.device.guid), self.active,
                             self.generation, self.program)
-        return Observation(identity, True, True, 1, True, dict.fromkeys(self.names, "data"))
+        # Indexed names can only originate in the bounded declaration expansion in bind().
+        symbols = {n: "indexed-data" if self.selected is not None and "[" in n else "data" for n in self.names}
+        return Observation(identity, True, True, 1, True, symbols)
 
     def read(self, names):
         _require(tuple(names) == self.names, "GRANT_SCOPE_MISMATCH")

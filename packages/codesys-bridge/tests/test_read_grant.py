@@ -25,6 +25,13 @@ class ReadGrantTest(unittest.TestCase):
             with self.assertRaises(AgentError):
                 ReadGrant(OBSERVED._replace(symbols={name: "data"}), [name], "snapshot", 0, 1000)
 
+    def test_fixed_index_requires_declaration_evidence(self):
+        name = "Main.Drives[-1].Enabled"
+        ReadGrant(OBSERVED._replace(symbols={name: "indexed-data"}), [name], "snapshot", 0, 1000)
+        for name in ("Main.X[i]", "Main.X[2+1]", "Main.X[1]()"):
+            with self.assertRaises(AgentError):
+                ReadGrant(OBSERVED._replace(symbols={name: "indexed-data"}), [name], "snapshot", 0, 1000)
+
     def test_invalidated_grant_cannot_be_reused(self):
         for args in ((OBSERVED, NAMES, "capture", 1000), (OBSERVED, NAMES, "capture", 3),
                      (OBSERVED, NAMES, "snapshot", 6), (OBSERVED, ["Main.X"], "capture", 6),

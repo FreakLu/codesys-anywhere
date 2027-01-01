@@ -17,7 +17,7 @@ const fixtureSignals: WatchSignal[] = simulationSignals.map((name, i) =>
   ({ name, kind: ['BOOL', 'DINT', 'REAL', 'BOOL', 'BOOL'][i] }));
 
 function validWatchPath(name:unknown):name is string {
-  return typeof name==='string' && name.length<=256 && /^[A-Za-z_]\w*(?:\.[A-Za-z_]\w*){1,8}$/.test(name);
+  return typeof name==='string' && name.length<=256 && /^[A-Za-z_]\w*(?:\.[A-Za-z_]\w*(?:\[-?\d{1,10}\])?){1,8}$/.test(name);
 }
 
 /** Only accept the exact name/type pairs selected in the IDE, never expressions. */
@@ -538,7 +538,7 @@ export async function liveWatchSession(workspace: string, prepare = true) {
   const reply = await queue.sendRequest<{ signals: unknown }>('watch_catalog', { session }, 3000);
   if (!reply.ok || !Array.isArray(reply.data?.signals)) throw Error(reply.code || 'Watch catalog unavailable');
   const signals = watchVariables(workspace, reply.data.signals.map(item => watchSignals([item])[0]),
-    reply.data.signals.map(item=>item.ownerGuid));
+    reply.data.signals.map(item=>item.ownerGuid),reply.data.signals.map(item=>item.owners));
   const catalog = new Map(signals.map(item => [item.name, item]));
   if (!signals.length || catalog.size !== signals.length) throw Error('Invalid Watch catalog');
   let active: string | undefined;

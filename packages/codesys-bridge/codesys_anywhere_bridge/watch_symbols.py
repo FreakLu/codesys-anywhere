@@ -16,8 +16,10 @@ _IDENT = r"[a-zA-Z_][a-zA-Z_0-9]*"
 _OWNER = re.compile(_IDENT + r"\Z")
 _BLOCK = re.compile(r"\s*(VAR(?:_GLOBAL|_INPUT|_OUTPUT|_IN_OUT|_TEMP|_EXTERNAL|_STAT)?)\b"
                     r"(.*?)\bEND_VAR\b\s*;?", re.I | re.S)
-_FIELD = re.compile(r"^\s*(" + _IDENT + r"(?:\s*,\s*" + _IDENT + r")*)\s*:\s*(" +
+_FIELD = re.compile(r"^\s*(" + _IDENT + r"(?:\s*,\s*" + _IDENT + r")*)\s*:\s*"
+                    r"(?:ARRAY\s*\[\s*(-?\d{1,10})\s*\.\.\s*(-?\d{1,10})\s*\]\s*OF\s+)?(" +
                     _IDENT + r")\s*(?::=\s*(?:TRUE|FALSE|[-+]?\d+(?:\.\d+)?))?\s*\Z", re.I)
+_STRUCT = re.compile(r"^TYPE\s+(" + _IDENT + r")\s*:\s*STRUCT\b(.*?)\bEND_STRUCT\s*;?\s*END_TYPE\s*;?\Z", re.I | re.S)
 _TOKEN = re.compile(r"""//[^\r\n]*|\(\*.*?\*\)|'(?:\$[\s\S]|[^'$])*'|"(?:\$[\s\S]|[^"$])*"|['"]|\(\*""", re.S)
 
 
@@ -36,6 +38,22 @@ def _clean(text):
     return clean.strip()
 
 
+def _members(body):
+    for statement in body.split(";")[:-1]:
+        field = _FIELD.match(statement)
+        if not field:
+            continue
+        bounds = None
+        if field.group(2) is not None:
+            lo, hi = int(field.group(2)), int(field.group(3))
+            # Bound both individual array expansion and total traversal below.
+            if not (-2147483648 <= lo <= hi <= 2147483647 and hi-lo < 4096):
+                continue
+            bounds = (lo, hi)
+        for name in field.group(1).split(","):
+            yield name.strip(), field.group(4).upper(), bounds
+
+
 def _declarations(owner, type_id, text):
     """Only whole data declarations, never calls, properties or references."""
     if not _OWNER.match(owner) or len(text) > 256000:
@@ -43,6 +61,11 @@ def _declarations(owner, type_id, text):
     text = _clean(text)
     if not text:
         return None
+    if TYPE_GUID_TO_KIND.get(type_id) == "DUT":
+        match = _STRUCT.match(text)
+        if not match or match.group(1).lower() != owner.lower():
+            return None
+        return "STRUCT", list(_members(match.group(2)))
     if type_id == POU:
         header = re.match(r"(PROGRAM|FUNCTION_BLOCK)\s+(" + _IDENT + r")\b", text, re.I)
         if not header or header.group(2).lower() != owner.lower():
@@ -63,10 +86,7 @@ def _declarations(owner, type_id, text):
         if block.group(1).upper() not in allowed:
             continue
         body = re.sub(r"^\s*(?:RETAIN|PERSISTENT|NON_RETAIN|CONSTANT)\b", "", block.group(2), flags=re.I)
-        for statement in body.split(";")[:-1]:
-            field = _FIELD.match(statement)
-            if field:
-                found.extend((n.strip(), field.group(2).upper()) for n in field.group(1).split(","))
+        found.extend(_members(body))
     return category, found
 
 
@@ -76,9 +96,9 @@ def _scalar(kind):
 
 def fields(owner, type_id, text):
     parsed = _declarations(owner, type_id, text)
-    if not parsed or parsed[0] == "FUNCTION_BLOCK":
+    if not parsed or parsed[0] in ("FUNCTION_BLOCK", "STRUCT"):
         return []
-    return [(owner + "." + n, kind) for n, kind in parsed[1] if _scalar(kind)]
+    return [(owner + "." + n, kind) for n, kind, bounds in parsed[1] if bounds is None and _scalar(kind)]
 
 
 def discover(app):
@@ -87,7 +107,7 @@ def discover(app):
     types = {}
     for obj in app.get_children(True):
         type_id = normalize_guid(obj.type)
-        if type_id != POU and TYPE_GUID_TO_KIND.get(type_id) != "GVL":
+        if type_id != POU and TYPE_GUID_TO_KIND.get(type_id) not in ("GVL", "DUT"):
             continue
         name = obj.get_name()
         key = name.upper()
@@ -100,9 +120,9 @@ def discover(app):
             continue
         blocked = set(c.get_name().upper() for c in obj.get_children(False))
         members = {}
-        for field, kind in parsed[1]:
+        for field, kind, bounds in parsed[1]:
             token = field.upper()
-            members[token] = None if token in members or token in blocked else (field, kind)
+            members[token] = None if token in members or token in blocked else (field, kind, bounds)
         types[key] = (obj, parsed[0], [m for m in members.values() if m])
 
     signals = []
@@ -111,17 +131,19 @@ def discover(app):
     def expand(prefix, node, chain):
         obj, category, members = node
         chain = chain + (obj,)
-        for field, kind in members:
-            visits[0] += 1
-            _require(visits[0] <= 100000, "WATCH_CATALOG_LIMIT")
-            path = prefix + "." + field
-            if len(path) > 256:
-                continue
-            if _scalar(kind):
-                signals.append(Signal(path, kind, obj, chain))
-            else:
-                target = types.get(kind)
-                if target and target[1] == "FUNCTION_BLOCK" and len(chain) < 8 and target[0] not in chain:
+        for field, kind, bounds in members:
+            target = types.get(kind)
+            indices = [None] if bounds is None else range(bounds[0], bounds[1]+1)
+            for index in indices:
+                visits[0] += 1
+                _require(visits[0] <= 100000, "WATCH_CATALOG_LIMIT")
+                path = prefix + "." + field + ("" if index is None else "[%d]" % index)
+                if len(path) > 256:
+                    continue
+                if _scalar(kind):
+                    signals.append(Signal(path, kind, obj, chain))
+                elif (target and target[1] in ("FUNCTION_BLOCK", "STRUCT")
+                      and len(chain) < 8 and target[0] not in chain):
                     expand(path, target, chain)
 
     for node in types.values():
