@@ -42,6 +42,8 @@
   "Start the interactive SP15 Bridge from version 0.9.0 or later.": "请启动 0.9.0 或更高版本的交互式 SP15 Bridge。",
   "Save local edits and resolve conflicts before simulation login.": "登录仿真前请保存本地修改并解决冲突。",
   "Simulation logged out": "已退出仿真登录",
+  "A simulation command is still running.": "上一条仿真命令仍在执行中。",
+  "Reload the interactive Bridge with the saved simulation project open and simulation enabled.": "请打开并保存已勾选仿真的工程，然后重新加载交互式 Bridge。",
   "Simulation is running": "仿真运行中",
   "Preparing Live Watch…": "正在准备持续监视…",
   "Start interactive Bridge": "启动交互式 Bridge",

@@ -12,6 +12,7 @@ interface SessionReport {
 }
 
 const reasons: Record<string,string> = {
+  SIMULATION_RELOAD_REQUIRED: 'Reload the interactive Bridge with the saved simulation project open and simulation enabled.',
   SIMULATION_REQUIRED: 'Enable simulation for the active device in CODESYS first.',
   SIMULATION_WORKSPACE_REQUIRED: 'Open the saved simulation project inside this workspace.',
   SAVE_SIMULATION_FIRST: 'Save the simulation project in CODESYS first.',
@@ -29,8 +30,13 @@ let busy = false;
 /** Only explicit VS Code commands enter this path. Watch and MCP never log in. */
 export async function simulationSession(engine: ThreeWaySyncEngine | null, mode: Operation,
   dirty: boolean, output: vscode.OutputChannel) {
-  if (busy) return;
+  if (busy) {
+    vscode.window.setStatusBarMessage('$(sync~spin) ' + tr('A simulation command is still running.'), 4000);
+    return;
+  }
   busy = true;
+  let stage = '';
+  let detail = '';
   const label = tr(mode === 'disconnect' ? 'Log out of simulation' :
     mode === 'replace' ? 'Download and run simulation' : 'Log in and run simulation');
   try {
@@ -48,18 +54,20 @@ export async function simulationSession(engine: ThreeWaySyncEngine | null, mode:
     if (mode !== 'disconnect' && (dirty || state.queuedRelPaths.length || Object.keys(state.conflicts).length))
       throw Error(tr('Save local edits and resolve conflicts before simulation login.'));
     await vscode.window.withProgress({location:vscode.ProgressLocation.Window, title:label}, async () => {
+      stage = 'prepare';
       const ready = await queue.sendRequest<{ticket:string}>('simulation_prepare',
         {mode, project:beat.openProjectPath, stamp:beat.projectSaveStamp}, 5000);
       if (!ready.ok || !ready.data?.ticket) throw Error(ready.code || 'SIMULATION_UNAVAILABLE');
       output.appendLine('[SP15] ' + label + ' · ' + beat.openProjectPath);
+      stage = 'execute';
       const response = await queue.sendRequest<SessionReport>('simulation_execute', {ticket:ready.data.ticket}, 90000);
       const report = response.data;
       if (!response.ok || !report) throw Error(response.code || 'SIMULATION_UNAVAILABLE');
       for (const m of report.messages)
         output.appendLine([m.severity,m.code,m.objectName,m.text].filter(Boolean).join(' · '));
       if (report.success !== true) {
-        if (report.detail) output.appendLine(report.detail);
-        output.appendLine('[SP15] ' + report.stage);
+        stage = report.stage;
+        detail = report.detail || report.messages.find(m => /error/i.test(m.severity))?.text || '';
         throw Error(report.code || 'SIMULATION_UNAVAILABLE');
       }
       const result = tr(mode === 'disconnect' ? 'Simulation logged out' : 'Simulation is running');
@@ -70,9 +78,15 @@ export async function simulationSession(engine: ThreeWaySyncEngine | null, mode:
   } catch (error) {
     const code = error instanceof Error ? error.message : String(error);
     const reason = reasons[code] ? tr(reasons[code]) + ' (' + code + ')' : code;
-    output.appendLine('[SP15] ' + label + ' · ' + reason);
-    output.show(true);
-    vscode.window.setStatusBarMessage('$(warning) ' + reason, 10000);
+    const summary = [label, stage, reason].filter(Boolean).join(' · ');
+    output.appendLine('[SP15] ' + summary);
+    if (detail) output.appendLine(detail);
+    const message = detail ? summary + ' — ' + detail.replace(/\s+/g, ' ').slice(0, 240) : summary;
+    const log = tr('View log');
+    void vscode.window.showErrorMessage(message, log).then(choice => {
+      if (choice === log) output.show(true);
+    });
+    vscode.window.setStatusBarMessage('$(warning) ' + summary, 10000);
   } finally {
     busy = false;
   }
