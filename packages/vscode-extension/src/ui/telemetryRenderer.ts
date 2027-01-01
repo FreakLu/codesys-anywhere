@@ -213,6 +213,10 @@ function project(snap:TelemetryViewSnapshot) {
   const access = !snap.mismatch && h?.projectOpen && h.onlineAccess && 'target' in h.onlineAccess
     && h.capabilities?.includes('online_session_v1') ? h.onlineAccess : undefined;
   const useAccess = access && (access.target==='device' || !supports);
+  // A failed capability probe is not evidence that this is a simulation.
+  const blockedAccess = !access && !snap.mismatch && h?.projectOpen && !state && !snap.activity?.button
+    ? h.onlineAccess?.issue || h.onlineIssue : undefined;
+  const blockedHint = blockedAccess ? tr('Online access unavailable')+' · '+blockedAccess : '';
   const readReady = access?.approved && access.readable && access.programMatches && access.state==='run' &&
     h?.plcOnline===true && h.capabilities?.includes('online_watch_v1');
   const canWatch = !working && (!!readReady || (simulation && state==='run' && !!h?.capabilities?.includes('simulation_watch_v1')));
@@ -244,7 +248,7 @@ function project(snap:TelemetryViewSnapshot) {
   const loggedOut = !snap.mismatch && h?.projectOpen && h.plcOnline===false && state==='ready';
   const recovery = !working && h?.projectOpen && !online &&
     (connectionIssue || (supports && sessionIssue));
-  const visibleHint = useAccess && !working && !conflicts.length && !pause ? (readReady ? '' : accessLabel) : hint && !(simulation && !pause && !conflicts.length && s.syncState!=='error') ? hint : recovery;
+  const visibleHint = blockedHint && !working && !conflicts.length && !pause ? blockedHint : useAccess && !working && !conflicts.length && !pause ? (readReady ? '' : accessLabel) : hint && !(simulation && !pause && !conflicts.length && s.syncState!=='error') ? hint : recovery;
   const notice = simulation && sync.label.startsWith('PLC-LOCKED')
     ? tr('Writes paused') + (s.queuedRelPaths.length ? ' · '+s.queuedRelPaths.length+' '+tr('pending') : '') : activity;
   const stage = snap.activity;
@@ -273,15 +277,16 @@ function project(snap:TelemetryViewSnapshot) {
       ${contextAction ? control(cmd,'next',buildLabel,tr(label),false,!emphasizeSession && !online)
         : pause ? buildButton : splitButton('buildOptions','Build options',buildButton,buildActions,!emphasizeSession && !online)}
     </div>
-    ${useAccess ? control('onlineAccess','watch','Read access',accessLabel,working,!access.approved)
+    ${blockedHint ? control('onlineAccess','watch','Read access',blockedHint,true)
+      : useAccess ? control('onlineAccess','watch','Read access',accessLabel,working,!access.approved)
       : showLogout ? control('simulationLogout','leave','Log out',sessionIssue || tr('Log out of simulation'),!sessionEnabled)
       : splitButton('loginOptions','Login options',loginButton,loginActions,emphasizeSession)}
   </div>
   <div class="debugBar" role="group" aria-label="${tr('Online debugging')}">
     <span class="mode ${simulation || readReady?'live':''}" data-state="${esc(useAccess ? access.state : state)}">${useAccess ?
-      targetLabel+' · '+(access.state==='offline'?tr('Logged out'):access.state.toUpperCase()) : simulation ?
+      targetLabel+' · '+(access.state==='offline'?tr('Logged out'):esc(access.state.toUpperCase())) : simulation ?
       (state==='run'?'RUN':state==='stop'?'STOP':tr('Online')) : loggedOut ? tr('Logged out') : tr('Debug')}</span>
-    ${control('liveWatch','watch','Watch',canWatch ? tr('Live Watch') : useAccess ? accessLabel : sessionIssue || tr('Run the simulation to monitor variables.'),!canWatch,!!online)}
+    ${control('liveWatch','watch','Watch',canWatch ? tr('Live Watch') : blockedHint || (useAccess ? accessLabel : sessionIssue) || tr('Run the simulation to monitor variables.'),!canWatch,!!online)}
     ${control('watchReplay','replay','Replay',tr('Replay Watch recording'),false)}
   </div>`;
 }

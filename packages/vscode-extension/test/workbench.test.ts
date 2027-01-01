@@ -48,6 +48,10 @@ it('separates a verified device reader from all simulation download and logout c
     capabilities:['sync_v1','write_guard','online_session_v1','online_watch_v1'],onlineAccess:access};
   const html=renderTelemetryHtml({...base,heartbeat:hb});
   expect(html).toContain('PLC · RUN');
+  const missing=renderTelemetryHtml({...base,heartbeat:{...hb,onlineAccess:null,onlineIssue:'MONITOR_API_UNAVAILABLE'}});
+  expect(missing).toContain('MONITOR_API_UNAVAILABLE');
+  expect(missing).not.toMatch(/data-command="simulation(Login|Logout|Download)"/);
+  expect(missing).toMatch(/data-command="liveWatch"[^>]*disabled/);
   expect(html).toContain('data-command="onlineAccess"');
   expect(html).not.toMatch(/data-command="simulation(Login|Logout|Download)"/);
   expect(html).not.toMatch(/data-command="liveWatch"[^>]*disabled/);
