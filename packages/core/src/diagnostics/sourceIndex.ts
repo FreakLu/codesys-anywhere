@@ -338,6 +338,12 @@ function parse(file: string, text: string, object: string, hash: string): Unit {
 }
 
 /** Resolve only the selected editor buffer, without scanning other project files. */
+export function watchReferences(text:string) {
+  const unit=parse('',text,'','');
+  return [...unit.declarations,...unit.hits.filter(hit=>hit.access!=='call')]
+    .map(({name,line})=>({name,line}));
+}
+
 export function variableLine(text:string, name:string) {
   return parse('',text,'','').declarations.find(d=>upper(d.name)===upper(name))?.line;
 }

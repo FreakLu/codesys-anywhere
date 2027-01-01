@@ -130,6 +130,18 @@ class ResidentTest(unittest.TestCase):
         job.tick()
         self.assertEqual(len(job.request("watch_poll", fresh)["capture"]["frames"]), 1)
 
+    def test_editor_batch_never_replaces_stream_or_accepts_expressions(self):
+        job = ResidentJob(Reader(), lambda: 5)
+        client = dict(session=job.arm, names=["Main.x"])
+        with self.assertRaises(AgentError):
+            job.request("watch_inline", dict(client, names=["Main.x()"]))
+        self.assertEqual(job.request("watch_inline", client)["values"], {"Main.x": 1})
+        self.assertIsNone(job.stream)
+        task = job.request("watch_begin", dict(client, seconds=31))
+        with self.assertRaises(AgentError):
+            job.request("watch_inline", client)
+        self.assertEqual(job.background.key, task["task"])
+
     def test_background_full_window_without_heartbeat(self):
         now = 0
         job = ResidentJob(Reader(), lambda: now)

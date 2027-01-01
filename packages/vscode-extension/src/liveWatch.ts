@@ -96,6 +96,12 @@ function watchError(error: unknown) {
   return String(error);
 }
 
+type EditorFrame={session:string;time:number;values:Record<string,number|boolean>};
+let latest:EditorFrame|undefined;
+export function liveEditorFrame() {
+  return running && current ? latest : undefined;
+}
+
 let running = false;
 let choosing = false;
 let current: vscode.WebviewPanel | undefined;
@@ -267,6 +273,7 @@ export async function openLiveWatch(workspace: string | null, fromEditor = false
     const panel = vscode.window.createWebviewPanel('codesysAnywhere.liveWatch', tr('Live Watch'),
       vscode.ViewColumn.Active, { enableScripts: true, localResourceRoots: [], retainContextWhenHidden: true });
     current = panel;
+    latest=undefined;
     running = true;
     const controller = new AbortController();
     const project=loadWorkspaceConfig(workspace).projectFile;
@@ -347,7 +354,17 @@ export async function openLiveWatch(workspace: string | null, fromEditor = false
         return sharing;
       };
       let settings: vscode.Disposable | undefined;
-      released = client.monitor(names, controller.signal, value => send({ type: 'preview', value }), () => {
+      released = client.monitor(names, controller.signal, value => {
+        if(current===panel) {
+          const values:EditorFrame['values']={};
+          for(const s of value.series) {
+            const point=s.points.at(-1);
+            if(point && point.value!==null) values[s.name]=point.value;
+          }
+          latest={session:client.session,time:Date.now(),values};
+        }
+        send({ type: 'preview', value });
+      }, () => {
         settings = vscode.workspace.onDidChangeConfiguration(change => {
           if (change.affectsConfiguration('codesysAnywhere.shareWatchHistory')) void syncSharing();
           if (change.affectsConfiguration('codesysAnywhere.autoSaveWatchRecordings'))

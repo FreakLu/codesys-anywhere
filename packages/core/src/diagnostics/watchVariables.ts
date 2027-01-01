@@ -48,6 +48,17 @@ export function searchWatchVariables(variables:WatchVariable[], input:string) {
   return groups.flat();
 }
 
+/** Resolve one visible ST file against a specific running instance, including nested members. */
+export function watchScopes(variables:WatchVariable[], file:string) {
+  const scopes=new Map<string,Map<string,WatchVariable>>();
+  for(const v of variables) for(const scope of v.scopes??[]) {
+    if(scope.file!==file) continue;
+    if(!scopes.has(scope.prefix)) scopes.set(scope.prefix,new Map());
+    scopes.get(scope.prefix)!.set(v.name.slice(scope.prefix.length+1).toLowerCase(),v);
+  }
+  return scopes;
+}
+
 /** Resolve a selected ST member without guessing between instances of the same FB. */
 export function editorCandidates(variables:WatchVariable[], expression:string, file:string) {
   const word=expression.trim().toLowerCase();

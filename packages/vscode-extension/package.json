@@ -232,6 +232,12 @@
         "category": "CODESYS Anywhere"
       },
       {
+        "command": "codesysAnywhere.inlineInstance",
+        "category": "CODESYS Anywhere",
+        "title": "%codesysAnywhere.inlineInstance%",
+        "enablement": "codesysAnywhere.canAddToWatch && isWorkspaceTrusted"
+      },
+      {
         "command": "codesysAnywhere.addToWatch",
         "enablement": "codesysAnywhere.canAddToWatch && isWorkspaceTrusted",
         "title": "%codesysAnywhere.addToWatch%",
@@ -403,6 +409,12 @@
     "configuration": {
       "title": "CODESYS Anywhere",
       "properties": {
+        "codesysAnywhere.inlineWatch": {
+          "type": "boolean",
+          "default": true,
+          "scope": "window",
+          "description": "%codesysAnywhere.inlineWatch.description%"
+        },
         "codesysAnywhere.autoSaveWatchRecordings": {
           "type": "boolean",
           "scope": "application",

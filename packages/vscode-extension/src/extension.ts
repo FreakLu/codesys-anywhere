@@ -8,6 +8,7 @@ import {newObject} from './newObject';
 import {identity,digest,draftStatus} from './draft';
 import {actionsView} from './actionsView';
 import { simulationSession } from './simulationSession';
+import { InlineWatch } from './inlineWatch';
 import { closeLiveWatch, endWatchSession, openLiveWatch } from './liveWatch';
 import { openWatchReplay } from './watchReplay';
 import { openSimulationWatch } from './simulationWatch';
@@ -589,7 +590,10 @@ export function activate(context: vscode.ExtensionContext): void {
       runSession('replace')),
     vscode.commands.registerCommand('codesysAnywhere.simulationLogout', () =>
       runSession('disconnect')),
-    vscode.commands.registerCommand('codesysAnywhere.endWatchSession', () => endWatchSession(getWorkspaceRoot())),
+    vscode.commands.registerCommand('codesysAnywhere.endWatchSession', () => {
+      inlineWatch.enable(false);
+      return endWatchSession(getWorkspaceRoot());
+    }),
     vscode.commands.registerCommand('codesysAnywhere.liveWatch', () => openLiveWatch(getWorkspaceRoot())),
     vscode.commands.registerCommand('codesysAnywhere.addToWatch', () => {
       const hb=engine?.transport.getHeartbeat(3000);
@@ -874,10 +878,13 @@ export function activate(context: vscode.ExtensionContext): void {
   }
 
   let shown:boolean|undefined;
+  const inlineWatch=new InlineWatch(getWorkspaceRoot);
+  context.subscriptions.push(inlineWatch, vscode.commands.registerCommand('codesysAnywhere.inlineInstance',()=>inlineWatch.choose()));
   let watchEnabled=false;
   function enableEditorWatch(enabled:boolean) {
     if(watchEnabled===enabled) return;
     watchEnabled=enabled;
+    inlineWatch.enable(enabled);
     void vscode.commands.executeCommand('setContext','codesysAnywhere.canAddToWatch',enabled);
   }
   let lastSeen:ThreeWaySyncEngine|undefined;

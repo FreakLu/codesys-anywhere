@@ -544,6 +544,16 @@ export async function liveWatchSession(workspace: string, prepare = true) {
   let active: string | undefined;
   return {
     session, signals,
+    async inlineValues(names:string[]) {
+      const selected=watchSignals(names.map(n=>catalog.get(n)));
+      const response=await queue.sendRequest<{values:Record<string,number|boolean>}>('watch_inline',{session,names},2000);
+      if(!response.ok) throw Error(response.code || 'WATCH_OFFLINE');
+      const values=response.data?.values;
+      if(!values || Object.keys(values).length!==selected.length ||
+          selected.some(s=>s.kind==='BOOL' ? typeof values[s.name]!=='boolean' : !Number.isFinite(values[s.name])))
+        throw Error('Invalid inline values');
+      return values;
+    },
     async history(seconds: number, signal?: AbortSignal, range?: WatchRange) {
       if (!active) throw Error('Watch stopped');
       return historyWindow({queue, session}, range ? 1800 : seconds, active, signal, range);

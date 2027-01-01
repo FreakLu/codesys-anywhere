@@ -11,6 +11,7 @@
   "variables": "个变量",
   "Full recording": "查看完整记录",
   "Recording timeline": "录制时间轴",
+  "Choose inline Watch instance": "选择行内监视实例",
   "Choose variables": "选择变量",
   "Add variable": "添加变量",
   "Add variable · name, instance path or ST file": "添加变量 · 输入变量名、实例路径或 ST 文件名",

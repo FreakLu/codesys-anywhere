@@ -271,6 +271,22 @@ class ResidentJob(object):
                                       ownerGuid=str(getattr(getattr(i, "owner", None), "guid", "")).strip("{}").lower(),
                                       owners=[str(o.guid).strip("{}").lower() for o in getattr(i, "chain", ())])
                                  for i in self.reader.catalog])
+        if action == "watch_inline":
+            # One visible editor batch. Never replace a Watch or an Agent subscription.
+            _require(not self.stream, "WATCH_BUSY")
+            names = self.selection(params)
+            if tuple(names) != tuple(self.reader.names) or not getattr(self.reader, "selected", None):
+                self.reader.bind([self.catalog[n] for n in names])
+            observed = self.reader.observe()
+            now = self.clock()
+            grant = ReadGrant(observed, names, "snapshot", now, 1000)
+            try:
+                grant.check(observed, names, "snapshot", now)
+                values = self.reader.read(names)
+                grant.check(self.reader.observe(), names, "snapshot", self.clock())
+                return dict(values=values)
+            finally:
+                grant.revoke()
         if action == "watch_subscribe":
             _require(not self.stream, "WATCH_BUSY")
             self.subscribe(self.selection(params))

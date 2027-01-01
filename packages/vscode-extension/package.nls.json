@@ -22,6 +22,8 @@
   "codesysAnywhere.simulationLogout": "Log Out of Simulation",
   "codesysAnywhere.endWatchSession": "End Watch Session",
   "codesysAnywhere.liveWatch": "Start Live Watch",
+  "codesysAnywhere.inlineInstance": "Choose inline Watch instance",
+  "codesysAnywhere.inlineWatch.description": "Show up to eight visible ST values in a trusted RUN simulation. Reuses active Watch samples. Otherwise reads the active editor once per second without recording.",
   "codesysAnywhere.addToWatch": "Add to Watch",
   "codesysAnywhere.watchReplay": "Replay Watch recording",
   "codesysAnywhere.projectWatch": "Watch project variables in simulation",
