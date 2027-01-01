@@ -104,6 +104,9 @@ class SimulationBridge(CodesysBridge):
         except Exception:
             self.job.close()
             code = "CAPTURE_FAILED"
+        task = self.job.task
+        if code == "read_failed" and task is not None and task.failure:
+            code = "read_failed:%s:%s" % task.failure
         return {"id": rid, "ok": False, "code": code, "error": code,
                 "timestamp": int(time.time() * 1000)}
 

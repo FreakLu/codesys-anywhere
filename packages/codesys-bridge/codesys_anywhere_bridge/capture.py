@@ -33,6 +33,7 @@ class Capture(object):
         self._busy = False
         self._frames = []
         self.reason = None
+        self.failure = None
 
     def _elapsed(self):
         now = self._clock()
@@ -58,6 +59,7 @@ class Capture(object):
         if self.reason is not None or self._busy:
             return
         self._busy = True
+        stage = "verify_before"
         try:
             elapsed = self._elapsed()
             if elapsed >= self._duration:
@@ -69,12 +71,15 @@ class Capture(object):
             if before >= self._duration:
                 self._finish("complete")
                 return
+            stage = "batch"
             values = self._read(self._names)
+            stage = "verify_after"
             after = self._check()
             if after >= self._duration:
                 self._finish("read_timeout")
                 return
             _require(isinstance(values, dict), "INVALID_BATCH")
+            stage = "validate_values"
             row = {}
             for name in self._names:
                 value = values.get(name)
@@ -89,7 +94,9 @@ class Capture(object):
             self._next = int(after // self._interval) + 1
         except AgentError as err:
             self._finish(err.code)
-        except Exception:
+        except Exception as exc:
+            # Never send exception text, paths or raw signal values across the queue.
+            self.failure = (stage, type(exc).__name__)
             self._finish("read_failed")
         finally:
             self._busy = False
