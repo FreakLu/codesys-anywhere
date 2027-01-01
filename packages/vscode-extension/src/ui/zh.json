@@ -123,6 +123,8 @@
   "Live Watch needs the updated interactive SP15 Bridge.": "持续监视需要新版交互式 SP15 Bridge。",
   "Only a running simulation can be monitored.": "仅能监视已运行的仿真。",
   "Check that the simulation is running and its project is saved.": "请检查仿真是否正在运行、工程是否已保存。",
+  "SP15 still has no monitoring value after 2 s. Use Choose variables to retry or change the selection.": "SP15 在 2 秒后仍未返回监视值。请点「选择变量」重试或更换变量。",
+  "Watch did not receive a reply. Check the simulation status and reopen Live Watch.": "监视未收到回复。请检查仿真状态并重新打开实时监视。",
   "Watch stopped": "监视已停止",
   "Waiting for samples": "等待采样",
   "Resolve in Source Control": "前往源代码管理解决冲突",

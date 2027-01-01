@@ -3,7 +3,7 @@
 import time
 import uuid
 
-from .bridge_core import atomic_write_json
+from .bridge_core import AgentError, atomic_write_json
 from .read_grant import ReadGrant, _require, _text
 from .simulation import SimulationBridge, arm_simulation
 from .sp15_reader import SimulationReader
@@ -54,6 +54,7 @@ class ResidentJob(object):
         self.arm = str(uuid.uuid4())
         self.armed_at = clock()
         self.next_check = self.armed_at
+        self.failed_stream = self.failed_task = None
         self.grant = None
         self.background = None
         self.release()
@@ -68,6 +69,8 @@ class ResidentJob(object):
         self.ring = None
         self.shared = False
         self.last = -1
+        self.missing_since = None
+        self.retry_at = 0
 
     def close(self):
         if not self.delivered:
@@ -91,7 +94,7 @@ class ResidentJob(object):
                 self.reader.check_session()
                 self.next_check = now + 1000
             return
-        if (now - self.origin) // 250 <= self.last:
+        if now < self.retry_at or (now - self.origin) // 250 <= self.last:
             return
         observed = self.reader.observe()
         before = self.clock()
@@ -104,7 +107,28 @@ class ResidentJob(object):
             self.grant = ReadGrant(observed, names, "capture", before, 60000)
             self.renew = before + 50000
         self.grant.check(observed, names, "capture", before)
-        values = self.reader.read(names)
+        try:
+            values = self.reader.read(names)
+        except AgentError as err:
+            if err.code != "WATCH_VALUE_UNAVAILABLE":
+                raise
+            # Yield to the IDE between attempts. Keep servicing the queue and
+            # recheck the original login, declarations and grant on every read.
+            if self.missing_since is None:
+                self.missing_since = before
+                self.reader.bind([self.catalog[n] for n in names])
+            if self.clock() - self.missing_since < 2000:
+                self.retry_at = before + 250
+                return
+            # Revoke only the affected stream. Keep the timer alive to answer
+            # the pending poll and allow a new selection without a second login.
+            self.failed_stream = self.stream
+            if self.background and self.background.state == "running":
+                self.failed_task = self.background.key
+                self.background = None
+            self.release()
+            return
+        self.missing_since = None
         observed = self.reader.observe()
         after = self.clock()
         self.grant.check(observed, names, "capture", after)
@@ -230,6 +254,9 @@ class ResidentJob(object):
         now = self.clock()
         _require(not self.delivered and isinstance(params, dict)
                  and params.get("session") == self.arm, "WATCH_SESSION_EXPIRED")
+        if ((self.failed_stream and params.get("stream") == self.failed_stream) or
+                (self.failed_task and params.get("task") == self.failed_task)):
+            raise AgentError("WATCH_VALUE_UNAVAILABLE", "SP15 monitoring value unavailable")
         if action in ("watch_begin", "watch_progress", "watch_cancel", "watch_rows"):
             return self.background_request(action, params, now)
         if action == "watch_history":

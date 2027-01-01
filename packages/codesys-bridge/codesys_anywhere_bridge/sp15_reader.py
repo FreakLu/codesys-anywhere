@@ -155,7 +155,18 @@ class SimulationReader(object):
             self.handle = self.bridge.online.create_online_application(self.app)
             self.observe()
         _require(self.handle.is_logged_in is True, "LOGIN_LOST")
-        raw = list(self.handle.read_values(self.system.Array[self.system.String](names)))
+        try:
+            raw = list(self.handle.read_values(self.system.Array[self.system.String](names)))
+        except Exception as err:
+            # SP15 can report RUN before monitoring has a value for this login.
+            # Match the CLR type, never a translated message or an arbitrary read error.
+            native = getattr(err, "clsException", err)
+            missing = (type(native).__name__ == "NoMonitoringValueException" or
+                       (hasattr(native, "GetType") and native.GetType().FullName ==
+                        "_3S.CoDeSys.Core.Online.NoMonitoringValueException"))
+            if not missing:
+                raise
+            _require(False, "WATCH_VALUE_UNAVAILABLE")
         _require(len(raw) == len(names), "INVALID_BATCH")
         if self.selected is not None:
             return dict((s.name, parse_scalar(v, s.kind)) for s, v in zip(self.selected, raw))

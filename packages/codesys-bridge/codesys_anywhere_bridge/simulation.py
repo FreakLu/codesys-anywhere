@@ -144,13 +144,15 @@ def arm_simulation(folder, projects, system, online, project_watch=False, bridge
         bridge.next_beat = 0
         bridge.job.arm = None
         timer.Stop()
-        bridge.job.close()
-        timer.Dispose()
-        domain.SetData(slot, None)
-        bridge.write_heartbeat()
+        try:
+            bridge.job.close()
+        finally:
+            timer.Dispose()
+            domain.SetData(slot, None)
+            bridge.write_heartbeat()
 
     def tick(sender, args):
-        if state["busy"]:
+        if state["busy"] or state.get("stopped"):
             return
         state["busy"] = True
         try:
@@ -167,9 +169,13 @@ def arm_simulation(folder, projects, system, online, project_watch=False, bridge
                 state["claimed"] = True
                 state["stop"] = clock() + 20000
                 bridge.next_beat = 0
-        except Exception:
-            stop()
-            raise
+        except Exception as err:
+            # Never let a failed read escape the WinForms callback into the IDE.
+            try:
+                stop()
+            except Exception as cleanup:
+                print("[CODESYS Anywhere] Watch cleanup: " + type(cleanup).__name__)
+            print("[CODESYS Anywhere] Watch stopped: " + getattr(err, "code", type(err).__name__))
         finally:
             state["busy"] = False
 

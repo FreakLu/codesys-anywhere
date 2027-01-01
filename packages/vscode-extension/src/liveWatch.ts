@@ -89,6 +89,13 @@ async function reviewHistory(client: WatchClient, workspace: string, signal: Abo
     false, false, false, false, true);
 }
 
+function watchError(error: unknown) {
+  const code = error instanceof Error ? error.message : String(error);
+  if (code === 'WATCH_VALUE_UNAVAILABLE') return tr('SP15 still has no monitoring value after 2 s. Use Choose variables to retry or change the selection.');
+  if (code === 'AGENT_TIMEOUT') return tr('Watch did not receive a reply. Check the simulation status and reopen Live Watch.');
+  return String(error);
+}
+
 let running = false;
 let choosing = false;
 let current: vscode.WebviewPanel | undefined;
@@ -290,10 +297,13 @@ export async function openLiveWatch(workspace: string | null, fromEditor = false
     panel.onDidChangeViewState(() => { if (last) send(last); });
     let loading = false;
     const report = (error: unknown) => {
-      if (current === panel && !controller.signal.aborted) void vscode.window.showErrorMessage(String(error));
+      if (current === panel && !controller.signal.aborted) void vscode.window.showErrorMessage(watchError(error));
     };
     panel.webview.onDidReceiveMessage(async event => {
-      if (current!==panel || controller.signal.aborted) return;
+      if (current!==panel) return;
+      if (event?.type === 'stop') return panel.dispose();
+      if (event?.type === 'edit') return openLiveWatch(workspace);
+      if (controller.signal.aborted) return;
       if(event?.type==='lookup' && typeof event.query==='string' && event.query.length<=256) {
         const hits=searchWatchVariables(client.signals,event.query);
         await panel.webview.postMessage({type:'matches',query:event.query,total:hits.length,
@@ -321,8 +331,6 @@ export async function openLiveWatch(workspace: string | null, fromEditor = false
         finally { loading = false; }
         return;
       }
-      if (event?.type === 'stop') return panel.dispose();
-      if (event?.type === 'edit') return openLiveWatch(workspace);
       if (event?.type !== 'ready' || started) return;
       started = true;
       // Apply the user preference only to this subscription. Serialize rapid settings changes.
@@ -349,14 +357,14 @@ export async function openLiveWatch(workspace: string | null, fromEditor = false
       },(offset,capture)=>recorder?.append(offset,capture))
         .then(() => send({ type: 'end', text: tr('Watch stopped') }))
         .catch(error => send({ type: 'end', failed: !controller.signal.aborted,
-          text: controller.signal.aborted ? tr('Watch stopped') : String(error) }))
+          text: controller.signal.aborted ? tr('Watch stopped') : watchError(error) }))
         .finally(() => { settings?.dispose(); finishRecording(); if (current === panel) running = false; });
     });
     panel.webview.html = sampleChartHtml('', choice.map(s => ({
       name: s.name, kind: s.kind === 'BOOL' ? 'bool' : 'number', points: [],
     })), 375, undefined, true, true, false, true);
   } catch (error) {
-    void vscode.window.showErrorMessage(String(error));
+    void vscode.window.showErrorMessage(watchError(error));
   } finally {
     choosing = false;
   }

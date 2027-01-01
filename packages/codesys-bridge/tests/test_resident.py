@@ -6,7 +6,9 @@ import tempfile
 from collections import namedtuple
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from unittest.mock import patch
+from unittest.mock import Mock, patch
+from types import SimpleNamespace as NS
+from codesys_anywhere_bridge.sp15_reader import SimulationReader
 from codesys_anywhere_bridge.resident import ResidentBridge, ResidentJob
 from codesys_anywhere_bridge.bridge_core import AgentError, CodesysBridge
 from codesys_anywhere_bridge.read_grant import Identity, Observation
@@ -74,6 +76,59 @@ class ResidentTest(unittest.TestCase):
             self.assertIn("ValueError", result["error"])
             self.assertNotIn("private", result["error"])
             self.assertEqual(bridge.watch_issue, result["error"])
+
+    def test_missing_monitoring_values_retry_without_reusing_samples(self):
+        class NoMonitoringValueException(Exception):
+            pass
+        now = 0
+        reader = Reader()
+        adapter = SimulationReader.__new__(SimulationReader)
+        adapter.names, adapter.selected = reader.names, reader.catalog
+        adapter.system = NS(Array={str: list}, String=str)
+        adapter.handle = Mock(is_logged_in=True)
+        read = adapter.handle.read_values
+        read.side_effect = [NoMonitoringValueException("localized"), ["2"]]
+        reader.read = adapter.read
+        reader.bind = Mock()
+        job = ResidentJob(reader, lambda: now)
+        client = dict(session=job.arm, names=list(reader.names))
+        owner = dict(client, **job.request("watch_subscribe", client))
+        job.tick()
+        now = 100
+        job.tick()
+        self.assertEqual(read.call_count, 1)
+        self.assertEqual(job.request("watch_poll", owner), {})
+        now = 250
+        job.tick()
+        capture = job.request("watch_poll", owner)["capture"]
+        self.assertEqual(capture["missedSlots"], 1)
+        self.assertEqual(capture["frames"][0]["values"], {"Main.x": 2})
+        self.assertEqual(reader.bind.call_count, 2)
+        read.side_effect = ValueError("different failure")
+        now = 500
+        with self.assertRaises(ValueError):
+            job.tick()
+
+    def test_unavailable_stream_replies_to_watch_and_agent_then_allows_resubscribe(self):
+        now = 0
+        reader = Reader()
+        job = ResidentJob(reader, lambda: now)
+        client = dict(session=job.arm, names=list(reader.names))
+        owner = dict(client, **job.request("watch_subscribe", client))
+        job.request("watch_share", dict(owner, enabled=True))
+        task = job.request("watch_begin", dict(client, seconds=31))
+        with patch.object(reader, "read", side_effect=AgentError("WATCH_VALUE_UNAVAILABLE", "SP15")):
+            for now in range(0, 2001, 250):
+                job.tick()
+        self.assertIsNone(job.grant)
+        self.assertIsNone(job.stream)
+        for action, params in [("watch_poll", owner), ("watch_progress", dict(client, task=task["task"]))]:
+            with self.assertRaises(AgentError) as result:
+                job.request(action, params)
+            self.assertEqual(result.exception.code, "WATCH_VALUE_UNAVAILABLE")
+        fresh = dict(client, **job.request("watch_subscribe", client))
+        job.tick()
+        self.assertEqual(len(job.request("watch_poll", fresh)["capture"]["frames"]), 1)
 
     def test_background_full_window_without_heartbeat(self):
         now = 0
