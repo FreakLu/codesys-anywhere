@@ -48,23 +48,44 @@ it('uses the same approved device session from MCP and CLI without accepting tar
   transport.ensureDirectories();
   new ThreeWaySyncEngine(ws).updateConfig({projectFile:'Demo.project'});
   const beat={timestamp:Date.now()/1000,protocolVersion:1,projectOpen:true,projectKind:'project',
-    openProjectPath:path.join(ws,'Demo.project'),capabilities:['sync_v1','write_guard','online_session_v1'],
+    openProjectPath:path.join(ws,'Demo.project'),capabilities:['sync_v1','write_guard','online_session_v1','online_watch_v1'],watchTicket:'start',
     writeCompatible:false};
   fs.writeFileSync(transport.heartbeatFile,JSON.stringify(beat));
   const ticket='10000000-0000-4000-8000-000000000001', lease='20000000-0000-4000-8000-000000000002';
   const modes:string[]=[];
-  let approved=false;
+  const watch=new FileQueueTransport(path.join(ws,'.codesys-anywhere','resident-watch'));
+  watch.ensureDirectories();
+  const actions:string[]=[];
+  let approved=false, connected=false;
   const timer=setInterval(()=>{
+    for(const file of fs.readdirSync(watch.requestsDir).filter(f=>f.startsWith('req-'))) {
+      const request=path.join(watch.requestsDir,file);
+      const {id,action,params}=JSON.parse(fs.readFileSync(request,'utf8'));
+      fs.unlinkSync(request);
+      actions.push(action);
+      const signals=[{name:'Main.Motor.Speed',kind:'REAL'}];
+      const data=action==='watch_catalog' ? {signals} : action==='watch_subscribe' ? {stream:'owned'} :
+        action==='watch_history' ? {history:'one',start:0,end:0,signals,rows:[[25,12.5]]} : {};
+      const ok=connected && params.session==='active' &&
+        (action!=='watch_subscribe' || params.names.join(',')===signals[0].name);
+      fs.writeFileSync(path.join(watch.responsesDir,'res-'+id+'.json'),JSON.stringify({id,ok,data}));
+    }
     for(const file of fs.readdirSync(transport.requestsDir).filter(f=>f.startsWith('req-'))) {
       const request=path.join(transport.requestsDir,file);
       const {id,action,params}=JSON.parse(fs.readFileSync(request,'utf8'));
       fs.unlinkSync(request);
+      if(action==='prepare_watch' && params.ticket==='start' && connected) {
+        fs.writeFileSync(watch.heartbeatFile,JSON.stringify({watchTarget:'device',watchSession:'active',timestamp:Date.now()/1000}));
+        fs.writeFileSync(path.join(transport.responsesDir,'res-'+id+'.json'),JSON.stringify({id,ok:true,data:{session:'active'}}));
+        continue;
+      }
       modes.push(action+'/'+params.mode);
       const ok=action==='online_access' && (params.mode==='status'||params.ticket===ticket) &&
         (params.mode!=='logout'||params.lease===lease);
       const login=params.mode==='login';
+      if(ok && (login || params.mode==='logout')) connected=login;
       const data={target:'device',label:'fixture',approved,pending:params.mode==='request',
-        state:login?'run':'offline',programMatches:login,owned:login,readable:login,
+        state:connected?'run':'offline',programMatches:connected,owned:connected,readable:connected,
         ...(params.mode==='status'?{ticket}:login?{lease}:{})};
       fs.writeFileSync(path.join(transport.responsesDir,'res-'+id+'.json'),JSON.stringify({id,ok,data}));
     }
@@ -82,6 +103,18 @@ it('uses the same approved device session from MCP and CLI without accepting tar
     const data=JSON.parse(result.result.content[0].text);
     expect(data).toMatchObject({target:'device',readable:true,lease});
     expect(data.ticket).toBeUndefined();
+    const server=new CodesysMcpServer(ws);
+    const call=async(name:string,args:Record<string,string>)=>{
+      const reply:any=await server.handleJsonRpcMessage({id:10,jsonrpc:'2.0',method:'tools/call',
+        params:{name,arguments:args}});
+      return JSON.parse(reply.result.content[0].text);
+    };
+    const catalog=await call('codesys_watch_signals',{query:'Speed'});
+    expect(catalog.items[0].name).toBe('Main.Motor.Speed');
+    const snapshot=await call('codesys_watch_snapshot',{signals:catalog.items[0].name});
+    expect(snapshot.source).toContain('device');
+    expect(snapshot.signals).toEqual([{name:'Main.Motor.Speed',iecType:'REAL',value:12.5}]);
+    expect(actions).toEqual(['watch_catalog','watch_catalog','watch_subscribe','watch_poll','watch_history','watch_release']);
     let stdout='';
     expect(await runCli(['online-logout','--workspace',ws,'--lease',data.lease,'--json'],
       {stdout:s=>stdout=s,stderr:()=>{}})).toBe(0);
@@ -100,7 +133,7 @@ it('prepares Watch only for an explicit request and reuses the resulting session
   const daemon = { protocolVersion: 1, capabilities: ['sync_v1','write_guard'],
     writeCompatible: true, projectOpen: true, projectKind: 'project' };
   publish(transport, daemon);
-  await expect(query('watch-signals')).rejects.toThrow('interactive SP15');
+  await expect(query('watch-signals')).rejects.toThrow('interactive Bridge');
   await expect(query('watch-sample', {signals: 'Main.x()', seconds: 1})).rejects.toThrow('qualified');
   await expect(query('watch-sample', {signals: 'Main.x', seconds: 1801})).rejects.toThrow('seconds');
   await expect(query('watch-result', {})).rejects.toThrow('Missing task');
