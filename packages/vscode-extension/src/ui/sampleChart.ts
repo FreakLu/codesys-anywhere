@@ -10,10 +10,10 @@ interface Series {
   points: MonitorSample[];
 }
 
-const colors = ['blue', 'orange', 'green', 'purple', 'yellow', 'red'];
+const colors = ['blue', 'orange', 'green', 'purple', 'yellow', 'red', 'teal', 'pink'];
 
 export function sampleChartHtml(file: string, series: Series[], gapMs: number,
-  capture?: { endReason: string; elapsedMs: number; durationMs: number }, live = false) {
+  capture?: { endReason: string; elapsedMs: number; durationMs: number }, live = false, project = false) {
   const nonce = randomBytes(16).toString('hex');
   const labels = (s: string) => esc(tr(s));
   const data = series.map(s => s.points.map(p => [p.timeMs, p.value]));
@@ -28,7 +28,7 @@ export function sampleChartHtml(file: string, series: Series[], gapMs: number,
       <div class="legend"><strong>${esc(name)}</strong><span class="stats">${stats}</span>
         <span class="quality">${labels('Valid samples')} ${s.valid}/${s.samples} · ${labels('Gaps')} ${s.gaps}</span>
         <output></output></div>
-      <canvas data-gaps="${esc(JSON.stringify(gaps))}" aria-label="${esc(name)}"></canvas>
+      <canvas title="${labels('Ctrl + wheel to zoom. Double-click to fit.')}" data-gaps="${esc(JSON.stringify(gaps))}" aria-label="${esc(name)}"></canvas>
     </section>`;
   }).join('');
   return `<!doctype html><html><head><meta charset="utf-8">
@@ -48,11 +48,11 @@ export function sampleChartHtml(file: string, series: Series[], gapMs: number,
   output,#times{margin-left:auto;font-family:var(--vscode-editor-font-family);white-space:pre-wrap}
   canvas{display:block;width:100%;height:106px;cursor:crosshair;color:var(--plot)}
   ${colors.map((c,i) => '.tone'+i+'{--plot:var(--vscode-charts-'+c+','+
-    ['#3783ce','#dd812e','#259b70','#a871d7','#b69218','#db525c'][i]+')}').join('')}
+    ['#3783ce','#dd812e','#259b70','#a871d7','#b69218','#db525c','#149c93','#d16ba5'][i]+')}').join('')}
   ${live ? watchStyle : ''}
   </style></head><body><header>
-  <h1>${live ? labels('Simulation Watch') : labels('Offline samples') + ' · ' + esc(file)}</h1>
-  ${live ? watchMarkup(series.map(s => s.name)) : ''}
+  <h1>${live ? labels(project ? 'Project Watch' : 'Simulation Watch') : labels('Offline samples') + ' · ' + esc(file)}</h1>
+  ${live ? watchMarkup(series.map(s => s.name), project) : ''}
   ${capture ? '<p>' + labels('Capture') + ' · ' + esc(capture.endReason) + ' · ' +
     capture.elapsedMs + ' / ' + capture.durationMs + ' ms</p>' : ''}
   <p>${labels(live ? '10 s window' : 'Full-file statistics')} · ${labels('Gap threshold')} ${gapMs} ms · ${labels('Shading marks missing data. Click to place A and B on samples.')}</p>
@@ -60,7 +60,7 @@ export function sampleChartHtml(file: string, series: Series[], gapMs: number,
   <button id="all">${labels('Fit all')}</button><input id="pan" type="range" min="0" max="10000" value="0" aria-label="${labels('Pan')}">
   <button id="a" aria-pressed="true">A</button><button id="b" aria-pressed="false">B</button>
   <button id="prev" aria-label="${labels('Previous sample')}">‹</button><button id="next" aria-label="${labels('Next sample')}">›</button>
-  <span id="times" aria-live="polite"></span></nav><div class="ticks"></div></header>
+  <span id="hover"></span><span id="times" aria-live="polite"></span></nav><div class="ticks"></div></header>
   <main>${lanes}</main>
   <script nonce="${nonce}">
   const data = ${JSON.stringify(data)};
@@ -68,7 +68,7 @@ export function sampleChartHtml(file: string, series: Series[], gapMs: number,
   const live = ${live};
   ${chartScript}
   ${live ? 'const ui=' + JSON.stringify({ freeze: tr('Freeze display'), resume: tr('Resume display'),
-    frames: tr('Frames'), missed: tr('Missed') }).replace(/</g, '\\u003c') + ';' + watchScript : ''}
+    range: tr('Range'), mean: tr('Mean'), valid: tr('Valid samples'), frames: tr('Frames'), missed: tr('Missed') }).replace(/</g, '\\u003c') + ';' + watchScript : ''}
   </script></body></html>`;
 }
 
@@ -77,7 +77,7 @@ const byId = id => document.getElementById(id);
 let times = [...new Set(data.flatMap(points => points.map(p => p[0])))].sort((a,b) => a-b);
 const start = live ? 0 : times[0], end = live ? 10000 : times[times.length-1], full = end-start || 1;
 const marks = [start,end];
-let follow = live;
+let follow = live, hover = null;
 function makeTrack(canvas,points,gaps) {
   const values = points.map(p=>p[1]).filter(v=>v!==null);
   const bit = typeof values[0]==='boolean';
@@ -100,6 +100,7 @@ function render() {
   byId('in').disabled=width<=full/1024 || start===end;
   byId('pan').value=width===full ? 0 : 10000*(left-start)/(full-width);
   byId('times').textContent='A '+fmt(marks[0])+'   B '+fmt(marks[1])+'   Δ '+fmt(Math.abs(marks[1]-marks[0]));
+  byId('hover').textContent=hover==null?'':'⌖ '+fmt(hover);
   const ticks=document.querySelector('.ticks');
   ticks.replaceChildren(...(start===end?[0]:[0,.5,1]).map(f=>{
     const node=document.createElement('span');
@@ -138,12 +139,19 @@ function render() {
     ctx.stroke();
     ctx.strokeStyle=getComputedStyle(document.body).color;
     ctx.lineWidth=1;
+    if(hover!=null) {
+      ctx.beginPath(); ctx.setLineDash([2,2]);
+      ctx.moveTo(x(hover),0);ctx.lineTo(x(hover),h);ctx.stroke();
+    }
+    const a=lookup.get(marks[0]), b=lookup.get(marks[1]);
+    const diff=typeof a==='number' && typeof b==='number' ? '   Δ '+Number((b-a).toPrecision(6)) : '';
+    const cursor=hover==null?'':'   ⌖ '+(lookup.get(hover)??'—');
     canvas.parentElement.querySelector('output').textContent=marks.map((t,i)=>{
       ctx.beginPath(); ctx.setLineDash(i?[4,3]:[]);
       ctx.moveTo(x(t),0);ctx.lineTo(x(t),h);ctx.stroke();
       const v=lookup.get(t);
       return (i?'B ':'A ')+(v==null?'—':String(v));
-    }).join('   ');
+    }).join('   ')+diff+cursor;
   }
 }
 function zoom(factor) {
@@ -160,18 +168,54 @@ function step(delta) {
   if(t<left || t>left+width) left=t-width/2;
   render();
 }
-for(const track of tracks) track.canvas.onclick=e=>{
+function sampleAt(track,e) {
   const {canvas,points}=track;
+  if(!points.length) return null;
   const time=left+width*e.offsetX/canvas.clientWidth;
-  const visible=points.filter(p=>p[0]>=left && p[0]<=left+width);
-  if(!visible.length) return;
-  const nearest=visible.reduce((a,b)=>Math.abs(a[0]-time)<=Math.abs(b[0]-time)?a:b)[0];
-  if(Math.abs(nearest-time)>Math.max(gapMs/2,width*5/canvas.clientWidth)) return;
-  if(active===1) follow=false;
-  marks[active]=nearest;
-  select(1-active);
-  render();
-};
+  let i=0, j=points.length;
+  while(i<j){
+    const mid=(i+j)>>>1;
+    if(points[mid][0]<time) i=mid+1; else j=mid;
+  }
+  const nearby=points.slice(Math.max(0,i-1),i+1).filter(p=>p[0]>=left && p[0]<=left+width);
+  if(!nearby.length) return null;
+  const t=nearby.reduce((a,b)=>Math.abs(a[0]-time)<=Math.abs(b[0]-time)?a:b)[0];
+  return Math.abs(time-t)<=Math.max(gapMs/2,width*5/canvas.clientWidth)?t:null;
+}
+function fit(){hover=null;left=start;width=full;render()}
+let scheduled=false;
+function inspect(time){
+  if(hover===time) return;
+  hover=time;
+  if(!scheduled) {
+    scheduled=true;
+    requestAnimationFrame(()=>{scheduled=false;render()});
+  }
+}
+for(const track of tracks) {
+  const canvas=track.canvas;
+  canvas.onpointermove=e=>inspect(sampleAt(track,e));
+  canvas.onpointerleave=()=>inspect(null);
+  canvas.onwheel=e=>{
+    if(!e.ctrlKey && !e.metaKey) return;
+    e.preventDefault();
+    const fraction=e.offsetX/canvas.clientWidth;
+    const old=width;
+    width=Math.max(full/1024,Math.min(full,width*(e.deltaY>0?1.25:.8)));
+    left+=fraction*(old-width);
+    hover=null;
+    render();
+  };
+  canvas.ondblclick=fit;
+  canvas.onclick=e=>{
+    const nearest=sampleAt(track,e);
+    if(nearest==null) return;
+    if(active===1) follow=false;
+    marks[active]=nearest;
+    select(1-active);
+    render();
+  };
+}
 byId('pan').oninput=e=>{left=start+(full-width)*e.target.value/10000;render()};
 byId('a').onclick=()=>select(0);
 byId('b').onclick=()=>select(1);
@@ -179,7 +223,7 @@ byId('prev').onclick=()=>step(-1);
 byId('next').onclick=()=>step(1);
 byId('in').onclick=()=>zoom(.5);
 byId('out').onclick=()=>zoom(2);
-byId('all').onclick=()=>{left=start;width=full;render()};
+byId('all').onclick=fit;
 window.addEventListener('resize',render);
 new MutationObserver(render).observe(document.body,{attributes:true,attributeFilter:['class']});
 render();

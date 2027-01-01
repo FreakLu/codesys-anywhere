@@ -1,21 +1,21 @@
 import { esc } from './telemetryRenderer';
 import { tr } from './language';
 
-export function watchMarkup(names: string[]) {
+export function watchMarkup(names: string[], project = false) {
   const t = (label: string) => esc(tr(label));
   return `<div class="watch">
-    <div class="toolbar"><strong>SP15 · WatchSimulation</strong>
+    <div class="toolbar"><strong>SP15 · ${project ? t('Project Watch') : 'WatchSimulation'}</strong>
       <span class="badge">${t('Read-only simulation')}</span>
       <button id="hold" disabled aria-pressed="false">${t('Freeze display')}</button>
       <button id="cancel">${t('Cancel capture')}</button>
     </div>
     <progress max="10000" value="0" aria-label="${t('Capture progress')}"></progress>
-    <p id="status" role="status">${t('Waiting for arm_simulation.py in the running simulation (up to 2 min).')}</p>
+    <p id="status" role="status">${t(project ? 'Run watch_project.py in the simulation IDE and select variables (up to 2 min).' : 'Waiting for arm_simulation.py in the running simulation (up to 2 min).')}</p>
     <table><thead><tr><th>${t('Plot')}</th><th>${t('Signal')}</th><th>${t('Value')}</th>
       <th>${t('Changes')}</th></tr></thead>
       <tbody>${names.map((name, i) => `<tr class="tone${i}">
         <td><input type="checkbox" checked aria-label="${t('Plot')} ${esc(name)}"></td>
-        <th scope="row">${esc(name)}</th><td class="value">—</td><td class="changes">—</td>
+        <th scope="row">${esc(name)} <small></small></th><td class="value">—</td><td class="changes">—</td>
       </tr>`).join('')}</tbody>
     </table>
   </div>`;
@@ -34,6 +34,11 @@ export const watchStyle = `
 .watch tr>:nth-last-child(-n+2){text-align:right}
 .watch tbody tr>:not(:first-child){font-family:var(--vscode-editor-font-family,monospace)}
 .watch tbody th{color:var(--plot)}
+.watch small{font-family:var(--vscode-font-family);color:var(--vscode-descriptionForeground)}
+.watch:has(tbody:empty) table{display:none}
+body:has(.watch tbody:empty) header>p,body:has(.watch tbody:empty) nav,body:has(.watch tbody:empty) .ticks{display:none}
+body:has(.watch tbody tr:nth-child(6)) header{position:static}
+.watch.frozen table{opacity:.72}
 .watch .value{transition:background-color .25s}
 .watch .changed{background:var(--vscode-editor-findMatchHighlightBackground,#8884)}
 .watch #status{overflow-wrap:anywhere;margin:4px 0}
@@ -66,8 +71,11 @@ function drawPreview(update) {
       value.flash=setTimeout(()=>value.classList.remove('changed'),300);
     }
     row.querySelector('.changes').textContent=s.changes??'—';
-    lane.querySelector('.stats').textContent=display;
-    lane.querySelector('.quality').textContent=s.valid+' / '+points.length;
+    row.querySelector('small').textContent=s.iecType;
+    const fmtValue=v=>Number(v.toPrecision(6));
+    lane.querySelector('.stats').textContent=s.mean==null ? display :
+      ui.range+' '+fmtValue(s.min)+' … '+fmtValue(s.max)+'   ·   '+ui.mean+' '+fmtValue(s.mean);
+    lane.querySelector('.quality').textContent=ui.valid+' '+s.valid+' / '+points.length;
     Object.assign(tracks[i],makeTrack(tracks[i].canvas,points,s.gaps));
   });
   render();
@@ -81,6 +89,7 @@ byId('hold').onclick=()=>{
   byId('hold').setAttribute('aria-pressed',String(frozen));
   byId('hold').textContent=frozen?ui.resume:ui.freeze;
   if(!frozen && pending) drawPreview(pending);
+  document.querySelector('.watch').classList.toggle('frozen',frozen);
 };
 byId('cancel').onclick=()=>{
   byId('cancel').disabled=true;

@@ -206,6 +206,11 @@
         "icon": "$(vm-running)"
       },
       {
+        "command": "codesysAnywhere.projectWatch",
+        "title": "%codesysAnywhere.projectWatch%",
+        "category": "CODESYS Anywhere"
+      },
+      {
         "command": "codesysAnywhere.simulationWatch",
         "title": "%codesysAnywhere.simulationWatch%",
         "category": "CODESYS Anywhere"

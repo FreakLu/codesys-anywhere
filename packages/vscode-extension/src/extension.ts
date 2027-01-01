@@ -535,6 +535,7 @@ export function activate(context: vscode.ExtensionContext): void {
   context.subscriptions.push(
     vscode.window.registerTreeDataProvider('codesysAnywhere.tools',actionsView(true)),
     vscode.window.registerTreeDataProvider('codesysAnywhere.checks',actionsView(false)),
+    vscode.commands.registerCommand('codesysAnywhere.projectWatch', () => openSimulationWatch(getWorkspaceRoot(), true)),
     vscode.commands.registerCommand('codesysAnywhere.simulationWatch', () => openSimulationWatch(getWorkspaceRoot())),
     vscode.commands.registerCommand('codesysAnywhere.sampleChart', () => openSampleChart(getWorkspaceRoot())),
     vscode.commands.registerCommand('codesysAnywhere.search',async()=>{
