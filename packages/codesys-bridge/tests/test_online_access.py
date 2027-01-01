@@ -39,7 +39,10 @@ class AccessTest(unittest.TestCase):
         self.agent = CodesysBridge(self.root, NS(primary=self.project), NS(version="3.5.15.0"),
                                     NS(create_online_application=Mock(return_value=self.handle)))
         atomic_write_json(os.path.join(self.agent.meta_dir, "config.json"), dict(projectFile="fixture.project"))
-        contract = NS(GetProperty=lambda key: NS(GetValue=lambda obj, index: getattr(obj, key)))
+        def prop(key):
+            return NS(CanRead=True, GetIndexParameters=lambda: Applications(),
+                      GetValue=lambda obj, index: getattr(obj, key))
+        contract = NS(GetProperty=prop, Assembly=NS(GetType=lambda name: NS(GetProperty=prop)))
         for fixture in [patch.object(access, "_bind_sp15_applications", return_value=(lambda: self.apps, contract)),
                         patch.object(access, "_local_directory", return_value=os.path.join(self.root, "profile")),
                         patch.dict(sys.modules, System=NS(Object=NS(ReferenceEquals=lambda a,b: a is b)),
@@ -81,6 +84,7 @@ class AccessTest(unittest.TestCase):
     def test_login_without_download_read_and_own_logout(self):
         self.approve()
         ticket = self.service.request({"mode": "status"})["ticket"]
+        self.service.request({"mode": "status"})  # concurrent VS Code status query
         result = self.service.request(dict(mode="login", ticket=ticket))
         self.assertEqual(result["target"], "device")
         self.assertTrue(result["readable"])
@@ -143,6 +147,24 @@ class AccessTest(unittest.TestCase):
         grant.check(obs, ["Main.x"], "snapshot", 1)
         with self.assertRaisesRegex(AgentError, "IDENTITY_CHANGED"):
             grant.check(Observation(key, True, True, 1, True, obs.symbols), ["Main.x"], "snapshot", 2)
+
+    def test_incomplete_monitor_contract_refuses_before_login(self):
+        self.service.contract.Assembly.GetType = lambda name: None
+        with self.assertRaisesRegex(AgentError, "MONITOR_API_UNAVAILABLE"):
+            access.OnlineAccess(self.agent, {})
+        self.handle.login.assert_not_called()
+        self.agent.online.create_online_application.assert_called_once()
+
+    def test_stale_ticket_or_invalid_gateway_is_refused(self):
+        self.approve()
+        ticket = self.service.request({"mode": "status"})["ticket"]
+        self.service.tickets[ticket] -= 9
+        with self.assertRaisesRegex(AgentError, "EXPIRED"):
+            self.service.request(dict(mode="login", ticket=ticket))
+        self.device.get_gateway = lambda: "-" * 36
+        with self.assertRaisesRegex(AgentError, "ROUTE_UNVERIFIED"):
+            self.request("login")
+        self.handle.login.assert_not_called()
 
     def test_version_candidates_and_missing_route(self):
         for version in ["3.5.10.0", "CODESYS V3.5.15.40", "3.5.22.1"]:

@@ -29,6 +29,21 @@ def _digest(data):
     return hashlib.sha256(json.dumps(data, ensure_ascii=True, sort_keys=True).encode("ascii")).hexdigest()
 
 
+def _monitor_contract(application):
+    # These are the same properties the resident reader needs on every batch.
+    # Reject an incomplete IDE before a login, even if its version looks familiar.
+    device = application.Assembly.GetType("_3S.CoDeSys.Core.Online.IOnlineDevice15")
+    for contract, names in (
+            (application, ("ApplicationGuid", "IsLoggedIn", "ApplicationState", "ApplicationSessionId",
+                           "CodeId", "DataId", "OnlineDevice")),
+            (device, ("AreStatusAndMonitoringUpdatesSuspended", "MonitoringIntervalTicks"))):
+        _require(contract is not None, "MONITOR_API_UNAVAILABLE")
+        for name in names:
+            prop = contract.GetProperty(name)
+            _require(prop is not None and prop.CanRead and not prop.GetIndexParameters().Length,
+                     "MONITOR_API_UNAVAILABLE")
+
+
 def _route(device):
     simulation = device.get_simulation_mode()
     _require(type(simulation) is bool, "TARGET_MODE_UNKNOWN")
@@ -36,7 +51,7 @@ def _route(device):
         return ("simulation", "", "")
     gateway = normalize_guid(device.get_gateway())
     address = text(device.get_address() or "").strip()
-    _require(gateway != ZERO_GUID and re.match(r"^[0-9a-f-]{36}$", gateway, re.I) and
+    _require(gateway != ZERO_GUID and re.match(r"^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$", gateway, re.I) and
              address and len(address) <= 256 and not any(ord(c) < 32 for c in address),
              "DEVICE_ROUTE_UNVERIFIED")
     return ("device", gateway, address)
@@ -54,9 +69,11 @@ class OnlineAccess(object):
 
     def __init__(self, agent, state):
         self.agent, self.state = agent, state
-        self.form = self.owner = self.ticket = None
+        self.form = self.owner = None
+        self.tickets = {}
         self.pending_until = self.retry_after = 0
         self.query, self.contract = _bind_sp15_applications()
+        _monitor_contract(self.contract)
         self.query()  # resolve the manager now, on the ScriptEngine stack
         app, self.key, device = _target(agent, allow_device=True)
         self.route = _route(device)
@@ -70,6 +87,9 @@ class OnlineAccess(object):
         self.shared = bool(session and session.handle is not None and not self.device)
         self.handle = session.bound_handle(self.key) if self.shared else agent.online.create_online_application(app)
         self.approval_error = None
+        if not all(callable(getattr(self.handle, name, None)) for name in ("read_values", "login", "logout")):
+            self.close()
+            raise AgentError("MONITOR_API_UNAVAILABLE", "Missing ScriptOnlineApplication operations")
 
     def verify(self):
         app, key, device = _target(self.agent, allow_device=True)
@@ -245,15 +265,20 @@ class OnlineAccess(object):
         mode = params.get("mode")
         if params == {"mode": "status"}:
             result = self.summary()
-            self.ticket = (str(uuid.uuid4()), time.time())
-            result["ticket"] = self.ticket[0]
+            # Status polling by another MCP client must not invalidate a VS Code action.
+            now = time.time()
+            self.tickets = dict((key, ts) for key, ts in self.tickets.items() if 0 <= now - ts <= 8)
+            if len(self.tickets) >= 32:
+                del self.tickets[min(self.tickets, key=self.tickets.get)]
+            result["ticket"] = str(uuid.uuid4())
+            self.tickets[result["ticket"]] = now
             return result
-        ticket, self.ticket = self.ticket, None
-        _require(ticket and params.get("ticket") == ticket[0] and
-                 0 <= time.time() - ticket[1] <= 8, "ONLINE_REQUEST_EXPIRED")
+        issued = self.tickets.pop(params.get("ticket"), None)
+        _require(issued is not None and 0 <= time.time() - issued <= 8, "ONLINE_REQUEST_EXPIRED")
         keys = {"mode", "ticket", "lease"} if mode == "logout" else {"mode", "ticket"}
         _require(set(params) == keys, "INVALID_REQUEST")
         if mode == "revoke":
+            self.tickets.clear()
             if self.form is not None:
                 self.form.Close()
             if self.approved():
