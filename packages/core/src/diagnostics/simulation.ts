@@ -96,7 +96,7 @@ export function simulationPreview(input: unknown, finished = false, selected = f
   return { series, capture: series[0].capture, gapMs };
 }
 
-export function recordingTarget(input:unknown) {
+export function recordingTarget(input:unknown): 'device' | 'simulation' | undefined {
   if(input && typeof input==='object' && 'target' in input &&
     (input.target==='simulation' || input.target==='device')) return input.target;
   // Legacy files do not carry a target. Do not infer one from the open IDE.
