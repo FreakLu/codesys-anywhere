@@ -608,6 +608,10 @@ class CodesysBridge(object):
 
             res = self.dispatch_request(req)
             req_id = req.get("id", filename[4:-5])
+            # Connect checks write compatibility as soon as it sees the reply.
+            # A slow open can outlive the previous heartbeat by several seconds.
+            if req.get("action") == "open_project" and res.get("ok"):
+                self.write_heartbeat()
             res_path = os.path.join(self.responses_dir, "res-{0}.json".format(req_id))
             atomic_write_json(res_path, res)
             processed += 1

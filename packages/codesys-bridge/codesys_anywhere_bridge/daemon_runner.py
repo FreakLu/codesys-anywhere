@@ -14,6 +14,29 @@ import time
 from .bridge_core import AgentError, CodesysBridge
 
 
+def _accept_initial_open(agent):
+    """Serve the connecting client's first request on the SP15 script stack."""
+    if agent._primary_project() is not None:
+        return
+    # Publish readiness before the host can send its normal, validated open_project.
+    # Avoid opening anything on our own or repeating a failed request.
+    agent.write_heartbeat()
+    delay = getattr(agent.system, "delay", None)
+    for tick in range(30):
+        if any(name.startswith("req-") and name.endswith(".json")
+               for name in os.listdir(agent.requests_dir)):
+            agent.process_pending_requests(max_requests=1)
+            if agent._primary_project() is not None:
+                return
+        if not callable(delay):
+            return
+        delay(100)
+        if agent._primary_project() is not None:
+            return
+        if tick % 10 == 9:
+            agent.write_heartbeat()
+
+
 APPDOMAIN_SLOT = "codesys-anywhere.daemon.state"
 _FALLBACK_ANCHOR = {}
 
@@ -88,6 +111,7 @@ def start_codesys_ui_daemon(workspace_root, projects_api, system_api, online_api
         from .simulation_session import SimulationSession
         agent.simulation_session = SimulationSession(agent, state)
         try:
+            _accept_initial_open(agent)
             agent.simulation_session.prime()
         except AgentError:
             # An empty IDE or a non-simulation workspace can still use the normal Bridge.
