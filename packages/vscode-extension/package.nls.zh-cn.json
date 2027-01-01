@@ -22,6 +22,8 @@
   "codesysAnywhere.simulationLogout": "退出仿真登录",
   "codesysAnywhere.endWatchSession": "结束监视会话",
   "codesysAnywhere.liveWatch": "启动持续监视",
+  "codesysAnywhere.previewStEncoding": "预览 ST 注释与文件编码",
+  "codesysAnywhere.previewStComments.description": "自动预览可无损还原的中文注释。将光标移入注释即可查看原文，不会写入文件。",
   "codesysAnywhere.inlineInstance": "选择行内监视实例",
   "codesysAnywhere.inlineWatchMode.description": "ST 在线值布局。悬停查看精确值。关闭编辑器内嵌提示后使用紧凑行尾模式。",
   "codesysAnywhere.inlineWatchMode.smart": "智能模式。声明区对齐，赋值目标旁显示当前值，光标所在行展开参与运算的变量。",

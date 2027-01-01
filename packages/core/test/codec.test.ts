@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  decodeNativeXml, previewStComments, readStProjectionBytes,
   IMPLEMENTATION_MARKER,
   buildNativeXmlSnapshot,
   formatStProjection,
@@ -62,6 +63,52 @@ describe('CODESYS Dual-Format XML & ST Codec (SP15 TextLines + SP16+ TextBlobFor
       implementation: 'IF Value > Limit THEN\n    FC_ClampSpeed := Limit;\nELSE\n    FC_ClampSpeed := Value;\nEND_IF',
     },
   ];
+
+  it('previews only reversible Chinese comment text, preserving strings, pragmas and offsets', () => {
+    const bad = Buffer.from('使能后延迟 500 ms 输出，故障期间阻断。').toString('latin1');
+    const source = [
+      "x := '$'// " + bad + "'; // " + bad,
+      '{attribute "(* ' + bad + ' *)"}',
+      '(* nested (* 注释 *)' + '\r\n' + bad + ' *) y := "' + bad + '";',
+      '// 已经正常，café',
+      '// \ufffd' + bad,
+      '// ä¸­æ–‡',
+    ].join('\r\n');
+    const edits = previewStComments(source);
+    expect(edits.map(e => e.text)).toEqual([
+      ' 使能后延迟 500 ms 输出，故障期间阻断。', '使能后延迟 500 ms 输出，故障期间阻断。 ', ' 中文',
+    ]);
+    expect(edits[0].start).toBe(source.indexOf('; //') + 4);
+    expect(source.slice(edits[1].start, edits[1].end)).toBe(bad + ' ');
+    expect(previewStComments('// 中文 café')).toEqual([]);
+  });
+
+  it('decodes declared Chinese XML and UTF-16, refuses ambiguous bytes on write paths', () => {
+    for (const [label, hex] of [['GBK','d6d0cec4'], ['gb18030','d6d0cec4'], ['Big5','a4a4a4e5']]) {
+      const bytes = Buffer.concat([Buffer.from('<?xml version="1.0" encoding="' + label + '"?><a>'),
+        Buffer.from(hex, 'hex'), Buffer.from('</a>')]);
+      expect(decodeNativeXml(bytes)).toContain('<a>中文</a>');
+    }
+    const xml = '<a>中文</a>';
+    expect(decodeNativeXml(Buffer.from('\ufeff' + xml, 'utf16le').swap16())).toBe(xml);
+    expect(decodeNativeXml(Buffer.from(xml, 'utf16le'))).toBe(xml);
+    expect(decodeNativeXml(Buffer.from('\ufeff' + xml))).toBe(xml);
+    expect(() => decodeNativeXml(Buffer.from([0xff]))).toThrow();
+    expect(() => readStProjectionBytes(Buffer.from('d6d0cec4','hex'), 'Main.st')).toThrow('Main.st');
+    expect(readStProjectionBytes(Buffer.from('// 中文'), 'Main.st')).toBe('// 中文');
+  });
+
+  it.each(['sp15_lines', 'sp16_blob'] as const)('keeps U+0085 inside a single %s comment', format => {
+    const implementation = '// ' + Buffer.from('光').toString('latin1') + '\nX := 1;';
+    expect(implementation).toContain('\u0085');
+    const xml = buildNativeXmlSnapshot([{...sampleItems[1], implementation}], format);
+    const updated = updateNativeXmlSnapshot(xml, new Map());
+    for (const snapshot of [xml, updated]) {
+      const code = parseNativeXmlSnapshot(snapshot).objects[0].implementation!;
+      expect(code).toBe(implementation);
+      expect(previewStComments(code)[0].text).toBe(' 光');
+    }
+  });
 
   it.each(['sp15_lines', 'sp16_blob'] as const)(
     'round-trips %s XML <-> .st files losslessly across POUs, Actions, DUTs, and GVLs',

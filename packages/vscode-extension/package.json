@@ -232,6 +232,11 @@
         "category": "CODESYS Anywhere"
       },
       {
+        "command": "codesysAnywhere.previewStEncoding",
+        "category": "CODESYS Anywhere",
+        "title": "%codesysAnywhere.previewStEncoding%"
+      },
+      {
         "command": "codesysAnywhere.inlineInstance",
         "category": "CODESYS Anywhere",
         "title": "%codesysAnywhere.inlineInstance%",
@@ -409,6 +414,11 @@
     "configuration": {
       "title": "CODESYS Anywhere",
       "properties": {
+        "codesysAnywhere.previewStComments": {
+          "type": "boolean",
+          "default": true,
+          "description": "%codesysAnywhere.previewStComments.description%"
+        },
         "codesysAnywhere.inlineWatchMode": {
           "type": "string",
           "default": "smart",

@@ -55,6 +55,92 @@ export function canonicalizeStFile(text: string | undefined | null): string {
   return lf ? `${lf}\n` : '';
 }
 
+/** A display-only replacement, with UTF-16 offsets in the original ST document. */
+export interface StCommentPreview {
+  start: number;
+  end: number;
+  text: string;
+}
+
+const utf8Strict = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
+const cp1252 = '€\u0081‚ƒ„…†‡ˆ‰Š‹Œ\u008dŽ\u008f\u0090‘’“”•–—˜™š›œ\u009džŸ';
+
+function readableComment(raw: string): string {
+  if (raw.includes('\ufffd')) return raw;
+  // Rebuild the original bytes only for reversible Latin-1 / Windows-1252 runs.
+  return raw.replace(/[\u0080-\u00ff€‚ƒ„…†‡ˆ‰Š‹ŒŽ‘’“”•–—˜™š›œžŸ]{3,}/g, run => {
+    const bytes = Buffer.from(Array.from(run, c =>
+      c.charCodeAt(0) <= 255 ? c.charCodeAt(0) : 128 + cp1252.indexOf(c)));
+    try {
+      const decoded = utf8Strict.decode(bytes);
+      return /\p{Script=Han}/u.test(decoded) && !/[\p{C}\p{Zl}\p{Zp}\ufffd]/u.test(decoded)
+        && Buffer.from(decoded, 'utf8').equals(bytes) ? decoded : run;
+    } catch {
+      return run;
+    }
+  });
+}
+
+/** Skip IEC strings and pragmas. Never use the result as a synchronization input. */
+export function previewStComments(source: string): StCommentPreview[] {
+  const result: StCommentPreview[] = [];
+  if (!/[\u00e3-\u00ef]/.test(source)) return result;
+  const emit = (start: number, end: number) => {
+    const raw = source.slice(start, end);
+    const text = readableComment(raw);
+    if (text !== raw) result.push({ start, end, text });
+  };
+  let quote = '', pragma = false, block = '', depth = 0, start = -1;
+  for (let i = 0; i < source.length; i++) {
+    const c = source[i];
+    if (c === '\r' || c === '\n') {
+      if (start >= 0) emit(start, i);
+      start = depth ? i + 1 : -1;
+      quote = '';
+    } else if (depth) {
+      if (source.startsWith(block, i)) {
+        depth++;
+        i++;
+      } else if (source.startsWith(block === '(*' ? '*)' : '*/', i)) {
+        if (--depth === 0) {
+          emit(start, i);
+          start = -1;
+        }
+        i++;
+      }
+    } else if (start >= 0) {
+      continue;
+    } else if (quote) {
+      if (c === '$' && !/[\r\n]/.test(source[i+1])) i++;
+      else if (c === quote) quote = '';
+    } else if (c === "'" || c === '"') quote = c;
+    else if (c === '{') pragma = true;
+    else if (c === '}') pragma = false;
+    else if (!pragma && source.startsWith('//', i)) {
+      start = i + 2;
+      i++;
+    } else if (!pragma && (source.startsWith('(*', i) || source.startsWith('/*', i))) {
+      block = source.slice(i, i + 2);
+      depth = 1;
+      start = i + 2;
+      i++;
+    }
+  }
+  if (start >= 0) emit(start, source.length);
+  return result;
+}
+
+/** A writable ST projection must stay UTF-8. Keep a pre-existing BOM for comparison. */
+export function readStProjectionBytes(bytes: Uint8Array, relPath: string): string {
+  try {
+    const text = utf8Strict.decode(bytes);
+    if (!text.includes('\0')) return text;
+  } catch {
+    // Never let replacement characters become part of the baseline.
+  }
+  throw new Error('ST requires UTF-8 for sync. Use Preview ST Comments and Encoding: ' + relPath);
+}
+
 function stripLeadingPragmasAndComments(text: string): string {
   let remaining = normalizeLineEndings(text).trimStart();
   let changed = true;

@@ -1,4 +1,8 @@
 {
+  "Recovered comment preview. Select the original text to inspect it. The source is unchanged.": "中文注释预览。将光标移入注释可核对原文，源文件保持不变。",
+  "Open an ST file first.": "请先打开一个 ST 文件。",
+  "No supported encoding could decode this file without loss.": "可用编码均无法无损解码此文件。",
+  "Preview encoding (read-only)": "选择预览编码（只读）",
   "Watch saved to Replay": "监视记录已保存到回放",
   "Could not save Watch recording.": "未能保存监视记录。",
   "Watch recordings": "监视记录",

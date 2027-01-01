@@ -26,13 +26,14 @@ import {
   WorkspaceConfig,
 } from '../types';
 import {
+  readStProjectionBytes,
   canonicalizeStFile,
   canonicalizeStSection,
   formatStProjection,
   normalizeGuid,
   parseStProjection,
 } from '../codec/stFileCodec';
-import { parseNativeXmlSnapshot } from '../codec/nativeXmlCodec';
+import { decodeNativeXml, parseNativeXmlSnapshot } from '../codec/nativeXmlCodec';
 import { GitBaselineStore } from '../git/gitBaselineStore';
 import { AgentTransport, FileQueueTransport } from '../transport/fileQueueTransport';
 import { localChild } from '../config/workspaceSetup';
@@ -67,7 +68,7 @@ function walkStFiles(dirPath: string): Map<string, string> {
       } else if (entry.isFile() && entry.name.toLowerCase().endsWith('.st')) {
         const fullPath = path.join(currentDir, entry.name);
         const relPath = path.relative(dirPath, fullPath).replace(/\\/g, '/');
-        result.set(relPath, fs.readFileSync(fullPath, 'utf8'));
+        result.set(relPath, readStProjectionBytes(fs.readFileSync(fullPath), relPath));
       }
     }
   };
@@ -635,7 +636,7 @@ export class ThreeWaySyncEngine {
     let activeProjectPath = config.projectFile;
 
     if (options?.snapshotXmlPath) {
-      const xmlText = fs.readFileSync(options.snapshotXmlPath, 'utf8');
+      const xmlText = decodeNativeXml(fs.readFileSync(options.snapshotXmlPath));
       const parsed = parseNativeXmlSnapshot(xmlText);
       xmlFormat = parsed.format;
       liveObjects = parsed.objects.map((o) => ({

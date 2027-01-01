@@ -11,6 +11,7 @@ import {
   canonicalizeStSection,
   inferStObjectKind,
   normalizeGuid,
+  normalizeLineEndings,
 } from './stFileCodec';
 
 const ZERO_GUID = '00000000-0000-0000-0000-000000000000';
@@ -175,6 +176,32 @@ function sanitizePathSegment(segment: string): string {
   return segment.replace(/[<>:"/\\|?*]/g, '_').trim();
 }
 
+/** Decode once at the file boundary. Never guess an ambiguous legacy code page. */
+export function decodeNativeXml(bytes: Uint8Array): string {
+  const [a, b] = bytes;
+  const utf16 = (a === 255 && b === 254) || (a === 60 && b === 0) ? 'utf-16le'
+    : (a === 254 && b === 255) || (a === 0 && b === 60) ? 'utf-16be' : undefined;
+  const bom = a === 239 && b === 187 && bytes[2] === 191;
+  const declared = (header: string) =>
+    /^<\?xml\s+[^?]*?\bencoding\s*=\s*["']([^"']+)["']/i.exec(header)?.[1].toLowerCase();
+  if (utf16) {
+    const text = new TextDecoder(utf16, { fatal: true }).decode(bytes);
+    const label = declared(text);
+    if (label && label !== 'utf-16' && label !== utf16) throw new Error('Conflicting XML encoding: ' + label);
+    return text;
+  }
+  const label = declared(Buffer.from(bytes.subarray(bom ? 3 : 0, 1024)).toString('latin1')) ?? 'utf-8';
+  if (!/^(utf-?8|gb2312|gbk|gb18030|big5)$/i.test(label) || (bom && !/^utf-?8$/.test(label))) {
+    throw new Error('Unsupported or conflicting XML encoding: ' + label);
+  }
+  return new TextDecoder(label, { fatal: true }).decode(bytes);
+}
+
+// XML 1.0 treats NEL (U+0085) as data. Splitting it can turn a comment into ST code.
+function parseNativeDocument(xmlContent: string): Document {
+  return new DOMParser({ normalizeLineEndings }).parseFromString(xmlContent, 'text/xml');
+}
+
 export interface ParsedNativeSnapshot {
   format: XmlTextFormat;
   objects: StObjectRecord[];
@@ -182,7 +209,7 @@ export interface ParsedNativeSnapshot {
 }
 
 export function parseNativeXmlSnapshot(xmlContent: string): ParsedNativeSnapshot {
-  const doc = new DOMParser().parseFromString(xmlContent, 'text/xml');
+  const doc = parseNativeDocument(xmlContent);
   const root = doc.documentElement;
   if (!root) {
     throw new Error('Invalid CODESYS native XML: missing root element');
@@ -385,7 +412,7 @@ export function updateNativeXmlSnapshot(
   xmlContent: string,
   updatesByGuid: Map<string, { declaration?: string; implementation?: string }>
 ): string {
-  const doc = new DOMParser().parseFromString(xmlContent, 'text/xml');
+  const doc = parseNativeDocument(xmlContent);
   const root = doc.documentElement;
   if (!root) {
     throw new Error('Invalid CODESYS native XML: missing root element');

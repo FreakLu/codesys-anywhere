@@ -22,6 +22,8 @@
   "codesysAnywhere.simulationLogout": "Log Out of Simulation",
   "codesysAnywhere.endWatchSession": "End Watch Session",
   "codesysAnywhere.liveWatch": "Start Live Watch",
+  "codesysAnywhere.previewStEncoding": "Preview ST Comments and Encoding",
+  "codesysAnywhere.previewStComments.description": "Preview reversible Chinese comment repairs in ST files. Move the caret into a comment to see the original. Never writes to the file.",
   "codesysAnywhere.inlineInstance": "Choose inline Watch instance",
   "codesysAnywhere.inlineWatchMode.description": "Layout for live ST values. Hover for exact values. Compact mode is used when editor inlay hints are off.",
   "codesysAnywhere.inlineWatchMode.smart": "Align declarations and show assignment targets. Expand operands on the cursor line.",

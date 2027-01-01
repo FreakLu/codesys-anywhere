@@ -23,6 +23,7 @@ import path from 'node:path';
 import * as vscode from 'vscode';
 import {
   AutoSyncScheduler, GitPaused,
+  previewStComments, type StCommentPreview,
   BridgeStatusReport,
   BridgeUpgradeError,
   checkGitEnvironment,
@@ -350,8 +351,126 @@ class TelemetryWebviewProvider implements vscode.WebviewViewProvider {
   }
 }
 
+function registerCommentPreview(context: vscode.ExtensionContext): void {
+  const scheme = 'codesys-st-preview';
+  const previews = new Map<string, string>();
+  const cache = new WeakMap<vscode.TextDocument, { version: number; items: StCommentPreview[] }>();
+  const decorated = new WeakSet<vscode.TextEditor>();
+  const recovered = vscode.window.createTextEditorDecorationType({
+    color: 'transparent', rangeBehavior: vscode.DecorationRangeBehavior.ClosedClosed,
+  });
+  const hint = vscode.window.createTextEditorDecorationType({ textDecoration: 'underline dotted' });
+  const isSt = (doc: vscode.TextDocument) => doc.uri.scheme === 'file' && /\.st$/i.test(doc.fileName);
+  const tooltip = tr('Recovered comment preview. Select the original text to inspect it. The source is unchanged.');
+
+  function render(editor: vscode.TextEditor) {
+    const doc = editor.document;
+    if (!isSt(doc)) return;
+    const show: vscode.DecorationOptions[] = [], inspect: vscode.DecorationOptions[] = [];
+    if (vscode.workspace.getConfiguration('codesysAnywhere', doc.uri).get('previewStComments', true)) {
+      let entry = cache.get(doc);
+      if (!entry || entry.version !== doc.version) {
+        entry = { version: doc.version, items: previewStComments(doc.getText()) };
+        cache.set(doc, entry);
+      }
+      for (const item of entry.items) {
+        const end = doc.positionAt(item.end);
+        const suffix = doc.lineAt(end.line).text.slice(end.character);
+        const closer = /^(?:\*\)|\*\/)\s*$/.test(suffix) ? suffix : '';
+        const range = new vscode.Range(doc.positionAt(item.start), doc.positionAt(item.end + closer.length));
+        const hoverMessage = new vscode.MarkdownString().appendText(tooltip + '\n\n' + item.text);
+        // Never obscure editable text under the caret or displace code after block comments.
+        if (editor.selections.some(s => s.intersection(range)) ||
+            (suffix && !closer) || item.text.includes('\t')) {
+          inspect.push({ range, hoverMessage });
+        } else {
+          show.push({ range, hoverMessage, renderOptions: {
+            before: { contentText: item.text + closer, color: new vscode.ThemeColor('editor.foreground') },
+          } });
+        }
+      }
+    }
+    if (show.length || inspect.length) decorated.add(editor);
+    else if (!decorated.delete(editor)) return;
+    editor.setDecorations(recovered, show);
+    editor.setDecorations(hint, inspect);
+  }
+
+  async function openPreview() {
+    const doc = vscode.window.activeTextEditor?.document;
+    if (!doc || !isSt(doc)) {
+      void vscode.window.showInformationMessage(tr('Open an ST file first.'));
+      return;
+    }
+    let source = doc.getText();
+    let label = 'ST';
+    if (!doc.isDirty && (source.includes('\ufffd') || source.includes('\0') || !previewStComments(source).length)) {
+      const bytes = await vscode.workspace.fs.readFile(doc.uri);
+      const choices: { label: string; description: string; text: string }[] = [];
+      for (const encoding of ['UTF-8', 'GB18030', 'Big5', 'UTF-16LE', 'UTF-16BE']) {
+        try {
+          const text = new TextDecoder(encoding, { fatal: true }).decode(bytes);
+          if (text.includes('\0') || choices.some(c => c.text === text)) continue;
+          // Even-length single-byte files often decode as meaningless UTF-16.
+          if (encoding.startsWith('UTF-16') && !/[a-zA-Z_;/:()]/.test(text)) continue;
+          const sample = text.split(/\r?\n/).find(line => /[^\x00-\x7f]/.test(line)) || text;
+          choices.push({ label: encoding, description: sample.trim().slice(0, 90), text });
+        } catch { /* Invalid byte sequences are not preview candidates. */ }
+      }
+      if (!choices.length) {
+        void vscode.window.showWarningMessage(tr('No supported encoding could decode this file without loss.'));
+        return;
+      }
+      const choice = await vscode.window.showQuickPick(choices, { title: tr('Preview encoding (read-only)') });
+      if (!choice) return;
+      source = choice.text;
+      label = choice.label;
+    }
+    const chunks: string[] = [];
+    let offset = 0;
+    for (const item of previewStComments(source)) {
+      chunks.push(source.slice(offset, item.start), item.text);
+      offset = item.end;
+    }
+    chunks.push(source.slice(offset));
+    const uri = vscode.Uri.from({ scheme, path: '/' + path.basename(doc.fileName) + ' (' + label + ').txt',
+      query: crypto.randomUUID() });
+    previews.set(uri.toString(), chunks.join(''));
+    try {
+      await vscode.window.showTextDocument(await vscode.workspace.openTextDocument(uri),
+        { viewColumn: vscode.ViewColumn.Beside, preview: true });
+    } catch (err) {
+      previews.delete(uri.toString());
+      throw err;
+    }
+  }
+
+  const refresh = () => vscode.window.visibleTextEditors.forEach(render);
+  context.subscriptions.push(recovered, hint,
+    vscode.workspace.registerTextDocumentContentProvider(scheme, {
+      provideTextDocumentContent: uri => previews.get(uri.toString()),
+    }),
+    vscode.workspace.onDidCloseTextDocument(doc => {
+      if (doc.uri.scheme === scheme) previews.delete(doc.uri.toString());
+    }),
+    vscode.commands.registerCommand('codesysAnywhere.previewStEncoding', openPreview),
+    vscode.window.onDidChangeVisibleTextEditors(refresh),
+    vscode.window.onDidChangeTextEditorSelection(e => render(e.textEditor)),
+    vscode.workspace.onDidChangeTextDocument(e => {
+      if (e.contentChanges.length && isSt(e.document)) {
+        for (const editor of vscode.window.visibleTextEditors) if (editor.document === e.document) render(editor);
+      }
+    }),
+    vscode.workspace.onDidChangeConfiguration(e => {
+      if (e.affectsConfiguration('codesysAnywhere.previewStComments')) refresh();
+    }),
+  );
+  refresh();
+}
+
 export function activate(context: vscode.ExtensionContext): void {
   configureLanguage(vscode.env.language || Intl.DateTimeFormat().resolvedOptions().locale);
+  registerCommentPreview(context);
   const output = vscode.window.createOutputChannel('CODESYS Anywhere');
   const extensionVersion = String(context.extension.packageJSON.version || '0.0.0');
   const getBundledBridgeDir = (): string | undefined => {
