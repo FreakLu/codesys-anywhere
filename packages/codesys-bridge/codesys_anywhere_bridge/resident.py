@@ -9,7 +9,11 @@ from .simulation import SimulationBridge, arm_simulation
 from .sp15_reader import SimulationReader
 
 
+SLOTS = 7200  # 30 minutes at 250 ms
+
+
 class ResidentJob(object):
+    deadline = None  # Lifetime is bound to the pinned simulation login.
     task = None
     delivered = False
     job_id = None
@@ -19,7 +23,6 @@ class ResidentJob(object):
         self.catalog = dict((i.name, i) for i in reader.catalog)
         self.arm = str(uuid.uuid4())
         self.armed_at = clock()
-        self.deadline = self.armed_at + 1800000
         self.next_check = self.armed_at
         self.grant = None
         self.release()
@@ -29,6 +32,8 @@ class ResidentJob(object):
             self.grant.revoke()
         self.grant = self.stream = None
         self.frames = []
+        self.ring = None
+        self.shared = False
         self.last = -1
 
     def close(self):
@@ -44,9 +49,6 @@ class ResidentJob(object):
 
     def tick(self):
         now = self.clock()
-        if now >= self.deadline:
-            self.close()
-            return
         if self.stream and now >= self.lease:
             self.release()
         if not self.stream:
@@ -58,7 +60,7 @@ class ResidentJob(object):
             return
         observed = self.reader.observe()
         before = self.clock()
-        _require(before < min(self.lease, self.deadline), "GRANT_EXPIRED")
+        _require(before < self.lease, "GRANT_EXPIRED")
         names = self.reader.names
         if not self.grant or before >= self.renew:
             if self.grant:
@@ -71,11 +73,12 @@ class ResidentJob(object):
         observed = self.reader.observe()
         after = self.clock()
         self.grant.check(observed, names, "capture", after)
-        _require(after < min(self.lease, self.deadline) and after - before < 1000, "READ_TIMEOUT")
+        _require(after < self.lease and after - before < 1000, "READ_TIMEOUT")
         self.last = (before - self.origin) // 250
         self.end = after - self.origin
         self.frames.append((self.last, before - self.origin, after - before, values))
         self.frames = self.frames[-40:]
+        self.ring[self.last % SLOTS] = self.frames[-1]
 
     def preview(self):
         if not self.frames:
@@ -88,10 +91,44 @@ class ResidentJob(object):
                     elapsedMs=elapsed, missedSlots=(elapsed+249)//250-len(frames),
                     frames=frames, endReason="running"))
 
+    def history(self, params):
+        # History IDs only identify a selection. They cannot renew the lease or change it.
+        _require(self.stream and self.clock() < self.lease and
+                 (self.shared or params.get("stream") == self.stream), "WATCH_HISTORY_PRIVATE")
+        self.reader.observe()
+        _require(self.last >= 0, "WATCH_HISTORY_EMPTY")
+        seconds = params.get("seconds")
+        _require(type(seconds) is int and 1 <= seconds <= 1800, "INVALID_WINDOW")
+        end = params.get("end", self.last)
+        _require(type(end) is int and 0 <= end <= self.last, "INVALID_WINDOW")
+        first = max(0, end - seconds * 4 + 1)
+        start = params.get("start", first)
+        _require(type(start) is int and first <= start <= end and
+                 start > self.last - SLOTS, "WATCH_HISTORY_EXPIRED")
+        if "start" in params or "end" in params:
+            _require(params.get("history") == self.history_id, "WATCH_SELECTION_CHANGED")
+        # Copy oldest first so that a rolling window cannot replace unread pages.
+        until = min(start + 600, end + 1)
+        rows = []
+        for slot in range(start, until):
+            frame = self.ring[slot % SLOTS]
+            if frame is None or frame[0] != slot:
+                rows.append(None)
+            else:
+                rows.append([frame[1]] + [frame[3][n] for n in self.reader.names])
+        return dict(history=self.history_id, start=start, end=end, rows=rows,
+                    signals=[dict(name=n, kind=self.catalog[n].kind) for n in self.reader.names])
+
     def request(self, action, params):
         now = self.clock()
-        _require(not self.delivered and now < self.deadline and isinstance(params, dict)
+        _require(not self.delivered and isinstance(params, dict)
                  and params.get("session") == self.arm, "WATCH_SESSION_EXPIRED")
+        if action == "watch_history":
+            return self.history(params)
+        if action == "watch_end":
+            _require(not self.stream or params.get("stream") == self.stream, "WATCH_BUSY")
+            self.close()
+            return {}
         if action == "watch_catalog":
             self.reader.check_session()
             return dict(signals=[dict(name=i.name, kind=i.kind) for i in self.reader.catalog])
@@ -102,12 +139,18 @@ class ResidentJob(object):
                      all(isinstance(n, _text) and n in self.catalog for n in names)
                      and len(set(names)) == len(names), "INVALID_SIGNALS")
             self.reader.bind([self.catalog[n] for n in names])
+            self.history_id = str(uuid.uuid4())
+            self.ring = [None] * SLOTS
             self.origin = self.clock()
             self.lease = self.origin + 4000
             self.stream = str(uuid.uuid4())
             return dict(stream=self.stream)
         _require(self.stream and params.get("stream") == self.stream and now < self.lease,
                  "WATCH_STREAM_EXPIRED")
+        if action == "watch_share":
+            _require(type(params.get("enabled")) is bool, "INVALID_SHARING")
+            self.shared = params["enabled"]
+            return dict(shared=self.shared)
         if action == "watch_release":
             self.release()
             return {}
@@ -122,7 +165,7 @@ class ResidentBridge(SimulationBridge):
         self.clock, self.next_beat = clock, 0
         from System.Windows.Forms import MessageBox, MessageBoxButtons, DialogResult
         reader = SimulationReader(self, resident=True)
-        prompt = u"Allow local workspace clients to monitor any of %d scalar signals for 30 minutes?\n%s\n%s\nSimulation only. Logout ends access." % (len(reader.catalog), reader.path, self.workspace_root)
+        prompt = u"Allow local workspace clients to monitor any of %d scalar signals during this simulation login?\n%s\n%s\nLast 30 minutes kept in memory. Logout ends access." % (len(reader.catalog), reader.path, self.workspace_root)
         _require(MessageBox.Show(prompt, "Live Watch", MessageBoxButtons.YesNo) == DialogResult.Yes,
                  "SELECTION_CANCELLED")
         reader.check_session()

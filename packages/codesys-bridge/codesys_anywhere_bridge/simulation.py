@@ -116,7 +116,7 @@ class SimulationBridge(CodesysBridge):
 
 
 def arm_simulation(folder, projects, system, online, project_watch=False, bridge_type=SimulationBridge):
-    """Call only from the local IDE. Start one capture and allow 45 s for a client to claim it."""
+    """Run a local IDE timer for a single capture or an explicitly enabled resident session."""
     import clr
     import System
     clr.AddReference("System.Windows.Forms")
@@ -151,7 +151,7 @@ def arm_simulation(folder, projects, system, online, project_watch=False, bridge
             return
         state["busy"] = True
         try:
-            if clock() >= state["stop"]:
+            if state["stop"] is not None and clock() >= state["stop"]:
                 stop()
                 return
             bridge.job.tick()
