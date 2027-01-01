@@ -8,7 +8,8 @@ type Mode='smart'|'full'|'compact';
 type Reading={ref:WatchReference;variable:WatchVariable};
 type View={rows:Map<number,Reading[]>;values:Record<string,number|boolean>;mode:Mode;alignment:Map<number,number>};
 
-function displayValue(value:number|boolean) {
+function displayValue(value:number|boolean|undefined) {
+  if(value===undefined) return '—';
   if(typeof value==='boolean') return value?'TRUE':'FALSE';
   if(Number.isInteger(value) && String(value).length<=11) return String(value);
   const rounded=Number(value.toFixed(4));
@@ -34,6 +35,7 @@ export class InlineWatch implements vscode.Disposable {
   private hints:vscode.InlayHint[]=[];
   private view?:View;
   private widths=new Map<string,number>();
+  private probes=new Map<string,number>();
   private readonly status=vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Right,101);
   private readonly subscriptions:vscode.Disposable[]=[];
   private readonly timer:ReturnType<typeof setInterval>;
@@ -77,6 +79,7 @@ export class InlineWatch implements vscode.Disposable {
     this.editor?.setDecorations(this.decoration,[]);
     this.editor=this.cache=this.view=undefined;
     this.widths.clear();
+    this.probes.clear();
     this.hints=[];
     this.changed.fire();
     this.status.hide();
@@ -102,7 +105,9 @@ export class InlineWatch implements vscode.Disposable {
       const row=editor.document.lineAt(line-1);
       const unique=[...new Map(items.map(i=>[i.variable.name,i.variable])).values()];
       const detail=new vscode.MarkdownString().appendCodeblock(unique.map(v=>
-        v.name+' · '+v.kind+' = '+String(values[v.name])).join('\n'),'text');
+        v.name+' · '+v.kind+' = '+String(values[v.name]??'—')).join('\n'),'text');
+      if(unique.some(v=>values[v.name]===undefined))
+        detail.appendText('\n'+tr('SP15 has not returned a fresh value. Retrying automatically.'));
       const target=items.find(i=>i.ref.role==='write')??items[0];
       const declaration=items.length===1 && target.ref.role==='declaration' && target.ref.declarationEnd!==undefined;
       if(mode==='compact' || (mode==='smart' && declaration)) {
@@ -135,6 +140,40 @@ export class InlineWatch implements vscode.Disposable {
     editor.setDecorations(this.decoration,marks);
     this.hints=hints;
     this.changed.fire();
+  }
+
+  // Only split a batch after SP15 rejects a monitoring reference. Limit the
+  // extra work per tick, and never carry a value over from an older sample.
+  private async readVisible(client:Awaited<ReturnType<typeof liveWatchSession>>,names:string[],stale:()=>boolean) {
+    const values:View['values']={};
+    const missing=(error:unknown)=>error instanceof Error && error.message==='WATCH_VALUE_UNAVAILABLE';
+    for(const name of this.probes.keys()) if(!names.includes(name)) this.probes.delete(name);
+    const batch=names.filter(name=>!this.probes.has(name));
+    if(batch.length) {
+      try { Object.assign(values,await client.inlineValues(batch)); }
+      catch(error) {
+        if(!missing(error)) throw error;
+        if(stale()) return values;
+        for(const name of batch) this.probes.set(name,0);
+      }
+    }
+    const now=Date.now();
+    const pending=names.filter(name=>(this.probes.get(name)??Infinity)<=now)
+      .sort((a,b)=>this.probes.get(a)!-this.probes.get(b)!);
+    for(const name of pending.slice(0,2)) {
+      if(stale()) break;
+      try {
+        const sample=await client.inlineValues([name]);
+        if(stale()) break;
+        this.probes.delete(name);
+        Object.assign(values,sample);
+      } catch(error) {
+        if(!missing(error)) throw error;
+        if(stale()) break;
+        this.probes.set(name,Date.now()+4000);
+      }
+    }
+    return values;
   }
 
   private async tick() {
@@ -198,8 +237,8 @@ export class InlineWatch implements vscode.Disposable {
         for(const r of refs) if(r.block!==undefined && columns.has(r.line))
           alignment.set(r.line,2+blocks.get(r.block)!-columns.get(r.line)!);
       }
-      if(!requested.size || (frame && Date.now()-frame.time>1500)) rows.clear();
-      const values=!rows.size ? {} : frame ? frame.values : await client.inlineValues([...requested]);
+      if(frame && Date.now()-frame.time>1500) rows.clear();
+      const values=!rows.size ? {} : frame ? frame.values : await this.readVisible(client,[...requested],stale);
       if(stale()) return;
       this.view={rows,values,mode,alignment};
       this.render();

@@ -15,6 +15,7 @@
   "variables": "个变量",
   "Full recording": "查看完整记录",
   "Recording timeline": "录制时间轴",
+  "SP15 has not returned a fresh value. Retrying automatically.": "SP15 暂未返回最新值，正在自动重试。",
   "Choose inline Watch instance": "选择行内监视实例",
   "Choose variables": "选择变量",
   "Add variable": "添加变量",
