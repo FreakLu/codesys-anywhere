@@ -134,6 +134,8 @@ export interface EngineRuntimeState {
 }
 
 export interface AgentHeartbeat {
+  projectActivity?: 'opening' | 'libraries' | null;
+  simulationState?: 'ready' | 'run' | 'stop' | 'online' | null;
   watchSession?: string | null;
   watchTicket?: string | null;
   simulationArm?: string | null;

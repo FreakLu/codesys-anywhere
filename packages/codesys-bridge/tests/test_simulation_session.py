@@ -57,6 +57,22 @@ class TestSimulationSession(unittest.TestCase):
             self.prepare("replace")
         self.handle.login.assert_not_called()
 
+    def test_simulation_label_requires_the_bound_device_and_current_login(self):
+        self.session.prime()
+        project = self.agent.projects.primary
+        def status(online):
+            return self.session.display_state(project, self.agent._save_stamp(project), online)
+        self.assertEqual(status(False), "ready")
+        self.assertIsNone(status(True))
+        self.handle.is_logged_in = True
+        self.assertEqual(status(True), "stop")
+        self.handle.application_state = "run"
+        self.assertEqual(status(True), "run")
+        self.sim = False
+        self.assertIsNone(status(True))
+        self.agent.system.background_loading_of_libraries_finished = False
+        self.assertTrue(self.agent._loading_libraries())
+
     def test_no_device_or_replay(self):
         self.sim = False
         with self.assertRaises(AgentError):

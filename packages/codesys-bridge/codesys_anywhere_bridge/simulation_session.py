@@ -32,7 +32,7 @@ def _target(agent):
     device = devices[0]
     device_id = normalize_guid(device.guid)
     _require(device_id != ZERO_GUID and device.get_simulation_mode() is True, "SIMULATION_REQUIRED")
-    return app, (path, stamp, active, device_id)
+    return app, (path, stamp, active, device_id), device
 
 
 def _login_id(active):
@@ -64,28 +64,48 @@ class SimulationSession(object):
         self.pending = None
         self.handle = None
         self.bound_key = None
+        self.device = None
 
     def prime(self):
         # SP15 requires a live ScriptEngine stack for this factory. A WinForms
         # callback can reuse its result, but cannot create a new application.
         _require(self.handle is None, "SIMULATION_ALREADY_PREPARED")
-        app, key = _target(self.agent)
+        app, key, device = _target(self.agent)
         _login_id(key[2])
         self.handle = self.agent.online.create_online_application(app)
         self.bound_key = key
+        self.device = device
+
+    def display_state(self, project, stamp, online):
+        # A login count alone cannot identify simulation. Never authorize from this hint.
+        try:
+            if not project or self.handle is None or online is None:
+                return None
+            path, saved, active, device = self.bound_key
+            if (stamp != saved or os.path.normcase(os.path.abspath(project.path)) != path or
+                    normalize_guid(project.active_application.guid) != active or
+                    normalize_guid(self.device.guid) != device or self.device.get_simulation_mode() is not True or
+                    self.handle.is_logged_in is not online):
+                return None
+            if not online:
+                return "ready"
+            state = str(self.handle.application_state).lower()
+            return state if state in ("run", "stop") else "online"
+        except Exception:
+            return None
 
     def bound_handle(self, key):
         _require(self.handle is not None and self.bound_key == key, "SIMULATION_RELOAD_REQUIRED")
         return self.handle
 
     def watch_handle(self):
-        _, key = _target(self.agent)
+        _, key, _ = _target(self.agent)
         _require(_login_id(key[2]) is not None, "SIMULATION_NOT_CONNECTED")
         return self.bound_handle(key)
 
     def close(self):
         handle, self.handle = self.handle, None
-        self.pending = self.bound_key = None
+        self.pending = self.bound_key = self.device = None
         if handle is not None:
             dispose = getattr(handle, "Dispose", None)
             if callable(dispose):
@@ -98,7 +118,7 @@ class SimulationSession(object):
         self.pending = None
         mode = params.get("mode")
         _require(mode in ("connect", "replace", "disconnect"), "INVALID_SIMULATION_COMMAND")
-        app, key = _target(self.agent)
+        _, key, _ = _target(self.agent)
         _require(params.get("project") == self.agent.projects.primary.path,
                  "PROJECT_CHANGED")
         _require(params.get("stamp") == key[1], "PROJECT_CHANGED")
@@ -143,7 +163,7 @@ class SimulationSession(object):
         agent = self.agent
 
         def verify(expected):
-            app, current = _target(agent)
+            app, current, _ = _target(agent)
             _require(current == key and _login_id(key[2]) == expected, "IDENTITY_CHANGED")
             return app
 

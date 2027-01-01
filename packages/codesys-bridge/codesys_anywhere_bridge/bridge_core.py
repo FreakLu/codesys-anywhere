@@ -363,6 +363,7 @@ class CodesysBridge(object):
         self.projects = projects_api
         self.use_sp15_manager = False
         self.simulation_session = None
+        self.opening_project = False
         self.watch_launcher = None
         self.watch_ticket = None
         self.watch_issue = None
@@ -425,6 +426,12 @@ class CodesysBridge(object):
             elif val is not None:
                 return bool(val)
         return False
+
+    def _loading_libraries(self):
+        try:
+            return getattr(self.system, "background_loading_of_libraries_finished", None) is False
+        except Exception:
+            return False
 
     def _wait_background_libraries(self, max_wait_sec=15.0):
         deadline = time.time() + max_wait_sec
@@ -544,6 +551,8 @@ class CodesysBridge(object):
         iso_now = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now_ts))
         codesys_ver = self._ide_version()
         logged_in = self.is_plc_online()
+        stamp = self._save_stamp(project)
+        activity = "opening" if self.opening_project else "libraries" if project is not None and self._loading_libraries() else None
         return {
             "pid": os.getpid(),
             "timestamp": now_ts,
@@ -554,13 +563,15 @@ class CodesysBridge(object):
                             (["simulation_session_v1"] if self.simulation_session else []),
             "watchTicket": self.watch_ticket,
             "watchIssue": self.watch_issue,
+            "projectActivity": activity,
+            "simulationState": self.simulation_session.display_state(project, stamp, logged_in) if self.simulation_session else None,
             "writeCompatible": self._write_compatible(),
             "codesysVersion": codesys_ver,
             "xmlFormat": self._detect_xml_format(project),
             "projectOpen": project is not None,
             "openProjectPath": getattr(project, "path", "") if project is not None else "",
             "projectKind": self._project_kind(project),
-            "projectSaveStamp": self._save_stamp(project),
+            "projectSaveStamp": stamp,
             "projectDirty": self._project_dirty(project),
             "plcOnline": logged_in,
             "plcProbe": self.plc_probe,
@@ -770,7 +781,14 @@ class CodesysBridge(object):
             current.close()
 
         self._cached_xml_format = None
-        opened = self.projects.open(target_path)
+        self.opening_project = True
+        try:
+            self.write_heartbeat()
+            opened = self.projects.open(target_path)
+        finally:
+            self.opening_project = False
+        if self._loading_libraries():
+            self.write_heartbeat()
         self._wait_background_libraries()
         objs = self._collect_live_st_objects(opened)
         result = {
