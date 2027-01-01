@@ -77,7 +77,9 @@ export function sampleChartHtml(file: string, series: Series[], gapMs: number,
   const live = ${live}, replay = ${replay};
   ${chartScript}
   ${history ? "const host=acquireVsCodeApi();byId('export').onclick=()=>host.postMessage({type:'export'});" : ''}
-  ${live ? 'const ui=' + JSON.stringify({ freeze: tr('Freeze display'), resume: tr('Resume display'),
+  ${live ? 'const ui=' + JSON.stringify({ freeze: tr(replay ? 'Pause replay' : 'Freeze display'),
+    resume: tr(replay ? 'Resume replay' : continuous ? 'Back to live' : 'Resume display'),
+    frozen: tr('Display frozen · sampling continues'), review: tr('Review pause'),
     range: tr('Range'), mean: tr('Mean'), valid: tr('Valid samples'), frames: tr('Frames'), missed: tr('Missed') }).replace(/</g, '\\u003c') + ';' + watchScript : ''}
   </script></body></html>`;
 }
@@ -87,7 +89,7 @@ const byId = id => document.getElementById(id);
 let times = [...new Set(data.flatMap(points => points.map(p => p[0])))].sort((a,b) => a-b);
 const start = live ? 0 : times[0], end = live ? 10000 : times[times.length-1], full = end-start || 1;
 const slider=byId('pan');
-let dragging=false, locationTime=null, pointerTime=null, hover=null;
+let dragging=false, locationTime=null, pointerTime=null, hover=null, timeOffset=0;
 function makeTrack(canvas,points,gaps) {
   const values = points.map(p=>p[1]).filter(v=>v!==null);
   const bit = typeof values[0]==='boolean';
@@ -97,7 +99,7 @@ function makeTrack(canvas,points,gaps) {
 }
 const tracks = Array.from(document.querySelectorAll('canvas'),(canvas,i)=>makeTrack(canvas,data[i],JSON.parse(canvas.dataset.gaps)));
 let left=start, width=full;
-const fmt = t => Number(t.toFixed(6))+' ms';
+const fmt = t => continuous ? Number(((timeOffset+t)/1000).toFixed(3))+' s' : Number(t.toFixed(6))+' ms';
 let paintQueued=false;
 function render(){
   if(paintQueued) return;

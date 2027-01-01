@@ -46,11 +46,11 @@ export async function openWatchReplay(workspace: string | null) {
     const panel = vscode.window.createWebviewPanel('codesysAnywhere.watchReplay', title,
       vscode.ViewColumn.Active, { enableScripts: true, localResourceRoots: [], retainContextWhenHidden: true });
     let timer: ReturnType<typeof setTimeout> | undefined;
-    let start = 0;
+    let start = 0, pausedAt: number | undefined;
     // Wake for the next completed read, not for duplicate 100 ms snapshots.
     const tick = (initial = false) => {
       timer = undefined;
-      if (!panel.visible) return;
+      if (!panel.visible || pausedAt !== undefined) return;
       const playbackMs = initial ? 0 : performance.now() - start;
       const value = replay.at(playbackMs);
       void panel.webview.postMessage({ type: 'preview', value, playbackMs });
@@ -63,7 +63,20 @@ export async function openWatchReplay(workspace: string | null) {
       if (panel.visible && start && !timer) tick();
     });
     const listener = panel.webview.onDidReceiveMessage(message => {
+      if (message?.type === 'pause' && start && pausedAt === undefined) {
+        clearTimeout(timer);
+        timer = undefined;
+        pausedAt = Math.min(performance.now() - start, replay.full.capture.elapsedMs);
+        return;
+      }
+      if (message?.type === 'resume' && pausedAt !== undefined) {
+        start = performance.now() - pausedAt;
+        pausedAt = undefined;
+        tick();
+        return;
+      }
       if (message?.type !== 'ready' && message?.type !== 'replay') return;
+      pausedAt = undefined;
       clearTimeout(timer);
       start = performance.now();
       tick(true);

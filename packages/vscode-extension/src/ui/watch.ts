@@ -6,7 +6,7 @@ export function watchMarkup(names: string[], project = false, replay = false, fi
   return `<div class="watch">
     <div class="toolbar"><strong>SP15 · ${replay ? esc(file) : project ? t('Project Watch') : 'WatchSimulation'}</strong>
       <span class="badge">${t(replay ? 'Offline replay' : 'Read-only simulation')}</span>
-      <button id="hold" disabled aria-pressed="false">${t('Freeze display')}</button>
+      <button id="hold" disabled aria-pressed="false">${t(replay ? 'Pause replay' : 'Freeze display')}</button>
       ${continuous ? `<button id="history" disabled>${t('History')}</button>
         <button id="edit">${t('Edit signals')}</button>
         <button id="endSession" title="${t('Clear history and release Watch access without logging out')}">${t('End session')}</button>` : ''}
@@ -14,6 +14,7 @@ export function watchMarkup(names: string[], project = false, replay = false, fi
     </div>
     <progress ${continuous ? 'hidden' : ''} max="10000" value="0" aria-label="${t('Capture progress')}"></progress>
     <p id="status" role="status">${continuous ? t('Waiting for samples') : replay ? t('Offline replay') : t(project ? 'Run watch_project.py in the simulation IDE and select variables (up to 2 min).' : 'Waiting for arm_simulation.py in the running simulation (up to 2 min).')}</p>
+    ${continuous ? '<button id="reviewPause" hidden></button>' : ''}
     <table><thead><tr><th>${t('Plot')}</th><th>${t('Signal')}</th><th>${t('Value')}</th>
       <th>${t('Changes')}</th></tr></thead>
       <tbody>${names.map((name, i) => `<tr class="tone${i}">
@@ -61,7 +62,23 @@ if(continuous){
     api.postMessage({type:id});
   };
 }
-let pending, frozen=false, frameCount=0, missed=-1;
+let pending, frozen=false, frameCount=0, missed=-1, pausedRange=null, finished=false;
+function latestSlot(value){
+  const points=value.series[0].points;
+  // A slow read may extend into the next slot, which is still pending.
+  for(let i=points.length-1;i>=0;i--){
+    if(points[i].value!=null) return value.offset+Math.floor(points[i].timeMs/250)*250;
+  }
+  return value.offset;
+}
+function showPause(){
+  const button=byId('reviewPause');
+  button.hidden=!pausedRange || pausedRange.toMs<=pausedRange.fromMs+250;
+  if(!button.hidden) button.textContent=ui.review+' · '+pausedRange.fromMs/1000+' – '+pausedRange.toMs/1000+' s';
+}
+if(continuous) byId('reviewPause').onclick=()=>{
+  if(pausedRange) api.postMessage({type:'history',range:pausedRange});
+};
 const progress=document.querySelector('progress');
 const heads=Array.from(document.querySelectorAll('.head'));
 let playbackStart=0, animation=0;
@@ -85,6 +102,7 @@ function syncHead(){
 }
 function drawPreview(update) {
   const {series,capture}=update;
+  timeOffset=update.offset??0;
   frameCount=capture.receivedFrames;
   times=series[0].points.map(p=>p.timeMs);
   if(locationTime!=null && times.length) locationTime=times[nearestIndex(locationTime)];
@@ -121,12 +139,32 @@ byId('hold').onclick=()=>{
   frozen=!frozen;
   byId('hold').setAttribute('aria-pressed',String(frozen));
   byId('hold').textContent=frozen?ui.resume:ui.freeze;
-  if(!frozen && pending) {drawPreview(pending);syncHead()}
+  if(replay){
+    playbackStart=0;
+    api.postMessage({type:frozen?'pause':'resume'});
+  } else if(continuous && pending && !finished){
+    if(frozen){
+      const fromMs=latestSlot(pending);
+      pausedRange={fromMs,toMs:fromMs+250};
+      statusLine.textContent=ui.frozen+' · '+fromMs/1000+' s';
+    } else {
+      pausedRange.toMs=latestSlot(pending)+250;
+      locationTime=pointerTime=hover=null;
+      left=start;
+      width=full;
+      showStatus(pending);
+    }
+    showPause();
+  }
+  if(!replay && !frozen && pending) drawPreview(pending);
   document.querySelector('.watch').classList.toggle('frozen',frozen);
 };
 byId('cancel').onclick=()=>{
   if(replay){
-    if(frozen) byId('hold').click();
+    frozen=false;
+    byId('hold').setAttribute('aria-pressed','false');
+    byId('hold').textContent=ui.freeze;
+    document.querySelector('.watch').classList.toggle('frozen',false);
     frameCount=0;
     missed=-1;
     playbackStart=0;
@@ -137,25 +175,38 @@ byId('cancel').onclick=()=>{
   byId('cancel').disabled=true;
   api.postMessage({type:'cancel'});
 };
+function showStatus(value){
+  const c=value.capture;
+  statusLine.textContent=(continuous ? ((value.offset+c.elapsedMs)/1000).toFixed(1)+' s' :
+    (replay && c.endReason!=='running'?c.endReason+' · ':'')+c.elapsedMs+' / '+c.durationMs+' ms')+
+    ' · '+ui.frames+' '+c.receivedFrames+' · '+ui.missed+' '+c.missedSlots;
+}
 window.addEventListener('message',({data:m})=>{
   if(m.type==='preview'){
+    if(replay && frozen) return;
     if(continuous) byId('history').disabled=false;
     pending=m.value;
     const c=pending.capture;
+    if(continuous && frozen){
+      pausedRange.toMs=latestSlot(pending)+250;
+      showPause();
+      return;
+    }
     if(replay){
       if(m.playbackMs===0 || !playbackStart) playbackStart=performance.now()-m.playbackMs;
       syncHead();
     } else progress.value=c.elapsedMs;
-    byId('hold').disabled=false;
-    statusLine.textContent=pending.offset!==undefined ?
-      ((pending.offset+c.elapsedMs)/1000).toFixed(1)+' s · '+ui.frames+' '+c.receivedFrames+' · '+ui.missed+' '+c.missedSlots :
-      (replay && c.endReason!=='running'?c.endReason+' · ':'')+c.elapsedMs+' / '+c.durationMs+' ms · '+ui.frames+' '+c.receivedFrames+' · '+ui.missed+' '+c.missedSlots;
+    byId('hold').disabled=replay && c.endReason!=='running';
+    showStatus(pending);
     if(!frozen && (pending.offset!==undefined || frameCount!==c.receivedFrames || c.missedSlots!==missed || c.endReason!=='running')) {
       missed=c.missedSlots;
       drawPreview(pending);
     }
   } else if(m.type==='end'){
+    finished=true;
     if(continuous){
+      byId('reviewPause').hidden=true;
+      byId('hold').disabled=!frozen;
       if(m.ended) byId('endSession').disabled=byId('edit').disabled=true;
       byId('history').disabled=true;
     }

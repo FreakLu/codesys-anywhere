@@ -1,25 +1,28 @@
 import { writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import * as vscode from 'vscode';
-import { liveWatchSession } from '@codesys-anywhere/core';
+import { liveWatchSession, WatchRange } from '@codesys-anywhere/core';
 import { sampleChartHtml } from './ui/sampleChart';
 import { tr } from './ui/language';
 
 type WatchClient = Awaited<ReturnType<typeof liveWatchSession>>;
 
-async function reviewHistory(client: WatchClient, workspace: string, signal: AbortSignal) {
-  const duration = await vscode.window.showQuickPick([1, 5, 15, 30].map(minutes => ({
+async function reviewHistory(client: WatchClient, workspace: string, signal: AbortSignal, paused?: WatchRange) {
+  const duration = paused ? {seconds: 1800} : await vscode.window.showQuickPick([1, 5, 15, 30].map(minutes => ({
     label: minutes + ' min', seconds: minutes * 60,
   })), { title: tr('Watch history'), placeHolder: tr('Review recent samples while monitoring continues') });
   if (!duration || signal.aborted) return;
   const window = await vscode.window.withProgress({
     location: vscode.ProgressLocation.Window, title: tr('Loading Watch history…'),
-  }, () => client.history(duration.seconds, signal));
+  }, () => client.history(duration.seconds, signal, paused));
   if (signal.aborted) return;
-  const title = tr('Watch history');
+  if (paused && window.truncated)
+    void vscode.window.showWarningMessage(tr('Only the retained part of this interval is available.'));
+  const title = tr(paused ? 'Review pause' : 'Watch history');
   const view = vscode.window.createWebviewPanel('codesysAnywhere.watchHistory', title,
     vscode.ViewColumn.Active, { enableScripts: true, localResourceRoots: [] });
-  const range = window.startMs/1000 + ' – ' + window.endExclusiveMs/1000 + ' s';
+  const range = window.startMs/1000 + ' – ' + window.endExclusiveMs/1000 + ' s · ' +
+    tr('Missed') + ' ' + window.missedSlots;
   view.webview.onDidReceiveMessage(async event => {
     if (event?.type !== 'export') return;
     try {
@@ -110,8 +113,11 @@ export async function openLiveWatch(workspace: string | null, fromEditor = false
     panel.webview.onDidReceiveMessage(async event => {
       if (event?.type === 'history' && !loading) {
         loading = true;
-        try { await reviewHistory(client, workspace, controller.signal); }
-        catch (error) { report(error); }
+        try { await reviewHistory(client, workspace, controller.signal, event.range); }
+        catch (error) {
+          report(error instanceof Error && error.message === 'WATCH_HISTORY_EXPIRED'
+            ? tr('This interval has expired from Watch history.') : error);
+        }
         finally { loading = false; }
         return;
       }
