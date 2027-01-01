@@ -155,7 +155,9 @@ export class CodesysAgentToolService {
     const deployed = upgradeCodesysBridge(ws, { clientVersion: AGENT_TOOLS_VERSION });
 
     engine.gitStore.ensureGitRepo();
-    if (fresh) excludeWorkspaceRuntime(ws, args.projectFile || '');
+    if (fresh || fs.lstatSync(path.join(ws,'.git')).isDirectory()) {
+      excludeWorkspaceRuntime(ws, args.projectFile ?? existingConfig.projectFile, fresh);
+    }
     const config = engine.updateConfig(patch);
     const refreshedStatus = inspectBridgeStatus(ws, { clientVersion: AGENT_TOOLS_VERSION });
     const bridgeDeployment = {

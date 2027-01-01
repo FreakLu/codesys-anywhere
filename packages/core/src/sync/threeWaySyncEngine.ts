@@ -36,7 +36,7 @@ import {
 import { decodeNativeXml, parseNativeXmlSnapshot } from '../codec/nativeXmlCodec';
 import { GitBaselineStore } from '../git/gitBaselineStore';
 import { AgentTransport, FileQueueTransport } from '../transport/fileQueueTransport';
-import { localChild } from '../config/workspaceSetup';
+import { excludeWorkspaceRuntime, localChild } from '../config/workspaceSetup';
 import { PathMapper } from '../transport/pathMapper';
 import { DiagnosticMapper } from '../diagnostics/diagnosticMapper';
 import { WriteEchoGuard } from './writeEchoGuard';
@@ -751,6 +751,9 @@ export class ThreeWaySyncEngine {
       objectCount: Object.keys(objectsByGuid).length,
       note: 'Initial CODESYS Anywhere baseline',
     });
+    // An optional Git hygiene step must not interrupt a completed baseline transaction.
+    try { excludeWorkspaceRuntime(this.workspaceRoot, manifest.projectFile, false); }
+    catch { /* Read-only repositories and linked worktrees retain their own rules. */ }
 
     const nextState: EngineRuntimeState = {
       version: 1,

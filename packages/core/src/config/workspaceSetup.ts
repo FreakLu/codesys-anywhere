@@ -35,15 +35,25 @@ function appendRules(file: string, rules: string[]) {
     (old && !old.endsWith('\n') ? eol : '') + missing.join(eol) + eol);
 }
 
-// Existing workspaces opt in locally. Never assume a custom project folder is disposable.
-export function excludeWorkspaceRuntime(root: string, projectFile: string) {
+// Use literal, project-scoped sidecar names. Never let a configured path inject Git rules.
+function sidecarRules(projectFile: string): string[] {
+  const name = projectFile.replace(/\\/g, '/');
+  if (!/\.(project|library)$/i.test(name) || /[\x00-\x1f:*?[\]]/.test(name) ||
+      name.split('/').some(part => !part || part === '.' || part === '..')) return [];
+  const base = '/' + name.slice(0, name.lastIndexOf('.'));
+  return ['/' + name + '.~u', base + '-*.opt', base + '.*.bootinfo',
+    base + '.*.bootinfo_guids', base + '.*.compileinfo'];
+}
+
+export function excludeWorkspaceRuntime(root: string, projectFile: string, includeWorkingCopy = true) {
   const git = path.join(root, '.git');
   if (!fs.lstatSync(git).isDirectory()) throw new Error('Expected a local workspace repository.');
   const info = path.join(git, 'info');
   if (!fs.existsSync(info)) fs.mkdirSync(info);
   if (!fs.lstatSync(info).isDirectory()) throw new Error('Unsafe Git info directory.');
-  appendRules(path.join(info, 'exclude'), ignores.filter(rule =>
-    rule !== '/project/' || /^project[\\/][^\\/]+\.(project|library)$/i.test(projectFile)));
+  const rules = ignores.filter(rule =>
+    rule !== '/project/' || includeWorkingCopy && /^project[\\/][^\\/]+\.(project|library)$/i.test(projectFile));
+  appendRules(path.join(info, 'exclude'), [...rules, ...sidecarRules(projectFile)]);
 }
 
 export function checkDestination(root: string) {

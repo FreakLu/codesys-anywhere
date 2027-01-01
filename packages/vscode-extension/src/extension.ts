@@ -1173,7 +1173,13 @@ export function activate(context: vscode.ExtensionContext): void {
         refreshAllUi();
       },
     });
-    if (isWorkspaceConfigured()) scheduler.startReconnectMonitor();
+    if (isWorkspaceConfigured()) {
+      if (vscode.workspace.isTrusted && fs.existsSync(path.join(ws,'.git'))) {
+        try { excludeWorkspaceRuntime(ws, engine.getConfig().projectFile, false); }
+        catch (err) { output.appendLine('[Git] ' + String(err)); }
+      }
+      scheduler.startReconnectMonitor();
+    }
     refreshAllUi();
   };
 

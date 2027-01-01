@@ -64,6 +64,21 @@ it('adopts a folder with system files and preserves existing Git history and sta
   expect(git('rev-parse','HEAD')).toBe(head);
 });
 
+it('excludes only generated sidecars and runtime in an existing repository', () => {
+  const git = (...args:string[]) => execFileSync('git',args,{cwd:root,encoding:'utf8'});
+  git('init','-q');
+  fs.mkdirSync(path.join(root,'.codesys-anywhere'));
+  for (const name of ['.codesys-anywhere/heartbeat.json','Main.st','Demo.project','Demo.project.~u',
+    'Demo-User.opt','Demo.Device.simulation.compileinfo','Demo.Device.bootinfo_guids','Other-User.opt']) {
+    fs.writeFileSync(path.join(root,name),'');
+  }
+  excludeWorkspaceRuntime(root,'Demo.project',false);
+  excludeWorkspaceRuntime(root,'x\n/*.st\nDemo.project',false);
+  expect(git('ls-files','--others','--exclude-standard').trim().split('\n').sort())
+    .toEqual(['Demo.project','Main.st','Other-User.opt']);
+  expect(fs.existsSync(path.join(root,'.gitignore'))).toBe(false);
+});
+
 it.each(['src','project','.codesys-anywhere','.gitignore'])('protects reserved paths and links: %s', name => {
   const source = path.join(root,'A.project');
   fs.writeFileSync(source,'original');
