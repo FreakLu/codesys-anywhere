@@ -79,6 +79,7 @@ export function sampleChartHtml(file: string, series: Series[], gapMs: number,
   ${history ? historyScript : ''}
   ${live ? 'const ui=' + JSON.stringify({ freeze: tr(replay ? 'Pause replay' : 'Freeze display'),
     resume: tr(replay ? 'Resume replay' : continuous ? 'Back to live' : 'Resume display'),
+    openSource:tr('Open declaration'),enter:tr('Enter to add · Click the file to open'),empty:tr('No matching variables'),
     frozen: tr('Display frozen · sampling continues'), review: tr('Review pause'),
     range: tr('Range'), mean: tr('Mean'), valid: tr('Valid samples'), frames: tr('Frames'), missed: tr('Missed') }).replace(/</g, '\\u003c') + ';' + watchScript : ''}
   </script></body></html>`;

@@ -591,7 +591,12 @@ export function activate(context: vscode.ExtensionContext): void {
       runSession('disconnect')),
     vscode.commands.registerCommand('codesysAnywhere.endWatchSession', () => endWatchSession(getWorkspaceRoot())),
     vscode.commands.registerCommand('codesysAnywhere.liveWatch', () => openLiveWatch(getWorkspaceRoot())),
-    vscode.commands.registerCommand('codesysAnywhere.addToWatch', () => openLiveWatch(getWorkspaceRoot(), true)),
+    vscode.commands.registerCommand('codesysAnywhere.addToWatch', () => {
+      const hb=engine?.transport.getHeartbeat(3000);
+      if(!watchEnabled || !engine || !hb?.projectOpen || mismatch(engine,hb) || hb.plcOnline!==true || hb.simulationState!=='run')
+        return vscode.window.showWarningMessage(tr('Run the simulation to monitor variables.'));
+      return openLiveWatch(getWorkspaceRoot(), true);
+    }),
     vscode.commands.registerCommand('codesysAnywhere.watchReplay', () => openWatchReplay(getWorkspaceRoot())),
     vscode.commands.registerCommand('codesysAnywhere.projectWatch', () => openSimulationWatch(getWorkspaceRoot(), true)),
     vscode.commands.registerCommand('codesysAnywhere.simulationWatch', () => openSimulationWatch(getWorkspaceRoot())),
@@ -869,6 +874,12 @@ export function activate(context: vscode.ExtensionContext): void {
   }
 
   let shown:boolean|undefined;
+  let watchEnabled=false;
+  function enableEditorWatch(enabled:boolean) {
+    if(watchEnabled===enabled) return;
+    watchEnabled=enabled;
+    void vscode.commands.executeCommand('setContext','codesysAnywhere.canAddToWatch',enabled);
+  }
   let lastSeen:ThreeWaySyncEngine|undefined;
   let retry:ReturnType<typeof setTimeout>|undefined;
   let projectWait:ProjectWait|undefined;
@@ -883,6 +894,7 @@ export function activate(context: vscode.ExtensionContext): void {
       void vscode.commands.executeCommand('setContext','codesysAnywhere.configured',configured);
     }
     if (!ws || !engine || !configured) {
+      enableEditorWatch(false);
       syncStatusBar.hide();
       buildStatusBar.hide();
       treeProvider.refresh(isBackgroundPoll);
@@ -895,6 +907,7 @@ export function activate(context: vscode.ExtensionContext): void {
       engine.getSourceRoot();
       engine.getObjectMap();
     } catch {
+      enableEditorWatch(false);
       syncStatusBar.hide(); buildStatusBar.hide(); diagnostics.clear();
       telemetryProvider.refresh(); treeProvider.refresh(true);
       return;
@@ -936,6 +949,8 @@ export function activate(context: vscode.ExtensionContext): void {
     if(label && label!==activity?.label) output.appendLine('[CODESYS] ' + label);
     activity=label ? {label,since:activity?.since ?? projectWait?.since ?? now,
       pendingLink:waiting || checking || !!sessionAction,button} : undefined;
+    enableEditorWatch(!activity && !!engine.getConfig().projectFile && !!hb?.projectOpen && !mismatch(engine,hb) &&
+      hb.plcOnline===true && hb.simulationState==='run' && !!hb.capabilities?.includes('simulation_watch_v1'));
     frame={engine,state,hb,checking};
     try {
     const pills = formatStatusBarPills(configured, state, hb, engine.building, checking||waiting,mismatch(engine,hb));

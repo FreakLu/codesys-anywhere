@@ -1,7 +1,7 @@
 import { writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import * as vscode from 'vscode';
-import { FileQueueTransport, liveWatchSession, summarizeSamples, WatchConnectionError, WatchRange } from '@codesys-anywhere/core';
+import { editorCandidates, safeFile, searchWatchVariables, variableLine, WatchVariable, FileQueueTransport, liveWatchSession, summarizeSamples, WatchConnectionError, WatchRange } from '@codesys-anywhere/core';
 import { sampleChartHtml } from './ui/sampleChart';
 import { tr } from './ui/language';
 
@@ -167,34 +167,83 @@ async function prepareLiveWatch(workspace: string) {
   }
 }
 
-export async function openLiveWatch(workspace: string | null, fromEditor = false) {
+async function revealVariable(workspace:string, v:WatchVariable) {
+  if(!v.sourceFile) return;
+  const file=safeFile(workspace,v.sourceFile);
+  const doc=await vscode.workspace.openTextDocument(vscode.Uri.file(file));
+  const line=variableLine(doc.getText(),v.name.split('.').at(-1)!);
+  const selection=line ? doc.lineAt(line-1).range : undefined;
+  await vscode.window.showTextDocument(doc,{preview:true,selection});
+}
+
+function pickVariables(workspace:string, catalog:WatchVariable[], previous:string[]) {
+  const jump=new vscode.ThemeIcon('go-to-file');
+  const items=catalog.map(v=>({label:v.name,description:v.kind,detail:v.sourceFile || v.declaration,
+    buttons:v.sourceFile?[{iconPath:jump,tooltip:tr('Open declaration')}]:[],variable:v}));
+  return new Promise<string[]|undefined>(resolve=>{
+    const picker=vscode.window.createQuickPick<typeof items[number]>();
+    picker.title=tr('Live Watch');
+    picker.placeholder=tr('Search variables or paste a path · Space to select · Enter to monitor');
+    picker.canSelectMany=true;
+    picker.matchOnDescription=true;
+    picker.matchOnDetail=true;
+    picker.ignoreFocusOut=true;
+    picker.items=items;
+    picker.selectedItems=items.filter(item=>previous.includes(item.label));
+    picker.onDidTriggerItemButton(({item})=>void revealVariable(workspace,item.variable).catch(err=>vscode.window.showErrorMessage(String(err))));
+    picker.onDidAccept(()=>{
+      const names=new Set(picker.selectedItems.map(i=>i.label));
+      const typed=picker.value.trim().toLowerCase();
+      const exact=typed && catalog.find(v=>v.name.toLowerCase()===typed);
+      if(exact) names.add(exact.name);
+      else if(!names.size && picker.activeItems[0]) names.add(picker.activeItems[0].label);
+      if(!names.size || names.size>8) {
+        void vscode.window.showWarningMessage(tr('Select 1–8 simulation signals'));
+        return;
+      }
+      resolve([...names]);
+      picker.hide();
+    });
+    picker.onDidHide(()=>{resolve(undefined);picker.dispose()});
+    picker.show();
+  });
+}
+
+export async function openLiveWatch(workspace: string | null, fromEditor = false,
+  add?:{session:string;name:string}) {
   if (choosing) return;
   if (!workspace) return vscode.window.showInformationMessage(tr('Open a single workspace folder per window.'));
   if (!vscode.workspace.isTrusted) return vscode.window.showWarningMessage(tr('Simulation Watch requires a trusted workspace.'));
-  const editor = fromEditor ? vscode.window.activeTextEditor : undefined;
-  const range = editor && (editor.selection.isEmpty ?
-    editor.document.getWordRangeAtPosition(editor.selection.active) : editor.selection);
-  const word = range && editor?.document.getText(range).trim().toLowerCase();
+  const editor=fromEditor ? vscode.window.activeTextEditor : undefined;
+  const range=editor && (editor.selection.isEmpty ? editor.document.getWordRangeAtPosition(
+    editor.selection.active,/[a-zA-Z_]\w*(?:\.[a-zA-Z_]\w*)*/) : editor.selection);
+  const word=range && editor?.document.getText(range).trim();
+  const file=editor && path.relative(workspace,editor.document.uri.fsPath).split(path.sep).join('/');
+  if(fromEditor && (!word || !file || file.startsWith('..') || path.isAbsolute(file) || !/\.st$/i.test(file)))
+    return vscode.window.showWarningMessage(tr('Select a variable in a workspace ST file.'));
   choosing = true;
   try {
-    const client = await prepareLiveWatch(workspace);
+    const client = fromEditor || add ? await liveWatchSession(workspace,!add) : await prepareLiveWatch(workspace);
     if (!client) return;
     const previous = remembered.session === client.session ? remembered.names : [];
-    const matches = client.signals.filter(s => s.name.toLowerCase() === word ||
-      s.name.toLowerCase().split('.')[1] === word);
-    const items = client.signals.map(s => ({
-      label: s.name, description: s.kind,
-      picked: previous.includes(s.name) || (matches.length === 1 && matches[0] === s),
-      detail: matches.length > 1 && matches.includes(s) ? tr('Matches editor selection') : undefined,
-    }));
-    const choice = await vscode.window.showQuickPick(items.sort((a,b) =>
-      Number(!!b.detail) - Number(!!a.detail)), {
-      title: tr('Live Watch'), placeHolder: tr('Select 1–8 simulation signals'),
-      canPickMany: true, matchOnDescription: true, ignoreFocusOut: true,
-    });
-    if (!choice) return;
-    if (!choice.length || choice.length > 8) return vscode.window.showWarningMessage(tr('Select 1–8 simulation signals'));
-    const names = choice.map(item => item.label);
+    let requested:string[]|undefined;
+    if(add) {
+      if(add.session!==client.session || !client.signals.some(v=>v.name===add.name))
+        throw Error(tr('Watch session changed. Reopen Live Watch.'));
+      requested=[...new Set([...previous,add.name])];
+    } else if(word && file) {
+      const matches=editorCandidates(client.signals,word,file);
+      if(!matches.length) return vscode.window.showWarningMessage(tr('No readable instance matches this variable.')+' '+word);
+      const selected=matches.length===1 ? matches[0].name :
+        (await vscode.window.showQuickPick(matches.map(v=>({label:v.name,description:v.kind,detail:v.sourceFile})),
+          {title:tr('Choose a runtime instance'),matchOnDetail:true}))?.label;
+      if(!selected) return;
+      requested=[...new Set([...previous,selected])];
+    } else requested=await pickVariables(workspace,client.signals,previous);
+    if(!requested) return;
+    if(!requested.length || requested.length>8) return vscode.window.showWarningMessage(tr('Select 1–8 simulation signals'));
+    const names=requested;
+    const choice=names.map(name=>client.signals.find(v=>v.name===name)!);
     if (current && running && previous.length === names.length && names.every(n => previous.includes(n))) {
       current.reveal();
       return;
@@ -223,6 +272,24 @@ export async function openLiveWatch(workspace: string | null, fromEditor = false
       if (current === panel && !controller.signal.aborted) void vscode.window.showErrorMessage(String(error));
     };
     panel.webview.onDidReceiveMessage(async event => {
+      if (current!==panel || controller.signal.aborted) return;
+      if(event?.type==='lookup' && typeof event.query==='string' && event.query.length<=256) {
+        const hits=searchWatchVariables(client.signals,event.query);
+        await panel.webview.postMessage({type:'matches',query:event.query,total:hits.length,
+          items:hits.slice(0,30).map(v=>({...v,selected:names.includes(v.name)}))});
+        return;
+      }
+      if(event?.type==='exact' && typeof event.name==='string') {
+        const matches=editorCandidates(client.signals,event.name,'');
+        if(matches.length===1) return openLiveWatch(workspace,false,{session:client.session,name:matches[0].name});
+        return;
+      }
+      if(event?.type==='source' || event?.type==='add') {
+        const selected=client.signals.find(v=>v.name===event.name);
+        if(!selected) return;
+        if(event.type==='source') return revealVariable(workspace,selected).catch(report);
+        return openLiveWatch(workspace,false,{session:client.session,name:selected.name});
+      }
       if (event?.type === 'history' && !loading) {
         loading = true;
         try { await reviewHistory(client, workspace, controller.signal, event.range); }
@@ -263,7 +330,7 @@ export async function openLiveWatch(workspace: string | null, fromEditor = false
         .finally(() => { settings?.dispose(); if (current === panel) running = false; });
     });
     panel.webview.html = sampleChartHtml('', choice.map(s => ({
-      name: s.label, kind: s.description === 'BOOL' ? 'bool' : 'number', points: [],
+      name: s.name, kind: s.kind === 'BOOL' ? 'bool' : 'number', points: [],
     })), 375, undefined, true, true, false, true);
   } catch (error) {
     void vscode.window.showErrorMessage(String(error));

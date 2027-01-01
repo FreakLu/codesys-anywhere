@@ -337,6 +337,11 @@ function parse(file: string, text: string, object: string, hash: string): Unit {
   return { file, object, declarations, hits, issues: [...new Set(issues)], hash };
 }
 
+/** Resolve only the selected editor buffer, without scanning other project files. */
+export function variableLine(text:string, name:string) {
+  return parse('',text,'','').declarations.find(d=>upper(d.name)===upper(name))?.line;
+}
+
 export function indexSources(root: string, names: Map<string, string>) {
   const units: Unit[] = [];
   let totalHits = 0;

@@ -233,6 +233,7 @@
       },
       {
         "command": "codesysAnywhere.addToWatch",
+        "enablement": "codesysAnywhere.canAddToWatch && isWorkspaceTrusted",
         "title": "%codesysAnywhere.addToWatch%",
         "category": "CODESYS Anywhere"
       },
@@ -320,7 +321,7 @@
     ],
     "menus": {
       "editor/context": [
-        { "command": "codesysAnywhere.addToWatch", "when": "resourceExtname == .st", "group": "navigation@9" }
+        { "command": "codesysAnywhere.addToWatch", "when": "resourceExtname =~ /\\.st$/i && codesysAnywhere.canAddToWatch && isWorkspaceTrusted", "group": "navigation@9" }
       ],
       "view/title": [
         {
