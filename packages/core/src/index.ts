@@ -19,5 +19,6 @@ export {GitPaused, type GitPause, type StructureReview} from './git/worktreeGuar
 export * from './diagnostics/monitorSamples';
 export * from './diagnostics/simulation';
 export * from './diagnostics/watchVariables';
+export * from './diagnostics/watchDiagnosis';
 export * from './diagnostics/watchRecording';
 export * from './diagnostics/sampleEvidence';

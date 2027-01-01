@@ -6,6 +6,7 @@ import {
   summarizeLiveWatch,
   liveWatchSession,
   searchWatchVariables,
+  watchDiagnosis,
   sampleLiveWatch,
   beginWatchTask,
   watchTaskProgress,
@@ -29,6 +30,11 @@ const commands = [
   ['watch-signals', 'watch_signals',
     'Search simulation variables by instance path, leaf, IEC type or declaration file. Returns runtime names and mapped ST locations. Requires a running SP15 simulation in the connected IDE. Does not log in.',
     'query'],
+  ['watch-diagnose','watch_diagnose',
+    'Read-only simulation diagnosis. Choose ONE: query (instance or variable search), signals (1–8 comma-separated exact names), task (partial/final), or file (offline .capture.json). ' +
+    'For a new sample only: seconds 1–1800, default 10. Above 30 seconds returns a task immediately; call again with task. ' +
+    'Reports statistics, gaps, bounded edge intervals and possible write sites from saved ST. Simultaneous observations do not prove causality. No login or download.',
+    'query signals task file seconds'],
   ['watch-snapshot', 'watch_snapshot',
     'Read a fresh simultaneous SP15 simulation batch. Supply 1–8 comma-separated names from watch_signals. Reuses a shared Watch when active.',
     'signals!'],
@@ -190,7 +196,7 @@ export const analysisTools = commands.map(([command, suffix, description, option
     limit: { type: 'integer', minimum: 1, maximum: 100 },
     offset: { type: 'integer', minimum: 0 },
   };
-  if (command === 'watch-progress' || command === 'watch-cancel' || command === 'watch-sample' || command === 'watch-snapshot' || command === 'watch-history' || command === 'capture-simulation' || command === 'capture-project' || command === 'read-watch-capture') {
+  if (command === 'watch-diagnose' || command === 'watch-progress' || command === 'watch-cancel' || command === 'watch-sample' || command === 'watch-snapshot' || command === 'watch-history' || command === 'capture-simulation' || command === 'capture-project' || command === 'read-watch-capture') {
     delete properties.limit;
     delete properties.offset;
   }
@@ -273,6 +279,47 @@ export async function analyze(command: string, workspace: string, args: Record<s
       // A Watch-only workspace can lack a saved ST projection. Keep the observations usable.
       return { ...report, sourceReview: { status: 'unavailable', executionVerified: false, writers: [] } };
     }
+  }
+  if(command==='watch-diagnose') {
+    const choices=[args.file,args.task,args.signals,args.query].filter(x=>x!==undefined);
+    if(choices.length!==1 || ((args.file || args.task) && args.seconds!==undefined))
+      throw Error('Choose exactly one of signals, query, task or file. Only a new sample accepts seconds.');
+    function review(signals:Parameters<typeof watchDiagnosis>[0]) {
+      let units:ReturnType<typeof workspaceIndex>|undefined;
+      try {units=workspaceIndex(workspace);} catch { /* Keep observations without a saved ST projection. */ }
+      return watchDiagnosis(signals,units);
+    }
+    if(args.file) {
+      const file=String(args.file);
+      const saved=summarizeWatchCapture(readCaptureFile(workspace,file));
+      const signals=saved.signals.map(({events,...s})=>({...s,eventCount:events.length,recentEvents:events.slice(-12)}));
+      return {source:'saved Watch',file,capture:saved.capture,signals,diagnosis:review(signals)};
+    }
+    if(args.task) {
+      const result=await watchTaskResult(workspace,String(args.task));
+      return {...result,diagnosis:review(result.signals)};
+    }
+    let names:string[];
+    if(args.query!==undefined) {
+      const query=String(args.query).trim();
+      if(!query) throw Error('Specify an instance or variable');
+      const matches=searchWatchVariables((await liveWatchSession(workspace)).signals,query);
+      const exact=matches.find(v=>v.name.toLowerCase()===query.toLowerCase());
+      const subtree=matches.filter(v=>v.name.toLowerCase().startsWith(query.toLowerCase()+'.'));
+      const selected=exact?[exact]:subtree.length?subtree:matches;
+      if(!selected.length || selected.length>8) return {state:'selection-required',total:selected.length,
+        candidates:selected.slice(0,20).map(v=>v.name),next:'Refine query or pass 1–8 exact names as signals.'};
+      names=selected.map(v=>v.name);
+    } else names=String(args.signals).split(',').map(v=>v.trim());
+    const seconds=Number(args.seconds??10);
+    if(seconds>30) {
+      const task=await beginWatchTask(workspace,names,seconds);
+      return {...task,next:{tool:'codesys_watch_diagnose',arguments:{task:task.task}}};
+    }
+    const result=await sampleLiveWatch(workspace,names,seconds);
+    if(!('rows' in result) || !result.rows) throw Error('Expected a timed sample');
+    const {rows,...summary}=result;
+    return {...summary,diagnosis:review(result.signals)};
   }
   if (command === 'watch-progress' || command === 'watch-cancel')
     return watchTaskProgress(workspace, String(args.task), command === 'watch-cancel');

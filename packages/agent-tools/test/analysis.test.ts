@@ -82,6 +82,24 @@ it('prepares Watch only for an explicit request and reuses the resulting session
   } finally { clearInterval(timer); }
 });
 
+it('diagnoses fixed array members and FB writes without inventing edges across gaps',async()=>{
+  put('Main.st','PROGRAM Main\nVAR\n axes: ARRAY[1..2] OF Drive;\nEND_VAR');
+  put('Drive.st','FUNCTION_BLOCK Drive\nVAR_OUTPUT\n running : BOOL;\nEND_VAR\nrunning := FALSE;');
+  const dir=path.join(ws,'.codesys-anywhere','evidence');
+  fs.mkdirSync(dir,{recursive:true});
+  const file='drives.capture.json';
+  fs.writeFileSync(path.join(dir,file),JSON.stringify({format:'watch-v1',durationMs:1000,
+    signals:[1,2].map(n=>({name:'Main.axes['+n+'].running',kind:'BOOL'})),
+    rows:[[1,5,true,false],[251,5,false,true],[751,5,true,false]]}));
+  const {diagnosis}=await query('watch-diagnose',{file});
+  expect(diagnosis.edgeIntervals).toHaveLength(1);
+  expect(diagnosis.edgeIntervals[0].changes.map((x:any)=>x.kind)).toEqual(['falling','rising']);
+  expect(diagnosis.observations[1].source.writers[0]).toMatchObject({file:'Drive.st',line:5,instance:'Main.axes[2]'});
+  expect(diagnosis.observations[0].coverage).toBe('gaps');
+  await expect(query('watch-diagnose',{file,seconds:5})).rejects.toThrow('new sample');
+  await expect(query('watch-diagnose',{query:'Main',task:'id'})).rejects.toThrow('exactly one');
+});
+
 it('reports only summaries for a selected Watch recording and rejects a Watch-only grant', async () => {
   const meta = path.join(ws, '.codesys-anywhere');
   const evidence = path.join(meta, 'evidence');
