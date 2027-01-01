@@ -95,6 +95,25 @@ let current: vscode.WebviewPanel | undefined;
 let remembered = { session: '', names: [] as string[] };
 let released = Promise.resolve();
 
+// Closing the tab releases its subscription. Only this explicit command revokes IDE access.
+export async function endWatchSession(workspace: string | null) {
+  if (choosing) return;
+  if (!workspace) return vscode.window.showInformationMessage(tr('Open a single workspace folder per window.'));
+  if (!vscode.workspace.isTrusted) return vscode.window.showWarningMessage(tr('Simulation Watch requires a trusted workspace.'));
+  choosing = true;
+  try {
+    const client = await liveWatchSession(workspace);
+    current?.dispose();
+    await released;
+    await client.end();
+    void vscode.window.showInformationMessage(tr('Watch session ended'));
+  } catch (error) {
+    void vscode.window.showErrorMessage(String(error));
+  } finally {
+    choosing = false;
+  }
+}
+
 export async function openLiveWatch(workspace: string | null, fromEditor = false) {
   if (choosing) return;
   if (!workspace) return vscode.window.showInformationMessage(tr('Open a single workspace folder per window.'));
@@ -145,7 +164,7 @@ export async function openLiveWatch(workspace: string | null, fromEditor = false
       if (current === panel) current = undefined;
     });
     panel.onDidChangeViewState(() => { if (last) send(last); });
-    let loading = false, ended = false;
+    let loading = false;
     const report = (error: unknown) => {
       if (current === panel && !controller.signal.aborted) void vscode.window.showErrorMessage(String(error));
     };
@@ -160,17 +179,7 @@ export async function openLiveWatch(workspace: string | null, fromEditor = false
         finally { loading = false; }
         return;
       }
-      if (event?.type === 'endSession' && !ended) {
-        try {
-          await client.end();
-          ended = true;
-          controller.abort();
-          send({type: 'end', ended: true, text: tr('Watch session ended')});
-        } catch (error) { void vscode.window.showErrorMessage(String(error)); }
-        return;
-      }
       if (event?.type === 'edit') return openLiveWatch(workspace);
-      if (event?.type === 'cancel') controller.abort();
       if (event?.type !== 'ready' || started) return;
       started = true;
       // Apply the user preference only to this subscription. Serialize rapid settings changes.
@@ -193,9 +202,9 @@ export async function openLiveWatch(workspace: string | null, fromEditor = false
         });
         return syncSharing();
       })
-        .then(() => send({ type: 'end', text: tr(ended ? 'Watch session ended' : 'Watch stopped') }))
+        .then(() => send({ type: 'end', text: tr('Watch stopped') }))
         .catch(error => send({ type: 'end', failed: !controller.signal.aborted,
-          text: ended ? tr('Watch session ended') : controller.signal.aborted ? tr('Watch stopped') : String(error) }))
+          text: controller.signal.aborted ? tr('Watch stopped') : String(error) }))
         .finally(() => { settings?.dispose(); if (current === panel) running = false; });
     });
     panel.webview.html = sampleChartHtml('', choice.map(s => ({

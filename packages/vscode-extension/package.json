@@ -212,6 +212,11 @@
         "category": "CODESYS Anywhere"
       },
       {
+        "command": "codesysAnywhere.endWatchSession",
+        "title": "%codesysAnywhere.endWatchSession%",
+        "category": "CODESYS Anywhere"
+      },
+      {
         "command": "codesysAnywhere.addToWatch",
         "title": "%codesysAnywhere.addToWatch%",
         "category": "CODESYS Anywhere"

@@ -8,9 +8,8 @@ export function watchMarkup(names: string[], project = false, replay = false, fi
       <span class="badge">${t(replay ? 'Offline replay' : 'Read-only simulation')}</span>
       <button id="hold" disabled aria-pressed="false">${t(replay ? 'Pause replay' : 'Freeze display')}</button>
       ${continuous ? `<button id="history" disabled>${t('History')}</button>
-        <button id="edit">${t('Edit signals')}</button>
-        <button id="endSession" title="${t('Clear history and release Watch access without logging out')}">${t('End session')}</button>` : ''}
-      <button id="cancel">${t(continuous ? 'Stop Watch' : replay ? 'Replay again' : 'Cancel capture')}</button>
+        <button id="edit">${t('Edit signals')}</button>` :
+        `<button id="cancel">${t(replay ? 'Replay again' : 'Cancel capture')}</button>`}
     </div>
     <progress ${continuous ? 'hidden' : ''} max="10000" value="0" aria-label="${t('Capture progress')}"></progress>
     <p id="status" role="status">${continuous ? t('Waiting for samples') : replay ? t('Offline replay') : t(project ? 'Run watch_project.py in the simulation IDE and select variables (up to 2 min).' : 'Waiting for arm_simulation.py in the running simulation (up to 2 min).')}</p>
@@ -58,7 +57,7 @@ const api=acquireVsCodeApi();
 const rows=Array.from(document.querySelectorAll('.watch tbody tr'));
 const statusLine=byId('status');
 if(continuous){
-  for(const id of ['edit','history','endSession']) byId(id).onclick=()=>{
+  for(const id of ['edit','history']) byId(id).onclick=()=>{
     api.postMessage({type:id});
   };
 }
@@ -159,7 +158,7 @@ byId('hold').onclick=()=>{
   if(!replay && !frozen && pending) drawPreview(pending);
   document.querySelector('.watch').classList.toggle('frozen',frozen);
 };
-byId('cancel').onclick=()=>{
+if(!continuous) byId('cancel').onclick=()=>{
   if(replay){
     frozen=false;
     byId('hold').setAttribute('aria-pressed','false');
@@ -207,10 +206,8 @@ window.addEventListener('message',({data:m})=>{
     if(continuous){
       byId('reviewPause').hidden=true;
       byId('hold').disabled=!frozen;
-      if(m.ended) byId('endSession').disabled=byId('edit').disabled=true;
       byId('history').disabled=true;
-    }
-    byId('cancel').disabled=true;
+    } else byId('cancel').disabled=true;
     statusLine.classList.toggle('error',m.failed);
     statusLine.textContent=m.text;
   }
