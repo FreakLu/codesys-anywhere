@@ -53,6 +53,20 @@ class TestWatchSymbols(unittest.TestCase):
         app.children.append(obj)
         self.assertEqual(discover(app), [])
 
+    def test_nested_instances_keep_their_declaration_chain(self):
+        from types import SimpleNamespace as Obj
+        def node(name, source, children=()):
+            return Obj(type=POU, guid=name, get_name=lambda: name, get_children=lambda deep: children,
+                       textual_declaration=Obj(text=source))
+        leaf = node("Drive", "FUNCTION_BLOCK Drive VAR_OUTPUT speed: REAL; END_VAR")
+        motor = node("Motor", "FUNCTION_BLOCK Motor VAR axis: Drive; loop: Motor; END_VAR")
+        main = node("Main", "PROGRAM Main VAR first, second: Motor; END_VAR")
+        app = node("app", "", [main, motor, leaf])
+        found = discover(app)
+        self.assertEqual([s.name for s in found], ["Main.first.axis.speed", "Main.second.axis.speed"])
+        self.assertEqual(found[0].chain, (main, motor, leaf))
+        self.assertEqual(discover(node("app", "", [main, motor, leaf, leaf])), [])
+
     def test_signed_unsigned_and_invalid(self):
         self.assertEqual(parse_scalar("-123", "DINT"), -123)
         self.assertEqual(parse_scalar("WORD#16#FF_00", "WORD"), 65280)

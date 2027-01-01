@@ -5,6 +5,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { evaluateHeartbeatProtocol } from '../config/bridgeProtocol';
 import { FileQueueTransport } from '../transport/fileQueueTransport';
 import { captureSamples, summarizeCapture, summarizeSamples } from './monitorSamples';
+import { watchVariables } from './watchVariables';
 import { safeSourceRoot } from './sourceIndex';
 
 export const simulationSignals = ['Main.caSimEnable', 'Main.caSimCounter', 'Main.caSimWave', 'Main.caSimFault', 'Main.caSimOutput'] as const;
@@ -22,7 +23,7 @@ export function watchSignals(input: unknown): WatchSignal[] {
   return input.map(item => {
     const { name, kind } = item ?? {};
     if (typeof name !== 'string' || name.length > 256 ||
-        !/^[A-Za-z_]\w*\.[A-Za-z_]\w*$/.test(name) || seen.has(name.toLowerCase()) ||
+        !/^[A-Za-z_]\w*(?:\.[A-Za-z_]\w*){1,8}$/.test(name) || seen.has(name.toLowerCase()) ||
         typeof kind !== 'string' || !/^(BOOL|U?[SD]?INT|L?REAL|BYTE|D?WORD)$/.test(kind))
       throw Error('Invalid Watch signal or type');
     seen.add(name.toLowerCase());
@@ -532,7 +533,8 @@ export async function liveWatchSession(workspace: string, prepare = true) {
   const { queue, session } = prepare ? await connectWatch(workspace) : residentTransport(workspace);
   const reply = await queue.sendRequest<{ signals: unknown }>('watch_catalog', { session }, 3000);
   if (!reply.ok || !Array.isArray(reply.data?.signals)) throw Error(reply.code || 'Watch catalog unavailable');
-  const signals = reply.data.signals.map(item => watchSignals([item])[0]);
+  const signals = watchVariables(workspace, reply.data.signals.map(item => watchSignals([item])[0]),
+    reply.data.signals.map(item=>item.ownerGuid));
   const catalog = new Map(signals.map(item => [item.name, item]));
   if (!signals.length || catalog.size !== signals.length) throw Error('Invalid Watch catalog');
   let active: string | undefined;

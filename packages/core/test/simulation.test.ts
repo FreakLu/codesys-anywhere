@@ -1,5 +1,14 @@
 import { expect, it } from 'vitest';
-import { simulationPreview, simulationSignals } from '../src';
+import { simulationPreview, simulationSignals, watchSignals, searchWatchVariables, editorCandidates } from '../src';
+
+it('resolves instance paths and ranks searches without accepting expressions',()=>{
+  const vars=['Motor1','Motor2'].map(name=>({name:'Main.'+name+'.Speed',kind:'REAL',sourceFile:'src/Drive.st'}));
+  expect(watchSignals(vars)[0].name).toBe('Main.Motor1.Speed');
+  expect(()=>watchSignals([{...vars[0],name:'Main.Motor1.Speed()'}])).toThrow();
+  expect(searchWatchVariables(vars,'motor2. drive.st')).toEqual([vars[1]]);
+  expect(editorCandidates(vars,'Speed','src/Drive.st')).toEqual(vars);
+  expect(editorCandidates(vars,'Motor1.speed','src/Main.st')).toEqual([vars[0]]);
+});
 
 it('keeps skipped slots visible without inventing fault transitions', () => {
   const frame = (slot: number) => ({

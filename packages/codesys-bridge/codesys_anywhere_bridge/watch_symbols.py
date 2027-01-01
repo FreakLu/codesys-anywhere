@@ -8,7 +8,7 @@ from .read_grant import _require, _text
 from .xml_compat import normalize_guid, ZERO_GUID
 
 POU = "6f9dac99-8de1-4efc-8465-68ac443b7d08"
-Signal = namedtuple("Signal", "name kind owner")
+Signal = namedtuple("Signal", "name kind owner chain")
 LIMITS = {"SINT": (-128, 127), "INT": (-32768, 32767), "DINT": (-2147483648, 2147483647),
           "USINT": (0, 255), "UINT": (0, 65535), "UDINT": (0, 4294967295),
           "BYTE": (0, 255), "WORD": (0, 65535), "DWORD": (0, 4294967295)}
@@ -36,60 +36,98 @@ def _clean(text):
     return clean.strip()
 
 
-def fields(owner, type_id, text):
-    """Reject conditional or ambiguous sources. Only whole, direct declarations qualify."""
+def _declarations(owner, type_id, text):
+    """Only whole data declarations, never calls, properties or references."""
     if not _OWNER.match(owner) or len(text) > 256000:
-        return []
+        return None
     text = _clean(text)
+    if not text:
+        return None
     if type_id == POU:
-        header = re.match(r"PROGRAM\s+(" + _IDENT + r")\b", text, re.I)
-        if not header or header.group(1).lower() != owner.lower():
-            return []
+        header = re.match(r"(PROGRAM|FUNCTION_BLOCK)\s+(" + _IDENT + r")\b", text, re.I)
+        if not header or header.group(2).lower() != owner.lower():
+            return None
+        category = header.group(1).upper()
         text = text[header.end():].strip()
         allowed = ("VAR", "VAR_INPUT", "VAR_OUTPUT")
     elif TYPE_GUID_TO_KIND.get(type_id) == "GVL":
-        allowed = ("VAR_GLOBAL",)
+        category, allowed = "GVL", ("VAR_GLOBAL",)
     else:
-        return []
+        return None
     offset, found = 0, []
     while offset < len(text):
         block = _BLOCK.match(text, offset)
         if not block:
-            return []
+            return None
         offset = block.end()
         if block.group(1).upper() not in allowed:
             continue
         body = re.sub(r"^\s*(?:RETAIN|PERSISTENT|NON_RETAIN|CONSTANT)\b", "", block.group(2), flags=re.I)
         for statement in body.split(";")[:-1]:
             field = _FIELD.match(statement)
-            if not field:
-                continue
-            kind = field.group(2).upper()
-            if kind in LIMITS or kind in ("BOOL", "REAL", "LREAL"):
-                found.extend((owner + "." + n.strip(), kind) for n in field.group(1).split(","))
-    return found
+            if field:
+                found.extend((n.strip(), field.group(2).upper()) for n in field.group(1).split(","))
+    return category, found
+
+
+def _scalar(kind):
+    return kind in LIMITS or kind in ("BOOL", "REAL", "LREAL")
+
+
+def fields(owner, type_id, text):
+    parsed = _declarations(owner, type_id, text)
+    if not parsed or parsed[0] == "FUNCTION_BLOCK":
+        return []
+    return [(owner + "." + n, kind) for n, kind in parsed[1] if _scalar(kind)]
 
 
 def discover(app):
-    owners, signals = {}, {}
+    # Resolve FB types from the active application only. Ambiguous owners,
+    # shadowed children and unsupported declarations never become read paths.
+    types = {}
     for obj in app.get_children(True):
         type_id = normalize_guid(obj.type)
         if type_id != POU and TYPE_GUID_TO_KIND.get(type_id) != "GVL":
             continue
         name = obj.get_name()
-        owners[name.lower()] = owners.get(name.lower(), 0) + 1
-        if normalize_guid(obj.guid) == ZERO_GUID:
+        key = name.upper()
+        if key in types or normalize_guid(obj.guid) == ZERO_GUID:
+            types[key] = None
             continue
-        members = fields(name, type_id, obj.textual_declaration.text)
-        if not members:
+        parsed = _declarations(name, type_id, obj.textual_declaration.text)
+        if not parsed:
+            types[key] = None
             continue
-        children = set(c.get_name().lower() for c in obj.get_children(False))
-        for path, kind in members:
-            key = path.lower()
-            if len(path) <= 256 and key.split(".")[1] not in children:
-                signals[key] = None if key in signals else Signal(path, kind, obj)
-    return sorted((s for key, s in signals.items() if s and owners[key.split(".")[0]] == 1),
-                  key=lambda s: s.name.lower())
+        blocked = set(c.get_name().upper() for c in obj.get_children(False))
+        members = {}
+        for field, kind in parsed[1]:
+            token = field.upper()
+            members[token] = None if token in members or token in blocked else (field, kind)
+        types[key] = (obj, parsed[0], [m for m in members.values() if m])
+
+    signals = []
+    visits = [0]
+
+    def expand(prefix, node, chain):
+        obj, category, members = node
+        chain = chain + (obj,)
+        for field, kind in members:
+            visits[0] += 1
+            _require(visits[0] <= 100000, "WATCH_CATALOG_LIMIT")
+            path = prefix + "." + field
+            if len(path) > 256:
+                continue
+            if _scalar(kind):
+                signals.append(Signal(path, kind, obj, chain))
+            else:
+                target = types.get(kind)
+                if target and target[1] == "FUNCTION_BLOCK" and len(chain) < 8 and target[0] not in chain:
+                    expand(path, target, chain)
+
+    for node in types.values():
+        if node and node[1] in ("PROGRAM", "GVL"):
+            expand(node[0].get_name(), node, ())
+    return sorted(signals, key=lambda s: s.name.lower())
 
 
 def parse_scalar(raw, kind):

@@ -80,12 +80,14 @@ class SimulationReader(object):
 
     def bind(self, selected):
         self._check_session()
-        current = dict((i.name, (i.kind, normalize_guid(i.owner.guid))) for i in discover(self.app))
-        _require(all(current.get(i.name) == (i.kind, normalize_guid(i.owner.guid))
+        def signature(item):
+            return item.kind, tuple(normalize_guid(o.guid) for o in item.chain)
+        current = dict((i.name, i) for i in discover(self.app))
+        _require(all(i.name in current and signature(current[i.name]) == signature(i)
                      for i in selected), "DECLARATION_CHANGED")
-        self.selected = tuple(selected)
+        self.selected = tuple(current[i.name] for i in selected)
         self.names = tuple(item.name for item in selected)
-        self.owners = dict((normalize_guid(i.owner.guid), i.owner) for i in selected)
+        self.owners = dict((normalize_guid(o.guid), o) for i in self.selected for o in i.chain)
         self.program = self._program_stamp()
 
     def _program_stamp(self):

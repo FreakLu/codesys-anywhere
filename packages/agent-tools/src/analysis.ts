@@ -5,6 +5,7 @@ import {
   summarizeWatchCapture,
   summarizeLiveWatch,
   liveWatchSession,
+  searchWatchVariables,
   sampleLiveWatch,
   beginWatchTask,
   watchTaskProgress,
@@ -26,7 +27,7 @@ import {
 
 const commands = [
   ['watch-signals', 'watch_signals',
-    'List available simulation scalar names and IEC types. Requires a running SP15 simulation in the connected IDE. Does not log in.',
+    'Search simulation variables by instance path, leaf, IEC type or declaration file. Returns runtime names and mapped ST locations. Requires a running SP15 simulation in the connected IDE. Does not log in.',
     'query'],
   ['watch-snapshot', 'watch_snapshot',
     'Read a fresh simultaneous SP15 simulation batch. Supply 1–8 comma-separated names from watch_signals. Reuses a shared Watch when active.',
@@ -312,8 +313,8 @@ export async function analyze(command: string, workspace: string, args: Record<s
   const query = String(args.query ?? '').toLowerCase(),
     file = String(args.file ?? '');
   const capturedAt = new Date().toISOString();
-  function page(rows: unknown[], source: string, details: object = {}) {
-    const found = query ? rows.filter((row) => JSON.stringify(row).toLowerCase().includes(query)) : rows;
+  function page(rows: unknown[], source: string, details: object = {}, filtered=false) {
+    const found = query && !filtered ? rows.filter((row) => JSON.stringify(row).toLowerCase().includes(query)) : rows;
     const items: unknown[] = [];
     let size = 0;
     for (const item of found.slice(offset, offset + limit)) {
@@ -334,7 +335,7 @@ export async function analyze(command: string, workspace: string, args: Record<s
     };
   }
   if (command === 'watch-signals')
-    return page((await liveWatchSession(workspace)).signals, 'SP15 simulation scalar declarations');
+    return page(searchWatchVariables((await liveWatchSession(workspace)).signals,query), 'SP15 simulation scalar declarations', {}, true);
   if (command === 'summarize-samples') {
     const review = () => args.scope ?
       { sourceReview: sampleWriters(workspace, String(args.variable), String(args.scope)) } : {};

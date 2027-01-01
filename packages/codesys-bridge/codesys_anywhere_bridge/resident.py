@@ -240,7 +240,9 @@ class ResidentJob(object):
             return {}
         if action == "watch_catalog":
             self.reader.check_session()
-            return dict(signals=[dict(name=i.name, kind=i.kind) for i in self.reader.catalog])
+            return dict(signals=[dict(name=i.name, kind=i.kind,
+                                      ownerGuid=str(getattr(getattr(i, "owner", None), "guid", "")).strip("{}").lower())
+                                 for i in self.reader.catalog])
         if action == "watch_subscribe":
             _require(not self.stream, "WATCH_BUSY")
             self.subscribe(self.selection(params))
