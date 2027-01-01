@@ -1,5 +1,7 @@
 import json
 import os
+from pathlib import Path
+import runpy
 import sys
 import tempfile
 import unittest
@@ -43,6 +45,23 @@ class TestSimulationSession(unittest.TestCase):
 
     def prepare(self, mode):
         return self.session.prepare(dict(self.params, mode=mode))
+
+    def test_daemon_reload_uses_selected_workspace_after_switching_back(self):
+        entry = Path(__file__).resolve().parents[1] / "scripts" / "codesys_anywhere_daemon.py"
+        host = NS(projects=object(), system=[])
+        with patch.dict(sys.modules, scriptengine=host), patch.object(sys, "path", list(sys.path)):
+            for name in ("A", "B", "A"):
+                folder = Path(self.agent.workspace_root, name, ".codesys-anywhere", "bridge")
+                module = folder / "codesys_anywhere_bridge"
+                module.mkdir(parents=True, exist_ok=True)
+                (module / "__init__.py").touch()
+                (module / "daemon_runner.py").write_text(
+                    "def start_codesys_ui_daemon(**kw): kw['system_api'].append(%r)" % name)
+                script = folder / entry.name
+                script.write_bytes(entry.read_bytes())
+                runpy.run_path(str(script))
+            self.assertEqual(host.system, ["A", "B", "A"])
+            self.assertEqual(sys.path.count(str(folder)), 1)
 
     def test_connect_opens_before_prime_and_refreshes_heartbeat_before_reply(self):
         agent = self.agent

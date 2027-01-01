@@ -12,8 +12,11 @@ import os
 import sys
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
-if SCRIPT_DIR not in sys.path:
-    sys.path.insert(0, SCRIPT_DIR)
+# A reused IDE can return to workspace A after loading B. Clearing the
+# module cache alone would still import B first if A remained behind it.
+if SCRIPT_DIR in sys.path:
+    sys.path.remove(SCRIPT_DIR)
+sys.path.insert(0, SCRIPT_DIR)
 
 # Default workspace root when deployed at <workspace>/.codesys-anywhere/bridge/codesys_anywhere_daemon.py
 WORKSPACE_ROOT = os.environ.get(
