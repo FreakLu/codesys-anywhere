@@ -92,7 +92,7 @@ class OnlineAccess(object):
 
     def __init__(self, agent, state):
         self.agent, self.state = agent, state
-        self.form = self.owner = None
+        self.form = self.owner = self.watch = None
         self.tickets = {}
         self.pending_until = self.retry_after = 0
         self.query, self.contract = _bind_sp15_applications()
@@ -139,17 +139,25 @@ class OnlineAccess(object):
                  "IDENTITY_UNVERIFIED")
         return current, int(get("ApplicationSessionId"))
 
-    def _owned(self, current):
-        if not self.owner or not current:
+    @staticmethod
+    def _same_login(current, pinned):
+        if not current or not pinned:
             return False
         from System import Object
-        return Object.ReferenceEquals(current[0], self.owner[0]) and current[1] == self.owner[1]
+        return Object.ReferenceEquals(current[0], pinned[0]) and current[1] == pinned[1]
+
+    def _owned(self, current):
+        return self._same_login(current, self.owner)
 
     def summary(self):
         app = self.verify()
         current = self._native()
         if not self._owned(current):
             self.owner = None
+        # External logout and relogin may fit between two heartbeats. A
+        # recycled numeric session ID does not make the old reader current.
+        if self.watch and not self._same_login(current, self.watch):
+            self._stop_reader()
         approved = self.approved()
         status = "offline"
         if current:
@@ -181,8 +189,26 @@ class OnlineAccess(object):
     def check_read(self):
         app = self.verify()
         _require(self.approved(), "LOCAL_APPROVAL_REQUIRED")
-        _require(self._native() and app.is_uptodate is True and
+        current = self._native()
+        _require(current and app.is_uptodate is True and
                  str(self.handle.application_state).lower() == "run", "PROGRAM_NOT_RUNNING_OR_STALE")
+        return current
+
+    def launch_device_watch(self, launch):
+        current = self.check_read()
+        result = launch()
+        try:
+            _require(self._same_login(self.check_read(), current), "IDENTITY_CHANGED")
+            self.watch = (current[0], current[1], result["session"])
+        except Exception:
+            self._stop_reader()
+            raise
+        return result
+
+    def watch_session(self, logged_in, status):
+        if self.watch and (logged_in is not True or not status.get("readable")):
+            self._stop_reader()
+        return self.watch[2] if self.watch else None
 
     def _request(self):
         if self.approved() or self.form is not None:
@@ -244,6 +270,7 @@ class OnlineAccess(object):
             raise
 
     def _stop_reader(self):
+        self.watch = None
         stop = self.state.pop("stop_watch", None)
         if stop:
             stop()

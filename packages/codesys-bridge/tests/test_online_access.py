@@ -205,6 +205,41 @@ class AccessTest(unittest.TestCase):
         self.attach()
         self.assertIsNone(self.agent.build_status_payload()["watchSession"])
 
+    def test_fast_external_relogin_retires_reader_even_if_session_id_is_reused(self):
+        self.agent.use_sp15_manager = True
+        self.agent._login_count = lambda: len(self.apps)
+        self.project.xml_format = "sp15_lines"
+        self.approve()
+        self.attach()
+        self.agent.watch_launcher = lambda: {"session": "device-session"}
+        self.agent._launch_watch()
+        stop = self.service.state["stop_watch"] = Mock()
+        self.detach()
+        self.attach()
+        status = self.agent.build_status_payload()
+        self.assertTrue(status["onlineAccess"]["readable"])
+        self.assertIsNone(status["watchSession"])
+        stop.assert_called_once_with()
+        self.handle.logout.assert_not_called()
+        self.agent.watch_launcher = lambda: {"session": "new-session"}
+        self.agent._launch_watch()
+        self.assertEqual(self.agent.build_status_payload()["watchSession"], "new-session")
+
+    def test_relogin_during_watch_launch_cannot_publish_old_reader(self):
+        self.approve()
+        self.attach()
+        stop = self.service.state["stop_watch"] = Mock()
+        def launch():
+            self.detach()
+            self.attach()
+            return {"session": "stale"}
+        self.agent.watch_launcher = launch
+        with self.assertRaisesRegex(AgentError, "IDENTITY_CHANGED"):
+            self.agent._launch_watch()
+        stop.assert_called_once_with()
+        self.assertIsNone(self.service.watch)
+        self.handle.logout.assert_not_called()
+
     def test_device_errors_do_not_send_operators_to_simulation(self):
         self.project.dirty = True
         self.assertEqual(self.service.heartbeat()["issue"], "SAVE_PROJECT_FIRST")

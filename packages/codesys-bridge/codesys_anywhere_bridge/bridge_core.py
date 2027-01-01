@@ -366,7 +366,6 @@ class CodesysBridge(object):
         self.opening_project = False
         self.watch_launcher = None
         self.watch_ticket = None
-        self.last_device_watch = None
         self.watch_issue = None
         self._login_count = None
         self.system = system_api
@@ -555,8 +554,7 @@ class CodesysBridge(object):
         stamp = self._save_stamp(project)
         activity = "opening" if self.opening_project else "libraries" if project is not None and self._loading_libraries() else None
         access = self.online_access.heartbeat() if self.online_access else None
-        if logged_in is False or not access or not access.get("readable"):
-            self.last_device_watch = None
+        watch_session = self.online_access.watch_session(logged_in, access) if self.online_access else None
         return {
             "onlineAccess": access,
             "onlineIssue": ("ONLINE_RELOAD_REQUIRED" if project is not None and self.online_issue == "NO_PROJECT_OPEN"
@@ -570,7 +568,7 @@ class CodesysBridge(object):
                             (["online_session_v1", "online_watch_v1"] if self.online_access else []) + \
                             (["simulation_session_v1"] if self.simulation_session else []),
             "watchTicket": self.watch_ticket,
-            "watchSession": self.last_device_watch if logged_in is True else None,
+            "watchSession": watch_session,
             "watchIssue": self.watch_issue,
             "projectActivity": activity,
             "simulationState": self.simulation_session.display_state(project, stamp, logged_in) if self.simulation_session else None,
@@ -726,12 +724,9 @@ class CodesysBridge(object):
         self.watch_issue = None
         try:
             self._require_open_project()
-            result = self.watch_launcher()
-            # Pair the device reader and the IDE that actually prepared it.
-            # A stale heartbeat from another IDE must never select the target.
             if self.online_access and self.online_access.device:
-                self.last_device_watch = result["session"]
-            return result
+                return self.online_access.launch_device_watch(self.watch_launcher)
+            return self.watch_launcher()
         except AgentError as err:
             self.watch_issue = err.code
             raise
