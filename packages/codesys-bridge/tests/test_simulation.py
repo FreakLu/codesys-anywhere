@@ -60,6 +60,11 @@ class TestSimulation(unittest.TestCase):
         with self.assertRaises(AgentError):
             other.request("capture_simulation", {"arm": other.arm})
 
+    def test_localized_message_is_not_a_sample(self):
+        with self.assertRaises(AgentError) as error:
+            _scalar(u"\u672a\u77e5", 2)
+        self.assertEqual(error.exception.code, "NON_ASCII_SAMPLE")
+
     def test_scalar(self):
         self.assertIs(_scalar("BOOL#FALSE", 0), False)
         self.assertEqual(_scalar("REAL#1.5", 2), 1.5)

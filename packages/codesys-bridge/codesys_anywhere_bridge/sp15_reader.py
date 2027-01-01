@@ -5,7 +5,7 @@ import os
 import uuid
 
 from .bridge_core import _bind_sp15_applications
-from .read_grant import Identity, Observation, _require
+from .read_grant import Identity, Observation, _require, _text
 from .xml_compat import normalize_guid
 
 NAMES = ("Main.caSimEnable", "Main.caSimCounter", "Main.caSimWave",
@@ -21,7 +21,11 @@ def _digest(text):
 
 
 def _scalar(raw, index):
-    value = str(raw).strip().upper()
+    # SP15 supplies Unicode strings. Never coerce localized diagnostics to
+    # IronPython's default byte encoding or treat them as values.
+    _require(isinstance(raw, _text), "INVALID_SAMPLE")
+    value = raw.strip().upper()
+    _require(all(ord(ch) < 128 for ch in value), "NON_ASCII_SAMPLE")
     expected = ("BOOL", "DINT", "REAL", "BOOL", "BOOL")[index]
     if "#" in value:
         prefix, value = value.split("#", 1)
