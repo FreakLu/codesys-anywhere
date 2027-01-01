@@ -13,7 +13,14 @@ Use this skill whenever working on a CODESYS V3.5 controller `.project` or `.lib
 - **Direct Project Opening (`codesys_open_project` / `open`)**: Even when CODESYS starts with an empty window (`start_codesys_daemon.bat`), you can directly open or switch between `.project` and `.library` files without asking the user to click CODESYS menus.
 - **Git-Isolated Three-Way Sync (`codesys_sync` / `sync`)**: Tracks common baseline state in `refs/codesys-anywhere/base` (never touching `HEAD` or `.git/index`), auto-merges non-overlapping edits, and verifies every IDE mutation via read-back.
 - **Real CODESYS Compiler Loop (`codesys_build` / `build`)**: Executes `active_application.rebuild()` on `.project` or `project.check_all_pool_objects()` on `.library`, mapping compiler errors and warnings back to exact `.st` file paths and 1-based line numbers.
-- **Hard Physical-Safety Firewall**: Offline engineering ONLY. `login`, `download`, `start_plc`, `stop_plc`, `online_change`, and `write_variable` are physically excluded from the daemon. If an engineer logs into a live PLC, mutating requests return `queued_plc_online` and queue safely on disk.
+- **Online access**. Keep project writes paused whenever login state is unknown or online. Only use the following workflow for requested online reads. Real PLC access is experimental. Never download, start, force or write values.
+
+### Online diagnosis
+
+1. Check `codesys_online_status`. If approval is missing, use `codesys_online_request` once and wait for the operator to confirm in CODESYS. Never approve your own request, pass credentials or change the route.
+2. Reuse a manual login. If login was requested and the approved target is offline, use `codesys_online_login` without download. Keep any returned lease private. Stop on a mismatch, missing capability or STOP. Only read if `readable` is true.
+3. Search with `codesys_watch_signals`, then use `codesys_watch_snapshot` or `codesys_watch_diagnose` with 1–8 exact comma-separated paths. Over 30 seconds, use the returned task with `codesys_watch_progress` and `codesys_watch_result`. Report source, time range, gaps and uncertainties. Do not infer fault polarity from a Boolean.
+4. Release only a session you created using `codesys_online_logout` with its lease after sampling ends. Never log out a manual user. `codesys_online_revoke` is a separate operation for explicit revocation.
 
 ---
 

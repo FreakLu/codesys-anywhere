@@ -16,7 +16,7 @@ English · [简体中文](README.zh-CN.md)
 
 *Shown with a sample project and fictional variables.*
 
-> **Compatibility & safety at a glance**: Works on **native Windows**, as well as **macOS and Linux connected via a Windows VM and shared folder** to Windows CODESYS; pure offline ST static analysis runs natively on all three platforms. **Offline engineering only** — writes pause whenever a PLC is online, and live PLC debugging is intentionally unsupported for safety. Start with a working copy. This is an independent community project unaffiliated with CODESYS Group. → [Full compatibility matrix, version limits & safety boundaries](#compatibility-and-safety-boundaries)
+> **Compatibility & safety at a glance**: Works on **native Windows**, as well as **macOS and Linux connected via a Windows VM and shared folder** to Windows CODESYS; pure offline ST static analysis runs natively on all three platforms. 0.9.0 adds read-only monitoring. Physical PLC access is experimental and has not been verified on hardware. Start with a working copy. This is an independent community project unaffiliated with CODESYS Group. → [Full compatibility matrix, version limits & safety boundaries](#compatibility-and-safety-boundaries)
 
 ---
 
@@ -28,8 +28,8 @@ Traditional CODESYS workflows stay locked inside a heavy Windows desktop IDE and
 | --- | --- |
 | **Locked to a Windows desktop IDE**<br>macOS and Linux engineers cannot edit ST natively and must jump into a VM for even small edits | **Edit across all three OSes, compile natively**<br>CODESYS remains in Windows (native or VM) to compile and save; via a private shared folder and Bridge (a core module of CODESYS Anywhere), macOS, Linux, and Windows all edit ST smoothly with automatic two-way sync on save |
 | **Binary projects lack modern Git version control**<br>Opaque `.project`/`.library` files hide line-level diffs and make safe merging painful | **Git-first workflow that never pollutes your branches**<br>Projects clean `src/**/*.st` files and tracks 3-way sync baselines, dual-rail sync history, and line-level read-only diffs in a private Git ref — supporting normal branch switches, reverts, and merge protection without touching your commits or branches |
-| **Legacy projects feel like black boxes for people and AI**<br>Tracking task schedules, interlocks, and nested library settings manually is slow and error-prone | **One core powering both AI (32 MCP tools) and VS Code panels**<br>Trace variables, interlocks, call chains, and cross-project CAN frames offline, or inspect live IDE tasks, I/O mappings, and multi-path library parameter differences |
-| **Risk of tools touching live controllers**<br>Industrial control requires strict separation from online PLC login, downloads, and variable writes | **Hard physical-safety firewall**<br>Bridge omits login, download, start/stop, online change, and variable write APIs altogether, and automatically pauses writes if PLC login is active or unknown |
+| **Legacy projects feel like black boxes for people and AI**<br>Tracking task schedules, interlocks, and nested library settings manually is slow and error-prone | **One core powering both AI (51 MCP tools) and VS Code panels**<br>Trace variables, interlocks, call chains, and cross-project CAN frames offline, or inspect live IDE tasks, I/O mappings, and multi-path library parameter differences |
+| **Unexpected changes to a running controller** | **Separate engineering writes from monitoring**<br>Online or unknown status blocks engineering writes. Agents need target approval to log in and cannot download, start, write or force values. |
 
 ### How it deploys on your OS
 
@@ -141,7 +141,7 @@ Once MCP is connected, you can prompt your agent directly (start with read-only 
 > Use `codesys_get_library_parameters` to find `Channels`. Show the path, version, and value of each reference. Then find where the receive variable is written and which conditions can skip the update.
 
 <details>
-<summary>Expand: All 32 MCP tools and matching CLI commands</summary>
+<summary>Expand: All 51 MCP tools and matching CLI commands</summary>
 
 | Category | Purpose | MCP tools | CLI commands |
 | --- | --- | --- | --- |
@@ -155,6 +155,12 @@ Once MCP is connected, you can prompt your agent directly (start with read-only 
 | **Libraries & parameters** | Nested library tree, multi-path parameter differences, library `parameterlist` defaults | `codesys_get_library_tree` / `codesys_get_library_parameters` / `codesys_get_parameter_declarations` | `libraries` / `parameters` / `defaults` |
 | **Compare & CAN** | Compare ST across workspaces, CAN candidates, cross-workspace CAN frames | `codesys_compare_projects` / `codesys_analyze_can` / `codesys_compare_protocols` | `compare` / `can` / `frames` |
 | **Offline evidence** | Read CSV or classic `candump` logs in `.codesys-anywhere/evidence/` | `codesys_query_history` | `history` |
+| **Bridge** | Check or upgrade the workspace copy | `codesys_bridge_status` / `codesys_upgrade_bridge` | `bridge-status` / `upgrade-bridge` |
+| **Online access** | Status, request, login, logout, revoke | `codesys_online_status` / `codesys_online_request` / `codesys_online_login` / `codesys_online_logout` / `codesys_online_revoke` | `online-status` / `online-request` / `online-login` / `online-logout` / `online-revoke` |
+| **Watch** | Find, read, sample and inspect history | `codesys_watch_signals` / `codesys_watch_snapshot` / `codesys_watch_sample` / `codesys_watch_history` | `watch-signals` / `watch-snapshot` / `watch-sample` / `watch-history` |
+| **Tasks** | Progress, results, cancellation and diagnosis | `codesys_watch_progress` / `codesys_watch_result` / `codesys_watch_cancel` / `codesys_watch_diagnose` | `watch-progress` / `watch-result` / `watch-cancel` / `watch-diagnose` |
+| **Captures** | Read a recording or summarize offline data | `codesys_read_watch_capture` / `codesys_summarize_samples` | `read-watch-capture` / `summarize-samples` |
+| **Legacy simulation** | Single-use IDE selection or demo | `codesys_capture_project` / `codesys_capture_simulation` | `capture-project` / `capture-simulation` |
 
 *Security note*: The MCP server also exposes write tools. For read-only access, restrict allowed tools in your client and require approval before mutations. Review data permissions before sending source or diagnostics to an external model.
 
@@ -300,11 +306,17 @@ Use VS Code Source Control or standard Git commands as usual. After switching br
 - **Path mapping example**: If host `Projects` maps to `Z:\` in Windows, enter `Z:\MyController` for `Projects/MyController`. Always supply the **workspace root** (above `src` and `project`).
 - **Quick sanity check**: Confirm both systems can read and write the same blank test file inside the shared folder, and run only one sync client per workspace at a time.
 
-### Physical-safety firewall
+### 0.9.0 monitoring and access
 
-- **Offline engineering only**: Bridge excludes `login`, `download`, `start`, `stop`, `reset`, `online_change`, and `write_variable` from its codebase entirely.
+1. Open the saved, bound project in the interactive Windows IDE and run the updated Bridge. Choose **Manage Online Read Access** in VS Code, or use `codesys_online_status` and `codesys_online_request` directly from MCP without VS Code. The request returns immediately. An operator checks the project, application and gateway route in CODESYS once. Check status again after approval.
+2. The Windows user profile retains approval for the same workspace, project, application, device, route and IDE version. It applies to trusted clients with workspace queue access. Restrict access to this folder. A route cannot uniquely identify hardware. Revoke and recheck before replacing a controller. Device authentication may still be required.
+3. Reuse an existing manual login. If necessary, `codesys_online_login` uses [Keep](https://content.helpme-codesys.com/en/ScriptingEngine/ScriptOnline.html) without download, online change or start. Only when `readable` is true, find instance paths with `codesys_watch_signals` and read them with `codesys_watch_snapshot`. Check STOP, mismatches or missing capabilities in the IDE. Reload the Bridge after saving or switching projects if necessary.
+4. Pass 1–8 comma-separated names to `codesys_watch_diagnose`. Samples span 1–1800 seconds. Over 30 seconds, a task ID returns immediately. Use `codesys_watch_progress` and `codesys_watch_result` for progress and partial or final results. Keep the returned login `lease` private and only release a session you created. Revocation and logout are separate.
+5. VS Code Watch and inline values share the reader. Active Watch history sharing and automatic recording are on by default. Each recording keeps up to the last 30 minutes locally in `.codesys-anywhere/evidence/` as JSON for offline replay and CSV export. Disable `codesysAnywhere.shareWatchHistory` and `codesysAnywhere.autoSaveWatchRecordings` separately in user settings. Neither revokes independent sampling nor deletes files. Protect recorded data.
+
+- **Simulation commands** in VS Code can run the simulation and optionally replace its program. They are unavailable for device targets.
 - **Automatic online write lock**: Whenever the active application is logged into a PLC or login state is unknown, all mutating IDE writes are refused and edits queue safely on disk.
-- **Verification note**: The guard has been verified in simulator and offline IDE tests, but **not against a logged-in physical controller**. Always work on an offline copy.
+- **Verification**. SP15 simulation has been exercised manually. Physical targets and other IDE versions remain unverified. Versions 3.5.10 through 3.5.22 are candidates for capability checks only, requiring session, monitoring and [application match](https://content.helpme-codesys.com/en/ScriptingEngine/ScriptApplication.html) APIs. The platform table covers engineering workflows.
 
 ---
 

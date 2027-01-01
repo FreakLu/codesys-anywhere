@@ -16,7 +16,7 @@
 
 *图中工程与变量为演示效果。*
 
-> **兼容性与安全速览**：支持 **Windows 本机**，以及 **macOS / Linux 通过虚拟机及共享文件夹**对接 Windows 上的 CODESYS；纯离线 ST 静态分析在三系统均可直接本地运行。工具**仅用于离线工程开发**，不会当 PLC 在线时操作，为了安全起见，不支持 PLC 设备在线调试。建议先使用工程副本试用。本项目由社区独立维护，与 CODESYS Group 无隶属关系。→ [查看完整兼容矩阵、版本限制与安全边界](#兼容性与安全边界)
+> **兼容性与安全速览**：支持 **Windows 本机**，以及 **macOS / Linux 通过虚拟机及共享文件夹**对接 Windows 上的 CODESYS；纯离线 ST 静态分析在三系统均可直接本地运行。0.9.0 新增在线只读监视，实体 PLC 接入仍处于实验阶段，尚未完成硬件验收。建议先使用工程副本试用。本项目由社区独立维护，与 CODESYS Group 无隶属关系。→ [查看完整兼容矩阵、版本限制与安全边界](#兼容性与安全边界)
 
 ---
 
@@ -28,8 +28,8 @@
 | --- | --- |
 | **只能在 Windows 跑重型 IDE**<br>macOS 和 Linux 工程师无法原生编辑，改几行 ST 也得切进虚拟机 | **三平台无缝编辑，编译仍使用原生环境**<br>CODESYS 依然运行在 Windows（本机或虚拟机）里负责编译与保存；通过私有共享文件夹 + Bridge（CODESYS Anywhere 的核心模块之一）桥接，macOS / Linux / Windows 都能愉快写 ST，保存即自动双向同步 |
 | **二进制工程缺少现代 Git 版本管理**<br>原始 `.project`/`.library` 看不出行级改动，无法做清晰 Diff 与安全合并 | **基于 Git 的现代版本流，且不会污染业务分支**<br>将工程投射为干净的 `src/**/*.st`，用私有 Git 引用管理三方同步基线、双轨同步历史与行级只读 Diff，支持常规分支切换、回退、合并保护，完全不改动你的业务分支和提交历史 |
-| **老工程像黑盒，AI Agent 也无从下手**<br>接手存量设备时，要手工翻找任务调度、联锁信号和嵌套库参数，极耗时 | **一套内核，同时驱动 AI（32 个 MCP 工具）与 VS Code 面板**<br>支持变量追踪、联锁分析、调用链、跨工程 CAN 对比，还能连上 IDE 核对任务、I/O 与多路径库参数差异 |
-| **担心自动化或 AI 误触现场设备**<br>工业控制场景对在线登录、下载、改写变量有严格的红线要求 | **硬性物理安全防火墙**<br>Bridge 彻底不含登录、下载、启停、在线修改或变量写入接口；检测到 PLC 已登录或状态未知时自动锁写并安全排队 |
+| **老工程像黑盒，AI Agent 也无从下手**<br>接手存量设备时，要手工翻找任务调度、联锁信号和嵌套库参数，极耗时 | **一套内核，同时驱动 AI（51 个 MCP 工具）与 VS Code 面板**<br>支持变量追踪、联锁分析、调用链、跨工程 CAN 对比，还能连上 IDE 核对任务、I/O 与多路径库参数差异 |
+| **担心工具误操作设备** | **分开管理工程写回和在线读取**<br>在线或状态未知时暂停工程写回。Agent 只能在目标获准后发起免下载登录，不能下载、启动、写值或强制变量。 |
 
 ### 如何在你的系统下部署
 
@@ -141,7 +141,7 @@ VS Code 插件、独立 CLI 与 MCP Server 共享同一套 `@codesys-anywhere/co
 > 用 `codesys_get_library_parameters` 查询 `Channels`，列出每条引用路径、版本和读到的值。再查接收变量在哪里赋值，以及哪些条件会跳过接收。
 
 <details>
-<summary>展开：全部 32 个 MCP 工具与对应 CLI 命令速查表</summary>
+<summary>展开：全部 51 个 MCP 工具与对应 CLI 命令速查表</summary>
 
 | 类别 | 用途 | MCP 工具 | 对应 CLI 命令 |
 | --- | --- | --- | --- |
@@ -155,6 +155,12 @@ VS Code 插件、独立 CLI 与 MCP Server 共享同一套 `@codesys-anywhere/co
 | **库依赖与参数** | 嵌套库依赖树、多路径库参数差异、库源码 `parameterlist` 默认值 | `codesys_get_library_tree` / `codesys_get_library_parameters` / `codesys_get_parameter_declarations` | `libraries` / `parameters` / `defaults` |
 | **跨工程与 CAN** | 跨工作区 ST 对比、CAN 调用候选、跨工程 CAN 收发帧对比 | `codesys_compare_projects` / `codesys_analyze_can` / `codesys_compare_protocols` | `compare` / `can` / `frames` |
 | **离线证据** | 读取 `.codesys-anywhere/evidence/` 下的 CSV 或经典 CAN 日志 | `codesys_query_history` | `history` |
+| **Bridge** | 检查或升级工作区副本 | `codesys_bridge_status` / `codesys_upgrade_bridge` | `bridge-status` / `upgrade-bridge` |
+| **在线访问** | 状态、申请、登录、登出、撤销 | `codesys_online_status` / `codesys_online_request` / `codesys_online_login` / `codesys_online_logout` / `codesys_online_revoke` | `online-status` / `online-request` / `online-login` / `online-logout` / `online-revoke` |
+| **变量监视** | 搜索、快照、采样和历史 | `codesys_watch_signals` / `codesys_watch_snapshot` / `codesys_watch_sample` / `codesys_watch_history` | `watch-signals` / `watch-snapshot` / `watch-sample` / `watch-history` |
+| **采样任务** | 进度、结果、取消和诊断 | `codesys_watch_progress` / `codesys_watch_result` / `codesys_watch_cancel` / `codesys_watch_diagnose` | `watch-progress` / `watch-result` / `watch-cancel` / `watch-diagnose` |
+| **采样文件** | 回放文件与离线数据统计 | `codesys_read_watch_capture` / `codesys_summarize_samples` | `read-watch-capture` / `summarize-samples` |
+| **兼容仿真入口** | IDE 单次选取或示例采样 | `codesys_capture_project` / `codesys_capture_simulation` | `capture-project` / `capture-simulation` |
 
 *安全提示*：MCP 服务同时包含写入工具；如需只读模式，请在 AI 客户端限制可用工具并开启人工确认，发送源码或诊断给外部模型前请先核对数据授权。
 
@@ -300,11 +306,17 @@ Controller-workspace/
 - **路径映射示例**：若宿主机 `Projects` 映射到 Windows 的 `Z:\`，则 `Projects/MyController` 对应的 Windows 路径为 `Z:\MyController`。填给向导或 `--win-path` 的必须是**工作区根目录**（不要填到 `src` 或 `.project` 文件）。
 - **验证建议**：配置后在两端新建/修改同一空白文件确认双向可读写；同一工作区同一时间只运行一个同步客户端。
 
-### 物理安全防火墙
+### 0.9.0 在线监视和访问范围
 
-- **仅限离线工程开发**：Bridge 从代码层面**完全排除** `login`、`download`、`start`、`stop`、`reset`、`online_change` 和 `write_variable` 等物理控制器在线操作接口。
+1. 在交互式 Windows CODESYS 中打开工作区绑定的已保存工程，启动新版 Bridge。首次使用可从 VS Code 选择「管理在线只读访问」，也可直接用 MCP 的 `codesys_online_status` 和 `codesys_online_request`。独立 MCP 无需打开 VS Code。由操作员在 CODESYS 核对工程、应用和网关地址后确认一次。请求立即返回，稍后再次查询状态。
+2. 相同 Windows 用户、工作区、工程、应用、设备、路由和 IDE 版本可复用授权。授权保存在 Windows 用户的本地配置目录，适用于能访问该工作区队列的可信客户端。不要向不可信用户共享队列。网关和地址无法唯一证明硬件身份，更换控制器前请撤销并重新核对。设备自身仍可能要求身份验证。
+3. 已登录时优先复用人工会话。需要登录时调用 `codesys_online_login`，仅使用 [Keep](https://content.helpme-codesys.com/en/ScriptingEngine/ScriptOnline.html)，不下载、不在线修改、不启动。仅在 `readable` 为真时使用 `codesys_watch_signals` 查找实例路径，再用 `codesys_watch_snapshot` 读取。遇到 STOP、程序不一致、目标变化或接口缺失时请在 IDE 核对。重新保存或切换工程后可能需要重载 Bridge。
+4. `codesys_watch_diagnose` 接受 1–8 个用逗号分隔的变量名。采样 1–1800 秒，超过 30 秒立即返回任务编号。用 `codesys_watch_progress` 查询进度，`codesys_watch_result` 读取中间或最终结果。仅用登录返回的 `lease` 登出自己创建的会话，不要将它写入报告。撤销授权与登出相互独立。
+5. VS Code 的 Watch 和行内值使用同一读取通道。默认共享活动监视历史，自动保存每次监视最近 30 分钟的 JSON 录像到 `.codesys-anywhere/evidence/`，可离线回放和导出 CSV。在用户设置里分别关闭 `codesysAnywhere.shareWatchHistory` 和 `codesysAnywhere.autoSaveWatchRecordings`。它们不撤销独立采样授权，也不会删除已有文件。请保护包含运行数据的工作区。
+
+- **仅限仿真的独立操作**。VS Code 的仿真登录命令可运行仿真，下载选项会替换仿真程序。实体目标不提供这两个操作。
 - **在线自动锁写**：检测到活动应用处于 PLC 在线登录状态或登录状态未知时，拒绝一切 IDE 写回并将本地修改安全排队在磁盘。
-- **验证边界**：该保护机制已在模拟器与离线真机环境核对，但**尚未在连接并登录真实物理 PLC 的条件下验收**，请始终在离线工作副本上操作。
+- **兼容性**。SP15 仿真已进行人工测试。实体目标和其他版本仍待验证。3.5.10 至 3.5.22 仅为能力检测范围，需要可用的会话、监视和[程序一致性接口](https://content.helpme-codesys.com/en/ScriptingEngine/ScriptApplication.html)。上方平台表描述的是工程工作流。
 
 ---
 
