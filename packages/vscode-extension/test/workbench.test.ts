@@ -45,7 +45,8 @@ it('separates a verified device reader from all simulation download and logout c
   const access={target:'device' as const,label:'Demo',state:'run' as const,approved:true,pending:false,
     owned:false,readable:true,programMatches:true};
   const hb:AgentHeartbeat={...heartbeat,projectKind:'project',plcOnline:true,writeCompatible:false,
-    capabilities:['sync_v1','write_guard','online_session_v1','online_watch_v1'],onlineAccess:access};
+    capabilities:['sync_v1','write_guard','online_session_v1','online_watch_v1'],onlineAccess:access,
+    safetyFirewall:'approved_online_read_only'};
   const html=renderTelemetryHtml({...base,heartbeat:hb});
   expect(html).toContain('PLC · RUN');
   const missing=renderTelemetryHtml({...base,heartbeat:{...hb,onlineAccess:null,onlineIssue:'MONITOR_API_UNAVAILABLE'}});

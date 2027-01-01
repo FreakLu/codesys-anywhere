@@ -1,15 +1,11 @@
 # -*- coding: utf-8 -*-
 """
 bridge_core.py - Core request processor for CODESYS Bridge.
-Compatible with both CODESYS IronPython 2.7 (SP15-SP22+) and CPython 3.x.
+CODESYS IronPython 2.7 and CPython 3.x.
 
-Physical Safety Firewall:
-  - Strictly offline engineering operations ONLY (status, open_project, export_snapshot,
-    read_objects, apply_changes, build, save_project).
-  - PLC actuation commands (login, download, start, stop, reset, online_change, write_variable)
-    are physically absent and explicitly rejected if requested.
-  - Mutating project actions automatically abort with code='PLC_ONLINE' whenever an engineer
-    has logged CODESYS into a live PLC.
+Project writes require a verified offline IDE. Raw controller actions are rejected.
+Interactive simulation actions and approved read sessions have separate handlers.
+The latter cannot download, start or change values.
 """
 from __future__ import print_function
 
@@ -642,7 +638,7 @@ class CodesysBridge(object):
                 "id": req_id,
                 "ok": False,
                 "code": "FORBIDDEN_BY_SAFETY_FIREWALL",
-                "error": "Action '{0}' is physically blocked by the CODESYS Anywhere offline safety firewall.".format(action),
+                "error": "Action '{0}' is blocked by the CODESYS Anywhere safety firewall.".format(action),
                 "timestamp": int(time.time() * 1000),
             }
 

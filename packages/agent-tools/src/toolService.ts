@@ -212,7 +212,7 @@ export class CodesysAgentToolService {
       })),
       buildErrors: state.buildErrors,
       buildWarnings: state.buildWarnings,
-      safetyFirewall: 'offline_only_no_plc_execution',
+      safetyFirewall: heartbeat?.safetyFirewall ?? 'offline_only_no_plc_execution',
       config,
     };
   }

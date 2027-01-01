@@ -101,6 +101,16 @@ describe('Bridge version detection, atomic upgrade, rollback, and legacy workspa
     return dir;
   }
 
+  it('accepts the read-only session declaration only with both online capabilities and protocol v1', () => {
+    const hb=writeHeartbeat(makeTempWorkspace(), {safetyFirewall:'approved_online_read_only',
+      capabilities:['sync_v1','write_guard','online_session_v1','online_watch_v1'],plcOnline:true});
+    expect(evaluateHeartbeatProtocol(hb).protocolCompatible).toBe(true);
+    for (const patch of [{capabilities:hb.capabilities!.slice(0,-1)}, {protocolVersion:undefined},
+      {safetyFirewall:'unknown' as AgentHeartbeat['safetyFirewall']}]) {
+      expect(evaluateHeartbeatProtocol({...hb,...patch}).protocolCompatible).toBe(false);
+    }
+  });
+
   it('distinguishes missing preview files and a stale in-memory Bridge even at the same version', () => {
     const ws = makeTempWorkspace();
     const installed = upgradeCodesysBridge(ws);

@@ -226,7 +226,8 @@ export async function onlineSession(workspace:string, mode:OnlineOperation, leas
   const engine=new ThreeWaySyncEngine(workspace);
   const beat=engine.transport.getHeartbeat(3000);
   if(!beat) throw Error('BRIDGE_OFFLINE');
-  if(!evaluateHeartbeatProtocol(beat).protocolCompatible || !beat.capabilities?.includes('online_session_v1'))
+  if(!evaluateHeartbeatProtocol(beat).protocolCompatible || beat.safetyFirewall!=='approved_online_read_only' ||
+      !beat.capabilities?.includes('online_session_v1'))
     throw Error(beat.onlineIssue || 'ONLINE_BRIDGE_UPDATE_REQUIRED');
   if(!beat.projectOpen || beat.projectKind!=='project' || !engine.sameProject(engine.getConfig().projectFile,beat.openProjectPath))
     throw Error('PROJECT_MISMATCH');

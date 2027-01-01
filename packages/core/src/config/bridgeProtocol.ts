@@ -78,7 +78,10 @@ export function evaluateHeartbeatProtocol(hb: AgentHeartbeat | null): HeartbeatP
     }
   }
 
-  if (hb.safetyFirewall !== undefined && hb.safetyFirewall !== 'offline_only_no_plc_execution') {
+  const onlineRead = hb.safetyFirewall === 'approved_online_read_only' &&
+    hb.protocolVersion === 1 && Array.isArray(hb.capabilities) &&
+    hb.capabilities.includes('online_session_v1') && hb.capabilities.includes('online_watch_v1');
+  if (hb.safetyFirewall !== undefined && hb.safetyFirewall !== 'offline_only_no_plc_execution' && !onlineRead) {
     reasons.push(`Unexpected Bridge safety firewall declaration: ${String(hb.safetyFirewall)}.`);
   }
 

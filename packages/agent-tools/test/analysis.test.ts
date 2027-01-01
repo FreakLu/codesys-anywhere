@@ -49,6 +49,7 @@ it('uses the same approved device session from MCP and CLI without accepting tar
   new ThreeWaySyncEngine(ws).updateConfig({projectFile:'Demo.project'});
   const beat={timestamp:Date.now()/1000,protocolVersion:1,projectOpen:true,projectKind:'project',
     openProjectPath:path.join(ws,'Demo.project'),capabilities:['sync_v1','write_guard','online_session_v1','online_watch_v1'],watchTicket:'start',
+    safetyFirewall:'approved_online_read_only',
     writeCompatible:false};
   fs.writeFileSync(transport.heartbeatFile,JSON.stringify(beat));
   const ticket='10000000-0000-4000-8000-000000000001', lease='20000000-0000-4000-8000-000000000002';
