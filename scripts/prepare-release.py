@@ -22,6 +22,13 @@ def check(condition, message):
         raise RuntimeError(message)
 
 
+def check_private_paths(archive):
+    for name in archive.namelist():
+        path = '/' + name.replace('\\', '/').lower()
+        check(not any(part in path for part in ('/docs/internal/', '/.git/', '/.codesys-anywhere/'))
+              and not path.endswith(('/agents.md', '.capture.json')), 'private files in package: ' + name)
+
+
 def smoke(folder):
     ws = folder / 'Test workspace'
     args = ['node', str(folder / cli)]
@@ -52,6 +59,8 @@ def smoke(folder):
     source = ws / 'src'
     source.mkdir(exist_ok=True)
     (source / 'Sample.st').write_text('PROGRAM Sample\nVAR\nFlag, InputBit: BOOL;\nEND_VAR\nFlag:=InputBit;', encoding='utf8')
+    changes = subprocess.check_output(['git', 'status', '--porcelain', '-uall'], cwd=ws, timeout=10)
+    check(b'.codesys-anywhere/' not in changes and b'Sample.st' in changes, 'Git runtime exclusion')
     trace = subprocess.check_output(args + ['trace','--variable','Flag','--json'] + target, cwd=folder, timeout=10)
     check(json.loads(trace)['data']['items'][0]['inputs']==['InputBit'], 'offline CLI trace')
     requests = [('initialize', {'protocolVersion':'2024-11-05','capabilities':{},
@@ -65,6 +74,10 @@ def smoke(folder):
     check(replies[0]['serverInfo']['version'] == version, 'MCP version')
     names = {tool['name'] for tool in replies[2]['tools']}
     check({'codesys_status','codesys_inspect_project','codesys_bridge_status','codesys_upgrade_bridge'} <= names, 'MCP discovery')
+    required = {'codesys_online_' + op for op in ('status', 'request', 'login', 'logout', 'revoke')}
+    required.update('codesys_watch_' + op for op in
+                    ('signals', 'snapshot', 'sample', 'progress', 'result', 'cancel', 'history', 'diagnose'))
+    check(required <= names, 'missing online tools: ' + str(sorted(required - names)))
     check(json.loads(replies[3]['content'][0]['text'])['bridgeOnline'] is False, 'MCP status')
     check({'codesys_get_library_parameters','codesys_trace_signal','codesys_get_parameter_declarations'} <= names, 'analysis discovery')
     check(json.loads(replies[4]['content'][0]['text'])['items'][0]['inputs']==['InputBit'], 'offline MCP trace')
@@ -76,6 +89,7 @@ with TemporaryDirectory() as tmp:
     with ZipFile(vsix) as archive, ZipFile(work / tools.name, 'w', ZIP_DEFLATED) as package:
         check(json.loads(archive.read('extension/package.json'))['version']==version, 'version mismatch')
         check(archive.testzip() is None, 'VSIX integrity')
+        check_private_paths(archive)
         for guide in ('extension/readme.md','extension/README.zh-CN.md'):
             links = re.findall(r'\]\(([^)]+)\)',archive.read(guide).decode('utf-8'))
             for link in links:
@@ -103,6 +117,7 @@ with TemporaryDirectory() as tmp:
             package.write(root/rel,rel)
     unpacked=work/'standalone'
     with ZipFile(work / tools.name) as package:
+        check_private_paths(package)
         package.extractall(unpacked)
     smoke(unpacked)
     shutil.copyfile(work / tools.name, tools)
