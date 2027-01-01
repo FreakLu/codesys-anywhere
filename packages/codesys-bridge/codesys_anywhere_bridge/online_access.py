@@ -49,12 +49,35 @@ def _route(device):
     _require(type(simulation) is bool, "TARGET_MODE_UNKNOWN")
     if simulation:
         return ("simulation", "", "")
-    gateway = normalize_guid(device.get_gateway())
-    address = text(device.get_address() or "").strip()
+    # ScriptDeviceObject exposes the configured route directly and through
+    # ScriptCommunicationSettings. Never mix halves of two different routes.
+    get_settings = getattr(device, "get_device_communication_settings", None)
+    settings = get_settings() if callable(get_settings) else None
+    get_gateway = getattr(device, "get_gateway", None)
+    get_address = getattr(device, "get_address", None)
+    direct = callable(get_gateway) and callable(get_address)
+    configured_gateway = getattr(settings, "gateway_guid", None)
+    configured_address = getattr(settings, "device_address", None)
+    configured = configured_gateway is not None and configured_address is not None
+    _require(direct or configured, "DEVICE_ROUTE_UNVERIFIED")
+    gateway = normalize_guid(get_gateway() if callable(get_gateway) else configured_gateway)
+    address = text((get_address() if callable(get_address) else configured_address) or "").strip()
+    if configured_gateway is not None:
+        _require(normalize_guid(configured_gateway) == gateway, "DEVICE_ROUTE_UNVERIFIED")
+    if configured_address is not None:
+        _require(text(configured_address).strip() == address, "DEVICE_ROUTE_UNVERIFIED")
     _require(gateway != ZERO_GUID and re.match(r"^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$", gateway, re.I) and
              address and len(address) <= 256 and not any(ord(c) < 32 for c in address),
              "DEVICE_ROUTE_UNVERIFIED")
-    return ("device", gateway, address)
+    mode = getattr(settings, "TrackingMode", None)
+    if mode is None:
+        return ("device", gateway, address)
+    # Only actual PLC routes qualify. No network scan or changes to communication settings.
+    tracking = {0: "Name", 1: "SystemAddress", 2: "IPAddressUdp", 3: "IPAddressTcp", 6: "DNS"}.get(int(mode))
+    name = text(getattr(settings, "device_name", "") or "").strip()
+    _require(tracking and (tracking != "Name" or name) and len(name) <= 256 and
+             not any(ord(c) < 32 for c in name), "DEVICE_ROUTE_UNVERIFIED")
+    return ("device", gateway, address, tracking, name)
 
 
 def _local_directory():
@@ -180,6 +203,7 @@ class OnlineAccess(object):
             "No download, start, writes or forcing. / 不下载、不启动、不写值、不强制。",
             "Experimental / 实验性功能", self.route[0], self.key[0], self.title,
             "Gateway: " + self.route[1], "Address: " + self.route[2],
+            " / ".join(self.route[3:]),
             "Applies to this Windows user until revoked. / 当前用户有效，直到撤销。"])
         yes, no = Button(), Button()
         yes.Text, no.Text = "Allow / 允许", "Cancel / 取消"

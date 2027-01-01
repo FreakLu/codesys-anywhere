@@ -204,6 +204,31 @@ class AccessTest(unittest.TestCase):
             self.request("login")
         self.handle.login.assert_not_called()
 
+    def test_communication_settings_can_supply_a_complete_route(self):
+        settings = NS(gateway_guid=self.device.get_gateway(), device_address="00AF",
+                      TrackingMode=0, device_name="Demo")
+        self.device.get_device_communication_settings = lambda: settings
+        self.device.get_gateway = self.device.get_address = None
+        self.service = access.OnlineAccess(self.agent, {})
+        self.approve()
+        self.assertEqual(self.service.route[-2:], ("Name", "Demo"))
+        settings.device_name = "Other"
+        with self.assertRaisesRegex(AgentError, "ONLINE_TARGET_CHANGED"):
+            self.request("login")
+        self.handle.login.assert_not_called()
+
+    def test_disagreement_or_placeholder_route_rejected(self):
+        settings = NS(gateway_guid=self.device.get_gateway(), device_address="00FF", TrackingMode=1)
+        self.device.get_device_communication_settings = lambda: settings
+        with self.assertRaisesRegex(AgentError, "DEVICE_ROUTE_UNVERIFIED"):
+            self.request("login")
+        settings.device_address = "00AF"
+        for mode in (0, 4, 5, 99):
+            settings.TrackingMode = mode
+            with self.assertRaisesRegex(AgentError, "DEVICE_ROUTE_UNVERIFIED"):
+                self.request("login")
+        self.handle.login.assert_not_called()
+
     def test_version_candidates_and_missing_route(self):
         for version in ["3.5.10.0", "CODESYS V3.5.15.40", "3.5.22.1"]:
             self.assertTrue(access.supported_version(version))
