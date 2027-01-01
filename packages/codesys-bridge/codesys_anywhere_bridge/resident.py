@@ -265,6 +265,8 @@ class ResidentBridge(SimulationBridge):
         _require(self._write_compatible() and self.system.ui_present is True, "SP15_UI_REQUIRED")
         self.clock, self.next_beat = clock, 0
         reader = SimulationReader(self, resident=True)
+        if getattr(self, "session_handle", None) is not None:
+            reader.borrow_handle(self.session_handle)
         reader.check_session()
         self.job = ResidentJob(reader, clock)
 
@@ -275,5 +277,9 @@ class ResidentBridge(SimulationBridge):
             self.next_beat = self.clock() + 1000
 
 
-def start(folder, projects, system, online):
-    return arm_simulation(folder, projects, system, online, bridge_type=ResidentBridge)
+def start(folder, projects, system, online, session_handle=None):
+    def make_bridge(*args):
+        bridge = ResidentBridge(*args)
+        bridge.session_handle = session_handle
+        return bridge
+    return arm_simulation(folder, projects, system, online, bridge_type=make_bridge)

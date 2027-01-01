@@ -9,6 +9,7 @@ from unittest.mock import Mock, patch
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from codesys_anywhere_bridge.bridge_core import AgentError, CodesysBridge
 from codesys_anywhere_bridge.simulation_session import SimulationSession
+from codesys_anywhere_bridge.sp15_reader import SimulationReader
 
 
 class TestSimulationSession(unittest.TestCase):
@@ -42,33 +43,62 @@ class TestSimulationSession(unittest.TestCase):
     def prepare(self, mode):
         return self.session.prepare(dict(self.params, mode=mode))
 
+    def test_prepared_handle_is_required_and_pinned(self):
+        self.sim = False
+        with self.assertRaises(AgentError):
+            self.session.prime()
+        self.agent.online.create_online_application.assert_not_called()
+        self.sim = True
+        with self.assertRaisesRegex(AgentError, "SIMULATION_RELOAD_REQUIRED"):
+            self.prepare("connect")
+        self.session.prime()
+        self.app.guid = "another"
+        with self.assertRaisesRegex(AgentError, "SIMULATION_RELOAD_REQUIRED"):
+            self.prepare("replace")
+        self.handle.login.assert_not_called()
+
     def test_no_device_or_replay(self):
         self.sim = False
         with self.assertRaises(AgentError):
             self.prepare("replace")
         self.sim = True
+        self.session.prime()
         pending = self.prepare("replace")
         self.sim = False
         self.assertEqual(self.session.execute(pending)["code"], "SIMULATION_REQUIRED")
         self.sim = True
         with self.assertRaises(AgentError):
             self.session.execute(pending)
-        self.agent.online.create_online_application.assert_not_called()
+        self.handle.login.assert_not_called()
         self.assertEqual(self.agent.system.prompt_handling, 7)
 
     def test_keep_run_exit_and_explicit_replace(self):
+        self.session.prime()
+        self.agent.online.create_online_application.side_effect = SystemError("Stack empty")
         self.assertTrue(self.session.execute(self.prepare("connect"))["success"])
         self.handle.login.assert_called_once_with(3, False)
         self.handle.start.assert_called_once_with()
         with self.assertRaises(AgentError):
             self.prepare("replace")
+        reader = SimulationReader.__new__(SimulationReader)
+        reader.handle = None
+        reader._check_session = Mock()
+        reader.borrow_handle(self.session.watch_handle())
+        reader.open_handle()
+        reader.close()
+        self.handle.Dispose.assert_not_called()
         self.assertTrue(self.session.execute(self.prepare("disconnect"))["success"])
         self.handle.logout.assert_called_once_with()
         self.assertTrue(self.session.execute(self.prepare("replace"))["success"])
         self.handle.login.assert_called_with(0, False)
+        self.agent.online.create_online_application.assert_called_once_with(self.app)
+        self.session.close()
+        self.session.close()
+        self.handle.Dispose.assert_called_once_with()
         self.assertEqual(self.agent.system.prompt_handling, 7)
 
     def test_no_download_fallback_and_diagnostics(self):
+        self.session.prime()
         self.app.is_uptodate = False
         self.assertEqual(self.session.execute(self.prepare("connect"))["code"], "SIMULATION_DOWNLOAD_REQUIRED")
         self.handle.start.assert_not_called()

@@ -41,6 +41,9 @@ def stop_codesys_ui_daemon():
     stop_watch = state.pop("stop_watch", None)
     if stop_watch:
         stop_watch()
+    session = getattr(state.get("agent"), "simulation_session", None)
+    if session is not None and hasattr(session, "close"):
+        session.close()
     old_timer = state.get("timer")
     if old_timer is not None:
         try:
@@ -70,15 +73,27 @@ def start_codesys_ui_daemon(workspace_root, projects_api, system_api, online_api
     if gui and agent.use_sp15_manager and agent._write_compatible() and online_api is not None:
         import uuid
 
+        initializing = True
+
         def prepare_watch():
             from .resident import start
             folder = os.path.join(agent.meta_dir, "resident-watch")
-            session, stop_watch = start(folder, projects_api, system_api, online_api)
+            owner = agent.simulation_session
+            # Legacy Watch-only workspaces can still attach inline at startup.
+            handle = None if initializing and owner.handle is None else owner.watch_handle()
+            session, stop_watch = start(folder, projects_api, system_api, online_api, handle)
             state["stop_watch"] = stop_watch
             return {"session": session}
 
         from .simulation_session import SimulationSession
         agent.simulation_session = SimulationSession(agent, state)
+        try:
+            agent.simulation_session.prime()
+        except AgentError:
+            # An empty IDE or a non-simulation workspace can still use the normal Bridge.
+            pass
+        except Exception as err:
+            print("[CODESYS Anywhere] Simulation handle unavailable: " + type(err).__name__)
         agent.watch_launcher = prepare_watch
         agent.watch_ticket = str(uuid.uuid4())
     status = agent.write_heartbeat()
@@ -93,6 +108,7 @@ def start_codesys_ui_daemon(workspace_root, projects_api, system_api, online_api
             # The next explicit request can retry after login or a project change.
             pass
 
+    initializing = False
     gen = int(state.get("generation", 0)) + 1
     state["generation"] = gen
     state["running"] = True

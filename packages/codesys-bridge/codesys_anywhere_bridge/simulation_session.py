@@ -62,6 +62,37 @@ class SimulationSession(object):
         self.agent = agent
         self.state = state
         self.pending = None
+        self.handle = None
+        self.bound_key = None
+
+    def prime(self):
+        # SP15 requires a live ScriptEngine stack for this factory. A WinForms
+        # callback can reuse its result, but cannot create a new application.
+        _require(self.handle is None, "SIMULATION_ALREADY_PREPARED")
+        app, key = _target(self.agent)
+        _login_id(key[2])
+        self.handle = self.agent.online.create_online_application(app)
+        self.bound_key = key
+
+    def bound_handle(self, key):
+        _require(self.handle is not None and self.bound_key == key, "SIMULATION_RELOAD_REQUIRED")
+        return self.handle
+
+    def watch_handle(self):
+        _, key = _target(self.agent)
+        _require(_login_id(key[2]) is not None, "SIMULATION_NOT_CONNECTED")
+        return self.bound_handle(key)
+
+    def close(self):
+        handle, self.handle = self.handle, None
+        self.pending = self.bound_key = None
+        if handle is not None:
+            dispose = getattr(handle, "Dispose", None)
+            if callable(dispose):
+                dispose()
+            else:
+                import System
+                System.IDisposable.Dispose(handle)
 
     def prepare(self, params):
         self.pending = None
@@ -76,6 +107,7 @@ class SimulationSession(object):
             _require(login_id is not None, "SIMULATION_NOT_CONNECTED")
         else:
             _require(login_id is None, "SIMULATION_ALREADY_CONNECTED")
+        self.bound_handle(key)
         token = str(uuid.uuid4())
         self.pending = (token, time.time(), mode, key, login_id)
         return dict(ticket=token)
@@ -89,10 +121,11 @@ class SimulationSession(object):
         system = self.agent.system
         previous = system.prompt_handling
         before = _messages(self.agent)
-        self.stage = "verify"
+        self.stage = "prompt"
         try:
             # SP15 uses the legacy flags. Never set a global Yes or alter stored answers.
             system.prompt_handling = PromptHandling.LogSimplePrompts
+            self.stage = "verify"
             self._run(mode, key, login_id, OnlineChangeOption)
             report = dict(success=True)
         except AgentError as err:
@@ -114,41 +147,32 @@ class SimulationSession(object):
             _require(current == key and _login_id(key[2]) == expected, "IDENTITY_CHANGED")
             return app
 
-        app = verify(login_id)
+        verify(login_id)
+        self.stage = "handle"
+        handle = self.bound_handle(key)
         if mode == "disconnect":
             stop = self.state.pop("stop_watch", None)
             if stop:
                 stop()
-            app = verify(login_id)
-        handle = agent.online.create_online_application(app)
-        try:
-            if mode == "disconnect":
-                self.stage = "logout"
-                _require(handle.is_logged_in is True, "IDENTITY_UNVERIFIED")
-                verify(login_id)
-                handle.logout()
-                _require(handle.is_logged_in is False and _login_id(key[2]) is None, "LOGOUT_UNVERIFIED")
-                return
-            self.stage = "download" if mode == "replace" else "login"
-            option = options.Never if mode == "replace" else options.Keep
-            _require(handle.is_logged_in is False, "SIMULATION_ALREADY_CONNECTED")
-            verify(None)
-            handle.login(option, False)
-            _require(handle.is_logged_in is True, "SIMULATION_LOGIN_FAILED")
-            current = _login_id(key[2])
-            _require(current is not None, "IDENTITY_UNVERIFIED")
-            app = verify(current)
-            _require(app.is_uptodate is True, "SIMULATION_DOWNLOAD_REQUIRED")
-            self.stage = "run"
-            if str(handle.application_state).lower() == "stop":
-                verify(current)
-                handle.start()
+            self.stage = "logout"
+            _require(handle.is_logged_in is True, "IDENTITY_UNVERIFIED")
+            verify(login_id)
+            handle.logout()
+            _require(handle.is_logged_in is False and _login_id(key[2]) is None, "LOGOUT_UNVERIFIED")
+            return
+        self.stage = "download" if mode == "replace" else "login"
+        option = options.Never if mode == "replace" else options.Keep
+        _require(handle.is_logged_in is False, "SIMULATION_ALREADY_CONNECTED")
+        verify(None)
+        handle.login(option, False)
+        _require(handle.is_logged_in is True, "SIMULATION_LOGIN_FAILED")
+        current = _login_id(key[2])
+        _require(current is not None, "IDENTITY_UNVERIFIED")
+        app = verify(current)
+        _require(app.is_uptodate is True, "SIMULATION_DOWNLOAD_REQUIRED")
+        self.stage = "run"
+        if str(handle.application_state).lower() == "stop":
             verify(current)
-            _require(str(handle.application_state).lower() == "run", "SIMULATION_RUN_UNVERIFIED")
-        finally:
-            dispose = getattr(handle, "Dispose", None)
-            if callable(dispose):
-                dispose()
-            else:
-                import System
-                System.IDisposable.Dispose(handle)
+            handle.start()
+        verify(current)
+        _require(str(handle.application_state).lower() == "run", "SIMULATION_RUN_UNVERIFIED")

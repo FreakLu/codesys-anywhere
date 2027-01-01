@@ -33,6 +33,7 @@ class SimulationReader(object):
         self.system = System
         self.bridge = bridge
         self.handle = None
+        self.borrowed = False
         self.native = None
         self.generation = str(uuid.uuid4())
         self.query, self.contract = _bind_sp15_applications()
@@ -123,6 +124,12 @@ class SimulationReader(object):
     def check_session(self):
         self._check_session()
 
+    def borrow_handle(self, handle):
+        self._check_session()
+        _require(self.handle is None and handle.is_logged_in is True, "LOGIN_LOST")
+        self.handle = handle
+        self.borrowed = True
+
     def open_handle(self):
         self._check_session()
         if self.handle is None:
@@ -154,6 +161,9 @@ class SimulationReader(object):
 
     def close(self):
         handle, self.handle = self.handle, None
+        if self.borrowed:
+            self.borrowed = False
+            return
         if handle is not None:
             dispose = getattr(handle, "Dispose", None)
             if hasattr(dispose, "__call__"):
