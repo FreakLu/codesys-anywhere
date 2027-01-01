@@ -179,4 +179,4 @@ class ResidentBridge(SimulationBridge):
 
 
 def start(folder, projects, system, online):
-    arm_simulation(folder, projects, system, online, bridge_type=ResidentBridge)
+    return arm_simulation(folder, projects, system, online, bridge_type=ResidentBridge)

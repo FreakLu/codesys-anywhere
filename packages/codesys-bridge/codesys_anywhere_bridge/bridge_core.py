@@ -361,6 +361,8 @@ class CodesysBridge(object):
         self.workspace_root = os.path.abspath(workspace_root)
         self.projects = projects_api
         self.use_sp15_manager = False
+        self.watch_launcher = None
+        self.watch_ticket = None
         self._login_count = None
         self.system = system_api
         self.online = online_api
@@ -545,7 +547,8 @@ class CodesysBridge(object):
             "isoTime": iso_now,
             "agentVersion": __version__,
             "protocolVersion": BRIDGE_PROTOCOL_VERSION,
-            "capabilities": list(BRIDGE_CAPABILITIES),
+            "capabilities": list(BRIDGE_CAPABILITIES) + (["simulation_watch_v1"] if self.watch_launcher else []),
+            "watchTicket": self.watch_ticket,
             "writeCompatible": self._write_compatible(),
             "codesysVersion": codesys_ver,
             "xmlFormat": self._detect_xml_format(project),
@@ -624,6 +627,8 @@ class CodesysBridge(object):
             "save_project": self._handle_save_project,
         }
 
+        if self.watch_launcher:
+            handlers["prepare_watch"] = self._prepare_watch
         handler = handlers.get(action)
         if handler is None:
             return {
@@ -662,6 +667,16 @@ class CodesysBridge(object):
                 "error": "{0}\n{1}".format(err, traceback.format_exc()),
                 "timestamp": int(time.time() * 1000),
             }
+
+    def _prepare_watch(self, params):
+        # Only the interactive daemon installs this handler. Never accept scripts,
+        # paths, credentials, controller actions or variable names from the request.
+        if not self.watch_ticket or params != {"ticket": self.watch_ticket}:
+            raise AgentError("WATCH_REQUEST_EXPIRED", "Refresh the Bridge status and retry.")
+        import uuid
+        self.watch_ticket = str(uuid.uuid4())
+        self._require_open_project()
+        return self.watch_launcher()
 
     def _require_offline(self):
         online = self.is_plc_online()

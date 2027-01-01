@@ -2,11 +2,12 @@
 import os
 import sys
 import unittest
+import tempfile
 from collections import namedtuple
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from codesys_anywhere_bridge.resident import ResidentJob
-from codesys_anywhere_bridge.bridge_core import AgentError
+from codesys_anywhere_bridge.bridge_core import AgentError, CodesysBridge
 from codesys_anywhere_bridge.read_grant import Identity, Observation
 
 
@@ -31,6 +32,20 @@ class Reader:
 
 
 class ResidentTest(unittest.TestCase):
+    def test_watch_launcher_requires_interactive_registration_and_one_use_ticket(self):
+        with tempfile.TemporaryDirectory() as root:
+            project = type("Projects", (), {"primary": object()})
+            bridge = CodesysBridge(root, project, None)
+            def request(**params):
+                return bridge.dispatch_request({"action": "prepare_watch", "params": params})
+            self.assertEqual(request(ticket="first")["code"], "UNKNOWN_ACTION")
+            bridge.watch_launcher = lambda: {"session": "local"}
+            bridge.watch_ticket = "first"
+            self.assertEqual(request(ticket="first", script="any")["code"], "WATCH_REQUEST_EXPIRED")
+            self.assertEqual(request(ticket="first")["data"], {"session": "local"})
+            self.assertEqual(request(ticket="first")["code"], "WATCH_REQUEST_EXPIRED")
+            self.assertEqual(bridge.dispatch_request({"action": "login"})["code"], "FORBIDDEN_BY_SAFETY_FIREWALL")
+
     def test_rollover_and_private_history(self):
         now = 0
         job = ResidentJob(Reader(), lambda: now)

@@ -138,6 +138,9 @@ def arm_simulation(folder, projects, system, online, project_watch=False, bridge
     state = {"busy": False, "stop": getattr(bridge.job, "deadline", bridge.job.armed_at + 45000)}
 
     def stop():
+        if state.get("stopped"):
+            return
+        state["stopped"] = True
         bridge.next_beat = 0
         bridge.job.arm = None
         timer.Stop()
@@ -176,6 +179,7 @@ def arm_simulation(folder, projects, system, online, project_watch=False, bridge
         bridge.job.start_local()
         bridge.write_heartbeat()
         timer.Start()
+        return bridge.job.arm, stop
     except Exception:
         stop()
         raise

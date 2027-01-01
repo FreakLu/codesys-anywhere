@@ -38,6 +38,9 @@ def _get_anchor_dict():
 def stop_codesys_ui_daemon():
     state = _get_anchor_dict()
     state["running"] = False
+    stop_watch = state.pop("stop_watch", None)
+    if stop_watch:
+        stop_watch()
     old_timer = state.get("timer")
     if old_timer is not None:
         try:
@@ -63,9 +66,21 @@ def start_codesys_ui_daemon(workspace_root, projects_api, system_api, online_api
     )
     gui = sys.platform == "cli" and bool(getattr(system_api, "ui_present", True))
     agent.use_sp15_manager = gui and "3.5.15." in agent._ide_version()
+    state = _get_anchor_dict()
+    if gui and agent.use_sp15_manager and agent._write_compatible() and online_api is not None:
+        import uuid
+
+        def prepare_watch():
+            from .resident import start
+            folder = os.path.join(agent.meta_dir, "resident-watch")
+            session, stop_watch = start(folder, projects_api, system_api, online_api)
+            state["stop_watch"] = stop_watch
+            return {"session": session}
+
+        agent.watch_launcher = prepare_watch
+        agent.watch_ticket = str(uuid.uuid4())
     agent.write_heartbeat()
 
-    state = _get_anchor_dict()
     gen = int(state.get("generation", 0)) + 1
     state["generation"] = gen
     state["running"] = True
