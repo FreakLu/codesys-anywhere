@@ -3,6 +3,15 @@ import { Script } from 'node:vm';
 import { expect, it } from 'vitest';
 import { sampleChartHtml } from '../src/ui/sampleChart';
 
+it('starts Watch with empty lanes and keeps the interactive chart in the same webview', () => {
+  const html = sampleChartHtml('', [{ name: 'Main.caSimWave', kind: 'number', points: [] }], 375, undefined, true);
+  expect(html).toContain('Freeze display');
+  expect(html).toContain('Main.caSimWave');
+  expect(html).toContain('id="cancel"');
+  const source = html.match(/<script nonce="[a-f0-9]+">([\s\S]*?)<\/script>/)![1];
+  expect(() => new Script(source)).not.toThrow();
+});
+
 it('renders local sample gaps without embedding untrusted labels in the chart script', () => {
   const html = sampleChartHtml('file.csv', [{
     name: '</script><script>alert(1)</script>',

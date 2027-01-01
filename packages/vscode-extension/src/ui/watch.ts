@@ -1,0 +1,104 @@
+import { esc } from './telemetryRenderer';
+import { tr } from './language';
+
+export function watchMarkup(names: string[]) {
+  const t = (label: string) => esc(tr(label));
+  return `<div class="watch">
+    <div class="toolbar"><strong>SP15 · WatchSimulation</strong>
+      <span class="badge">${t('Read-only simulation')}</span>
+      <button id="hold" disabled aria-pressed="false">${t('Freeze display')}</button>
+      <button id="cancel">${t('Cancel capture')}</button>
+    </div>
+    <progress max="10000" value="0" aria-label="${t('Capture progress')}"></progress>
+    <p id="status" role="status">${t('Waiting for arm_simulation.py in the running simulation (up to 2 min).')}</p>
+    <table><thead><tr><th>${t('Plot')}</th><th>${t('Signal')}</th><th>${t('Value')}</th>
+      <th>${t('Changes')}</th></tr></thead>
+      <tbody>${names.map((name, i) => `<tr class="tone${i}">
+        <td><input type="checkbox" checked aria-label="${t('Plot')} ${esc(name)}"></td>
+        <th scope="row">${esc(name)}</th><td class="value">—</td><td class="changes">—</td>
+      </tr>`).join('')}</tbody>
+    </table>
+  </div>`;
+}
+
+export const watchStyle = `
+.toolbar{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:10px}
+.badge{color:var(--vscode-descriptionForeground);margin-right:auto}
+.watch progress{width:100%;height:4px;accent-color:var(--vscode-progressBar-background)}
+.watch table{border-collapse:collapse;width:100%;text-align:left;font:inherit}
+.watch th,.watch td{padding:4px 8px;border-bottom:1px solid var(--vscode-panel-border,GrayText)}
+.watch th{font-weight:500;overflow-wrap:anywhere}
+.watch td:first-child,.watch thead th:first-child{width:1%;text-align:center}
+.watch input{min-width:0;accent-color:var(--plot);cursor:pointer}
+.watch thead{color:var(--vscode-descriptionForeground)}
+.watch tr>:nth-last-child(-n+2){text-align:right}
+.watch tbody tr>:not(:first-child){font-family:var(--vscode-editor-font-family,monospace)}
+.watch tbody th{color:var(--plot)}
+.watch .value{transition:background-color .25s}
+.watch .changed{background:var(--vscode-editor-findMatchHighlightBackground,#8884)}
+.watch #status{overflow-wrap:anywhere;margin:4px 0}
+.watch #status.error{color:var(--vscode-errorForeground)}
+.watch + p{margin:6px 0}
+@media(max-height:680px),(max-width:550px){header:has(.watch){position:static}}
+`;
+
+export const watchScript = `
+const api=acquireVsCodeApi();
+const rows=Array.from(document.querySelectorAll('.watch tbody tr'));
+const statusLine=byId('status');
+let pending, frozen=false, frameCount=0;
+function drawPreview(update) {
+  const {series,capture}=update;
+  const firstFrame=frameCount===0;
+  frameCount=capture.receivedFrames;
+  times=series[0].points.map(p=>p.timeMs);
+  if(firstFrame && times.length) marks[0]=times[0];
+  if(times.length && follow) marks[1]=times[times.length-1];
+  series.forEach((s,i)=>{
+    const row=rows[i], lane=tracks[i].canvas.parentElement;
+    const points=s.points.map(p=>[p.timeMs,p.value]);
+    const last=points.at(-1)?.[1];
+    const value=row.querySelector('.value'), display=last==null?'—':String(last);
+    if(value.textContent!==display){
+      value.textContent=display;
+      value.classList.add('changed');
+      clearTimeout(value.flash);
+      value.flash=setTimeout(()=>value.classList.remove('changed'),300);
+    }
+    row.querySelector('.changes').textContent=s.changes??'—';
+    lane.querySelector('.stats').textContent=display;
+    lane.querySelector('.quality').textContent=s.valid+' / '+points.length;
+    Object.assign(tracks[i],makeTrack(tracks[i].canvas,points,s.gaps));
+  });
+  render();
+}
+rows.forEach((row,i)=>row.querySelector('input').onchange=e=>{
+  tracks[i].canvas.parentElement.hidden=!e.target.checked;
+  render();
+});
+byId('hold').onclick=()=>{
+  frozen=!frozen;
+  byId('hold').setAttribute('aria-pressed',String(frozen));
+  byId('hold').textContent=frozen?ui.resume:ui.freeze;
+  if(!frozen && pending) drawPreview(pending);
+};
+byId('cancel').onclick=()=>{
+  byId('cancel').disabled=true;
+  api.postMessage({type:'cancel'});
+};
+window.addEventListener('message',({data:m})=>{
+  if(m.type==='preview'){
+    pending=m.value;
+    const c=pending.capture;
+    document.querySelector('progress').value=c.elapsedMs;
+    byId('hold').disabled=false;
+    statusLine.textContent=c.elapsedMs+' / '+c.durationMs+' ms · '+ui.frames+' '+c.receivedFrames+' · '+ui.missed+' '+c.missedSlots;
+    if(!frozen) drawPreview(pending);
+  } else if(m.type==='end'){
+    byId('cancel').disabled=true;
+    statusLine.classList.toggle('error',m.failed);
+    statusLine.textContent=m.text;
+  }
+});
+api.postMessage({type:'ready'});
+`;

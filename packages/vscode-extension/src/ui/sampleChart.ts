@@ -1,5 +1,6 @@
 import { randomBytes } from 'node:crypto';
 import { MonitorSample, summarizeSamples } from '@codesys-anywhere/core';
+import { watchMarkup, watchScript, watchStyle } from './watch';
 import { tr } from './language';
 import { esc } from './telemetryRenderer';
 
@@ -12,7 +13,7 @@ interface Series {
 const colors = ['blue', 'orange', 'green', 'purple', 'yellow', 'red'];
 
 export function sampleChartHtml(file: string, series: Series[], gapMs: number,
-  capture?: { endReason: string; elapsedMs: number; durationMs: number }) {
+  capture?: { endReason: string; elapsedMs: number; durationMs: number }, live = false) {
   const nonce = randomBytes(16).toString('hex');
   const labels = (s: string) => esc(tr(s));
   const data = series.map(s => s.points.map(p => [p.timeMs, p.value]));
@@ -24,8 +25,8 @@ export function sampleChartHtml(file: string, series: Series[], gapMs: number,
     const gaps = events.filter(e => e.kind === 'gap').map(e =>
       [e.previousValidMs ?? points[0].timeMs, e.nextValidMs ?? points[points.length - 1].timeMs]);
     return `<section class="lane tone${i % colors.length}">
-      <div class="legend"><strong>${esc(name)}</strong><span>${stats}</span>
-        <span>${labels('Valid samples')} ${s.valid}/${s.samples} · ${labels('Gaps')} ${s.gaps}</span>
+      <div class="legend"><strong>${esc(name)}</strong><span class="stats">${stats}</span>
+        <span class="quality">${labels('Valid samples')} ${s.valid}/${s.samples} · ${labels('Gaps')} ${s.gaps}</span>
         <output></output></div>
       <canvas data-gaps="${esc(JSON.stringify(gaps))}" aria-label="${esc(name)}"></canvas>
     </section>`;
@@ -48,11 +49,13 @@ export function sampleChartHtml(file: string, series: Series[], gapMs: number,
   canvas{display:block;width:100%;height:106px;cursor:crosshair;color:var(--plot)}
   ${colors.map((c,i) => '.tone'+i+'{--plot:var(--vscode-charts-'+c+','+
     ['#3783ce','#dd812e','#259b70','#a871d7','#b69218','#db525c'][i]+')}').join('')}
+  ${live ? watchStyle : ''}
   </style></head><body><header>
-  <h1>${labels('Offline samples')} · ${esc(file)}</h1>
+  <h1>${live ? labels('Simulation Watch') : labels('Offline samples') + ' · ' + esc(file)}</h1>
+  ${live ? watchMarkup(series.map(s => s.name)) : ''}
   ${capture ? '<p>' + labels('Capture') + ' · ' + esc(capture.endReason) + ' · ' +
     capture.elapsedMs + ' / ' + capture.durationMs + ' ms</p>' : ''}
-  <p>${labels('Full-file statistics')} · ${labels('Gap threshold')} ${gapMs} ms · ${labels('Shading marks missing data. Click to place A and B on samples.')}</p>
+  <p>${labels(live ? '10 s window' : 'Full-file statistics')} · ${labels('Gap threshold')} ${gapMs} ms · ${labels('Shading marks missing data. Click to place A and B on samples.')}</p>
   <nav><button id="out" aria-label="${labels('Zoom out')}">−</button><button id="in" aria-label="${labels('Zoom in')}">+</button>
   <button id="all">${labels('Fit all')}</button><input id="pan" type="range" min="0" max="10000" value="0" aria-label="${labels('Pan')}">
   <button id="a" aria-pressed="true">A</button><button id="b" aria-pressed="false">B</button>
@@ -62,22 +65,27 @@ export function sampleChartHtml(file: string, series: Series[], gapMs: number,
   <script nonce="${nonce}">
   const data = ${JSON.stringify(data)};
   const gapMs = ${gapMs};
+  const live = ${live};
   ${chartScript}
+  ${live ? 'const ui=' + JSON.stringify({ freeze: tr('Freeze display'), resume: tr('Resume display'),
+    frames: tr('Frames'), missed: tr('Missed') }).replace(/</g, '\\u003c') + ';' + watchScript : ''}
   </script></body></html>`;
 }
 
 const chartScript = `
 const byId = id => document.getElementById(id);
-const times = [...new Set(data.flatMap(points => points.map(p => p[0])))].sort((a,b) => a-b);
-const start = times[0], end = times[times.length-1], full = end-start || 1;
+let times = [...new Set(data.flatMap(points => points.map(p => p[0])))].sort((a,b) => a-b);
+const start = live ? 0 : times[0], end = live ? 10000 : times[times.length-1], full = end-start || 1;
 const marks = [start,end];
-const tracks = Array.from(document.querySelectorAll('canvas'), (canvas,i) => {
-  const points = data[i], values = points.map(p=>p[1]).filter(v=>v!==null);
+let follow = live;
+function makeTrack(canvas,points,gaps) {
+  const values = points.map(p=>p[1]).filter(v=>v!==null);
   const bit = typeof values[0]==='boolean';
   const lo = bit || !values.length ? 0 : Math.min(...values);
   const hi = bit || !values.length ? 1 : Math.max(...values);
-  return {canvas,points,bit,lo,hi,lookup:new Map(points),gaps:JSON.parse(canvas.dataset.gaps)};
-});
+  return {canvas,points,bit,lo,hi,lookup:new Map(points),gaps};
+}
+const tracks = Array.from(document.querySelectorAll('canvas'),(canvas,i)=>makeTrack(canvas,data[i],JSON.parse(canvas.dataset.gaps)));
 let left=start, width=full, active=0;
 const fmt = t => Number(t.toFixed(6))+' ms';
 function select(i) {
@@ -87,6 +95,7 @@ function select(i) {
 }
 function render() {
   left=Math.max(start,Math.min(left,start+full-width));
+  byId('prev').disabled=byId('next').disabled=!times.length;
   byId('pan').disabled=byId('out').disabled=width===full;
   byId('in').disabled=width<=full/1024 || start===end;
   byId('pan').value=width===full ? 0 : 10000*(left-start)/(full-width);
@@ -98,6 +107,7 @@ function render() {
     return node;
   }));
   for(const {canvas,points,bit,lo,hi,lookup,gaps} of tracks) {
+    if(canvas.parentElement.hidden) continue;
     const w=canvas.clientWidth,h=canvas.clientHeight,dpr=window.devicePixelRatio||1;
     canvas.width=Math.round(w*dpr); canvas.height=Math.round(h*dpr);
     const ctx=canvas.getContext('2d');
@@ -143,17 +153,21 @@ function zoom(factor) {
   render();
 }
 function step(delta) {
+  if(!times.length) return;
+  if(active===1) follow=false;
   const index=Math.max(0,Math.min(times.length-1,times.indexOf(marks[active])+delta));
   const t=marks[active]=times[index];
   if(t<left || t>left+width) left=t-width/2;
   render();
 }
-for(const {canvas,points} of tracks) canvas.onclick=e=>{
+for(const track of tracks) track.canvas.onclick=e=>{
+  const {canvas,points}=track;
   const time=left+width*e.offsetX/canvas.clientWidth;
   const visible=points.filter(p=>p[0]>=left && p[0]<=left+width);
   if(!visible.length) return;
   const nearest=visible.reduce((a,b)=>Math.abs(a[0]-time)<=Math.abs(b[0]-time)?a:b)[0];
   if(Math.abs(nearest-time)>Math.max(gapMs/2,width*5/canvas.clientWidth)) return;
+  if(active===1) follow=false;
   marks[active]=nearest;
   select(1-active);
   render();
