@@ -6,7 +6,7 @@ import {
   summarizeLiveWatch,
   liveWatchSession,
   onlineSession,
-  communicationInfo,
+  communicationInfo, dialogStatus,
   searchWatchVariables,
   watchDiagnosis,
   sampleLiveWatch,
@@ -29,6 +29,7 @@ import {
 } from '@codesys-anywhere/core';
 
 const commands = [
+  ['dialog-status','dialog_status','Read the independent Windows dialog heartbeat and blocking state. No text, button invocation, login or IDE request.', ''],
   ['communication-info','communication_info','Read saved project communication settings, gateway and previous scan records from the active IDE. Cache may be stale. No network scan, login, device verification or configuration changes.', ''],
   ['online-status','online_status','Check the bound interactive IDE target, operator approval, program match and RUN state. No login or prompt.', ''],
   ['online-request','online_request','Ask the local operator to allow read access for this workspace and target in CODESYS. Returns immediately. Check online_status for approval. Never self-approve.', ''],
@@ -204,7 +205,7 @@ export const analysisTools = commands.map(([command, suffix, description, option
     limit: { type: 'integer', minimum: 1, maximum: 100 },
     offset: { type: 'integer', minimum: 0 },
   };
-  if (command === 'communication-info' || command.startsWith('online-') || command === 'watch-diagnose' || command === 'watch-progress' || command === 'watch-cancel' || command === 'watch-sample' || command === 'watch-snapshot' || command === 'watch-history' || command === 'capture-simulation' || command === 'capture-project' || command === 'read-watch-capture') {
+  if (command === 'dialog-status' || command === 'communication-info' || command.startsWith('online-') || command === 'watch-diagnose' || command === 'watch-progress' || command === 'watch-cancel' || command === 'watch-sample' || command === 'watch-snapshot' || command === 'watch-history' || command === 'capture-simulation' || command === 'capture-project' || command === 'read-watch-capture') {
     delete properties.limit;
     delete properties.offset;
   }
@@ -277,6 +278,7 @@ export async function analyze(command: string, workspace: string, args: Record<s
     )
       throw Error('Invalid ' + k);
   }
+  if (command==='dialog-status') return dialogStatus(workspace);
   if (command==='communication-info') return communicationInfo(workspace);
   if (command.startsWith('online-')) return onlineSession(workspace,
     command.slice(7) as Parameters<typeof onlineSession>[1], args.lease as string|undefined);

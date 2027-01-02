@@ -23,3 +23,4 @@ export * from './diagnostics/watchVariables';
 export * from './diagnostics/watchDiagnosis';
 export * from './diagnostics/watchRecording';
 export * from './diagnostics/sampleEvidence';
+export * from './transport/dialogTransport';
