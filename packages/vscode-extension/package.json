@@ -212,6 +212,12 @@
         "category": "CODESYS Anywhere"
       },
       {
+        "command": "codesysAnywhere.dialogDetails",
+        "title": "%codesysAnywhere.dialogDetails%",
+        "category": "CODESYS Anywhere",
+        "enablement": "isWorkspaceTrusted && isWindows"
+      },
+      {
         "command": "codesysAnywhere.communicationInfo",
         "title": "%codesysAnywhere.communicationInfo%",
         "category": "CODESYS Anywhere",
@@ -430,6 +436,12 @@
           "type": "boolean",
           "default": true,
           "description": "%codesysAnywhere.previewStComments.description%"
+        },
+        "codesysAnywhere.dialogMonitor": {
+          "type": "boolean",
+          "default": true,
+          "scope": "machine",
+          "description": "%codesysAnywhere.dialogMonitor.description%"
         },
         "codesysAnywhere.backgroundLaunch": {
           "type": "boolean",

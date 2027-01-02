@@ -1,4 +1,5 @@
 import {analyze} from '@codesys-anywhere/agent-tools/dist/analysis';
+import {DialogMonitor, type DialogAction} from './dialogMonitor';
 import {openDevicePanel} from './devicePanel';
 import {safeFile,safeSourceRoot} from '@codesys-anywhere/core';
 import {analysisHtml,requestFor,Page,Query} from './ui/analysis';
@@ -225,6 +226,7 @@ class TelemetryWebviewProvider implements vscode.WebviewViewProvider {
     private readonly workspaceState:vscode.Memento,
     private readonly history:HistoryView,
     private readonly tree:ObjectsTreeDataProvider,
+    private readonly dialogs: DialogMonitor,
     private readonly draftHint: (engine:ThreeWaySyncEngine)=>string|undefined
   ) {
     this.initialShare=workspaceState.get<number>('sidebar.objectShare',62);
@@ -276,7 +278,7 @@ class TelemetryWebviewProvider implements vscode.WebviewViewProvider {
           void vscode.commands.executeCommand(msg.command.includes('.')?msg.command:'codesysAnywhere.'+msg.command);
           return;
         }
-        if (!msg?.command || !['syncNow','createObject','search','openProject','getStarted','connect','review','applyMerge','capabilities','verifyAndSave','diagnose','problems'].includes(msg.command)) return;
+        if (!msg?.command || !['dialogDetails','syncNow','createObject','search','openProject','getStarted','connect','review','applyMerge','capabilities','verifyAndSave','diagnose','problems'].includes(msg.command)) return;
         const cmdId = `codesysAnywhere.${msg.command}`;
         void vscode.commands.executeCommand(cmdId, msg.arg);
       }
@@ -338,7 +340,7 @@ class TelemetryWebviewProvider implements vscode.WebviewViewProvider {
           }:undefined,
           config: engine.getConfig(),
           state: displayState(engine,heartbeat), checking:frame?.checking, activity,
-          heartbeat, building: engine.building, connecting:connecting||launching,
+          dialog:this.dialogs.current?.kind, heartbeat, building: engine.building, connecting:connecting||launching,
           draftHint:this.draftHint(engine),busy:verifying,mismatch:mismatch(engine,heartbeat),
           dirty:vscode.workspace.textDocuments.filter(d=>d.isDirty && d.uri.scheme==='file' && /\.st$/i.test(d.uri.fsPath) && d.uri.fsPath.startsWith(engine.getSourceRoot()+path.sep)).length,
           objectCount,
@@ -713,11 +715,34 @@ export function activate(context: vscode.ExtensionContext): void {
   const treeProvider = new ObjectsTreeDataProvider(context.extensionUri, () => engine);
   const resolveNode = (arg?:ObjectTreeNode & {objectKey?:string}) =>
     arg?.objectKey ? findNode(treeProvider.getChildren(),arg.objectKey) : arg;
+  const dialogs=new DialogMonitor(context.extensionPath,()=>refreshAllUi(),extensionVersion);
+  const monitorEnabled=()=>process.platform==='win32' && !vscode.env.remoteName && vscode.workspace.isTrusted &&
+    vscode.workspace.getConfiguration('codesysAnywhere').get<boolean>('dialogMonitor',true);
+  context.subscriptions.push(dialogs,vscode.commands.registerCommand('codesysAnywhere.dialogDetails',async()=>{
+    const current=dialogs.current;
+    const actions=new Map<string,DialogAction>();
+    if(current?.kind==='about'){
+      actions.set(tr('Version information…'),'open');
+      actions.set(tr('Close About'),'dismiss');
+    } else if(current?.kind==='version') actions.set(tr('Back to About'),'back');
+    const copy=tr('Copy diagnostics');
+    const title=current?.kind==='about'?'About CODESYS':current?.kind==='version'?'Detailed version information':
+      current?'CODESYS is waiting for input':'CODESYS dialog history';
+    const detail=current?.kind==='blocked' ? tr('Handle this dialog in CODESYS. Its contents are not collected.') :
+      current ? 'CODESYS V3.5 SP18 Patch 6 + (64-bit)' : tr('No active dialog detected.');
+    const report=dialogs.report;
+    const choice=await vscode.window.showInformationMessage(tr(title),
+      {modal:true,detail:detail+'\n\n'+report.split('\n').slice(-4).join('\n')},...actions.keys(),copy);
+    if(choice===copy) return vscode.env.clipboard.writeText(report);
+    const action=choice && actions.get(choice);
+    if(current && action && (!monitorEnabled() || !(await dialogs.act(current,action))))
+      void vscode.window.showWarningMessage(tr('Dialog changed or action unconfirmed. Check CODESYS before retrying.'));
+  }));
   const telemetryProvider = new TelemetryWebviewProvider(
     context.extensionUri,
     getWorkspaceRoot,
     () => engine,
-    context.workspaceState,history,treeProvider,
+    context.workspaceState,history,treeProvider,dialogs,
     active=>{ const conflicts=Object.values(active.getState().conflicts); return conflicts.length===1 ? statusFor(active,conflicts[0]) : undefined; }
   );
 
@@ -1070,6 +1095,7 @@ export function activate(context: vscode.ExtensionContext): void {
       void vscode.commands.executeCommand('setContext','codesysAnywhere.configured',configured);
     }
     if (!ws || !engine || !configured) {
+      dialogs.dispose();
       enableEditorWatch(false);
       syncStatusBar.hide();
       buildStatusBar.hide();
@@ -1084,6 +1110,7 @@ export function activate(context: vscode.ExtensionContext): void {
       engine.getObjectMap();
     } catch {
       enableEditorWatch(false);
+      dialogs.dispose();
       syncStatusBar.hide(); buildStatusBar.hide(); diagnostics.clear();
       telemetryProvider.refresh(); treeProvider.refresh(true);
       return;
@@ -1093,13 +1120,19 @@ export function activate(context: vscode.ExtensionContext): void {
     const hb = engine.transport.getHeartbeat();
     const state = displayState(engine,hb);
     const now=Date.now();
+    const target=engine.getConfig().projectFile;
+    const bound=target && monitorEnabled() && (!hb || (hb.projectOpen && hb.openProjectPath && !mismatch(engine,hb)));
+    dialogs.update(bound ? ws+'\0'+target : undefined,hb?.pid,hb?.timestamp,
+      sessionAction?.button ?? (deviceActivity?'device':engine.building?'build':state.syncState==='syncing'?'sync':
+      connecting || opening || launching?'connect':verifying?'verify':'idle'),
+      state.syncState==='error'||state.buildState==='failed',hb?.codesysVersion,state.lastError);
     const previousWait=projectWait;
     projectWait=nextProjectWait(projectWait,hb,now);
     if(projectWait?.candidate && !previousWait?.candidate) {
       clearTimeout(settle);
       settle=setTimeout(()=>refreshAllUi(true),350);
     }
-    if(previousWait && !projectWait && !hb) {
+    if(previousWait && !projectWait && !hb && !dialogs.current) {
       void vscode.window.showWarningMessage(tr('Bridge did not respond within 3 minutes. Check Windows dialogs, then choose Connect Workspace again.'));
     }
     if (hb) {
@@ -1156,6 +1189,12 @@ export function activate(context: vscode.ExtensionContext): void {
         : pills.syncSeverity === 'warning'
           ? new vscode.ThemeColor('statusBarItem.warningBackground')
           : undefined;
+    if(dialogs.current) {
+      syncStatusBar.text='$(warning) CDS · '+tr('Waiting for input');
+      syncStatusBar.tooltip=tr('CODESYS is waiting for input');
+      syncStatusBar.command='codesysAnywhere.dialogDetails';
+      syncStatusBar.backgroundColor=new vscode.ThemeColor('statusBarItem.warningBackground');
+    }
     syncStatusBar.show();
 
     buildStatusBar.text = pills.buildText;

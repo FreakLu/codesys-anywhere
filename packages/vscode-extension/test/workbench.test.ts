@@ -1,3 +1,4 @@
+import {allowed,parseDialog,DialogMonitor} from '../src/dialogMonitor';
 import {expect,it} from 'vitest';
 import {communicationDetails,communicationPage} from '../src/ui/communication';
 import {createDefaultWorkspaceConfig,createInitialRuntimeState,ConflictRecord,AgentHeartbeat} from '@codesys-anywhere/core';
@@ -481,4 +482,45 @@ it('retries a Bridge metadata read after EIO even with an unchanged file timesta
     ...opts, inspect: () => ({state: 'restart_required'} as any),
   });
   expect(retry.shouldNotify).toBe(true);
+});
+
+it('gives blocking dialogs priority over a running operation without hiding offline replay',()=>{
+  configureLanguage('zh-cn');
+  try {
+    const loading={...base,heartbeat:null,activity:{label:'Syncing…',since:1,pendingLink:true}};
+    for(const dialog of ['blocked','about','version'] as const){
+      const html=renderTelemetryBody({...loading,dialog});
+      expect(html).toContain('data-command="dialogDetails"');
+      expect(html).toContain('查看弹窗');
+      expect(html).not.toContain('class="progress"');
+      expect(html).not.toContain('data-start=');
+      expect(html).toContain('data-command="watchReplay"');
+    }
+    expect(renderTelemetryBody(loading)).toContain('class="progress"');
+  } finally {configureLanguage('en');}
+});
+
+it('rejects unrecognized window data and stale or inappropriate actions',()=>{
+  expect(parseDialog('none')).toBeUndefined();
+  expect(()=>parseDialog('about:1:2:3:4\nback')).toThrow();
+  const a=parseDialog('about:10:11:11:12')!;
+  const b=parseDialog('version:10:11:13:14')!;
+  expect(allowed(a,a,'open')).toBe(true);
+  expect(allowed(a,a,'dismiss')).toBe(true);
+  expect(allowed(b,b,'back')).toBe(true);
+  expect(allowed(b,b,'dismiss')).toBe(false);
+  expect(allowed({...a},a,'open')).toBe(false);
+  const unknown=parseDialog('blocked')!;
+  expect(allowed(unknown,unknown,'dismiss')).toBe(false);
+});
+
+it('keeps dialog diagnostics bounded and omits paths and raw error text',()=>{
+  const monitor=new DialogMonitor('',()=>{},'0.9.0');
+  monitor.update('/private/project',undefined,10,'idle',false,'3.5.18.60');
+  expect(monitor.report).toContain('3.5.18.60');
+  expect(monitor.report).not.toContain('/private/project');
+  monitor.update('/private/project',undefined,10,'login',true,'untrusted message','AGENT_TIMEOUT private data');
+  expect(monitor.report).not.toMatch(/private|untrusted/);
+  monitor.dispose();
+  expect(monitor.report).not.toContain('3.5.18.60');
 });

@@ -1,4 +1,6 @@
 {
+  "codesysAnywhere.dialogMonitor.description": "Detect blocking windows in the connected Windows IDE. A local PowerShell worker runs until the workspace or IDE closes. Only verified information dialogs offer actions.",
+  "codesysAnywhere.dialogDetails": "Show CODESYS Dialog and Recent Diagnostics",
   "codesysAnywhere.backgroundLaunch.description": "On Windows, ask the interactive CODESYS IDE to start minimized when connecting. The IDE may still show prompts.",
   "codesysAnywhere.diagnose": "Diagnose Project",
   "codesysAnywhere.verifyAndSave": "Sync, Build & Save",

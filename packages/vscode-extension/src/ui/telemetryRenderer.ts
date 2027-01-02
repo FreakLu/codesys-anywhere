@@ -1,3 +1,4 @@
+import type {DialogKind} from '../dialogMonitor';
 import {tr, translateStatus} from './language';
 import { indicators } from './statusFormatter';
 import path from 'node:path';
@@ -27,6 +28,7 @@ export interface TelemetryViewSnapshot {
   draftHint?: string;
   activity?: {label:string; since:number; pendingLink?:boolean; button?:'login'|'logout'};
   checking?:boolean;
+  dialog?:DialogKind;
   connecting?: boolean;
   objectCount: number;
 }
@@ -152,13 +154,13 @@ function project(snap:TelemetryViewSnapshot) {
   const conflicts = Object.values(s.conflicts);
   const saved = !config.projectFile || !h?.projectOpen || snap.mismatch || typeof h.projectDirty!=='boolean'
     ? 'Save unknown' : h.projectDirty ? 'Project unsaved' : 'Project saved';
-  const working = !!(snap.activity || snap.checking || snap.connecting || snap.busy || snap.building || (h && s.syncState==='syncing'));
+  const working = !!(snap.dialog || snap.activity || snap.checking || snap.connecting || snap.busy || snap.building || (h && s.syncState==='syncing'));
   const local = snap.dirty ? tr('Unsaved ST')+' · '+snap.dirty
     : s.queuedRelPaths.length ? tr('PENDING')+' · '+s.queuedRelPaths.length
     : !s.baseCommitSha ? tr('Not initialized') : tr('Local files');
   const syncText = sync.label==='OFFLINE' ? tr(s.baseCommitSha?'Offline editing':'Not initialized')
     : translateStatus(sync.label);
-  const pendingLink = !!(snap.activity?.pendingLink || snap.connecting || snap.checking);
+  const pendingLink = !snap.dialog && !!(snap.activity?.pendingLink || snap.connecting || snap.checking);
   const connection = pendingLink ? snap.activity?.label || tr('Checking connection…') : translateStatus(bridge.label);
   const linkLabel = 'VS Code · '+local+' ↔ CODESYS · '+connection+
     (s.baseCommitSha ? '\n'+tr('Sync baseline')+' · '+s.baseCommitSha : '');
@@ -269,7 +271,8 @@ function project(snap:TelemetryViewSnapshot) {
     : !working && h?.projectOpen && !online ? editIssue || connectionIssue : '';
   const notice = simulation && sync.label.startsWith('PLC-LOCKED')
     ? tr('Writes paused') + (s.queuedRelPaths.length ? ' · '+s.queuedRelPaths.length+' '+tr('pending') : '') : activity;
-  const stage = snap.activity;
+  const stage = snap.dialog ? undefined : snap.activity;
+  const dialogTitle=snap.dialog==='about'?'About CODESYS':snap.dialog==='version'?'Detailed version information':'CODESYS is waiting for input';
   const routeLabel=tr('Communication details');
   return `<div class="projectRow">
     <button class="target" data-command="openProject" aria-label="${esc(switchLabel+' · '+target)}"
@@ -283,15 +286,16 @@ function project(snap:TelemetryViewSnapshot) {
     <span class="endpoint">${editorMark}VS Code</span>
     <div class="track ${pendingLink?'cyan':h?tone:'standby'}" aria-hidden="true">
       <i class="light ${localTone} lit"></i>
-      <div class="wire">${healthy?'<i class="signal"></i>':''}</div>
+      <div class="wire">${healthy && !snap.dialog?'<i class="signal"></i>':''}</div>
       <i class="light ${remoteTone} ${h||pendingLink?'lit':''}"></i>
     </div>
-    <span class="endpoint">${bridgeMark(remoteTone,pendingLink || syncing || !!stage)}CODESYS</span>
+    <span class="endpoint">${bridgeMark(remoteTone,!snap.dialog && (pendingLink || syncing || !!stage))}CODESYS</span>
   </div>
-  ${stage ? `<div class="progress" role="status" title="${esc(stage.label)}"><span>${esc(stage.label)}</span><time data-start="${stage.since}"></time>
+  ${snap.dialog ? `<div class="dialogNotice" role="alert"><span>${esc(tr(dialogTitle))}</span>
+    ${button('dialogDetails','View dialog')}</div>` : stage ? `<div class="progress" role="status" title="${esc(stage.label)}"><span>${esc(stage.label)}</span><time data-start="${stage.since}"></time>
     <button data-command="showOutput" title="${tr('View log')}" aria-label="${tr('View log')}">${mark('log')}</button></div>`
     : `<div class="status" role="status"><span class="${tone}" title="${esc(syncText)}">${statusGlyph(tone==='amber'?'PENDING':sync.label,tone)}${esc(notice)}</span> · ${tr(saved)}</div>`}
-  ${visibleHint && !stage ? `<div class="hint">${esc(visibleHint)}</div>` : ''}
+  ${visibleHint && !stage && !snap.dialog ? `<div class="hint">${esc(visibleHint)}</div>` : ''}
   <div class="commandBar">
     <div class="editActions" role="group" aria-label="${tr('Project actions')}">
       ${control('syncNow','sync','Sync',syncIssue || tr('Sync now')+' · '+tr('Sync saved ST changes between VS Code and CODESYS'),!!syncIssue)}
@@ -333,6 +337,8 @@ export function renderTelemetryHtml(snap:TelemetryViewSnapshot,body=renderTeleme
   .primary{width:100%;background:var(--vscode-button-background);color:var(--vscode-button-foreground);border-color:var(--vscode-button-border,transparent);padding:3px 5px;margin:5px 0 2px}
   .primary:hover:enabled{background:var(--vscode-button-hoverBackground)}
   button:disabled{cursor:default;color:var(--vscode-foreground);background:var(--vscode-button-secondaryBackground)}
+  .dialogNotice{display:flex;align-items:center;justify-content:space-between;gap:6px;color:var(--vscode-editorWarning-foreground);border-left:2px solid currentColor;padding:2px 6px;margin:4px 0}
+  .dialogNotice button{flex-shrink:0;color:var(--vscode-textLink-foreground)}
   .link:hover{text-decoration:underline}
   .welcome .link{display:block;color:var(--vscode-textLink-foreground);text-align:left;margin:4px 0}
   .projectRow,.commandBar,.editActions,.debugBar,.progress,.channel,.endpoint,.track{display:flex;align-items:center}
