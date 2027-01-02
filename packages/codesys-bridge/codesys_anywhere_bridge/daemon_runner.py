@@ -297,6 +297,7 @@ def _idle_identity(agent, state):
     if (beat["plcOnline"] is not False or beat["projectActivity"] or beat["projectDirty"] is not False
             or beat["watchSession"] or watching
             or getattr(agent.online_access, "form", None) is not None
+            or getattr(agent.online_access, "prompt", None) is not None
             or (pending and time.time() - pending[1] <= 5)
             or any(n.startswith("req-") and n.endswith(".json") for n in os.listdir(agent.requests_dir))):
         return None

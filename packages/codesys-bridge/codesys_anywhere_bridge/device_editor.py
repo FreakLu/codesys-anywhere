@@ -91,7 +91,7 @@ def _checked(agent, params):
     mode = params.get("mode")
     # Editor clicks use a separate ticket namespace. MCP/CLI online-login
     # continues to check the persistent, target-specific operator grant.
-    if mode in ("status", "login", "logout", "authenticate"):
+    if mode in ("status", "login", "logout", "authenticate", "prompt", "finish", "cancel"):
         _require(agent.online_access is not None, "ONLINE_API_UNAVAILABLE")
         return agent.online_access.request(params, editor=True)
     expected = {"list": {"mode"}, "scan": {"mode", "ticket", "gateway"},
@@ -160,17 +160,19 @@ def _checked(agent, params):
     gate = gateways[guid][0]
     _check_scan(agent, gate, row, proof)
     access = agent.online_access
-    _require(not access or (not access.form and not access.owner and not access.watch), "DEVICE_BUSY")
+    _require(not access or (not access.form and not access.owner and not access.watch and not access.prompt), "DEVICE_BUSY")
     agent._require_offline()
     _require(target == _snapshot(agent)[1], "ONLINE_TARGET_CHANGED")
     # Change only the in-memory communication path. Never save other IDE changes.
-    same_path = target[1:3] == (guid, row["address"]) and target[3] in (1, 5)
+    same_path = target[1:3] == (guid, row["address"]) and target[3] == 1
     if not same_path:
         device.set_gateway_and_address(gate, row["address"])
     current, check = _snapshot(agent, inspect_only=True)
     _require(current == device and target[0] == check[0] and check[1:3] == (guid, row["address"]),
              "ROUTE_READBACK_FAILED")
-    if access and access.device and access.can_select and check[3] in (1, 5):
+    # A Dummy can echo the right address without tracking the controller.
+    _require(check[3] != 5, "DEVICE_PATH_INACTIVE")
+    if access and access.device and access.can_select and check[3] == 1:
         access.stage_selection(current, check, choices, row, proof)
     return dict(gateway=guid, address=row["address"], reload=True)
 

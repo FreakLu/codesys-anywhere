@@ -149,6 +149,7 @@ class AccessTest(unittest.TestCase):
         self.device.get_address = lambda: self.settings.device_address
         def assign(gateway, address):
             self.settings.device_address = address
+            self.settings.TrackingMode = 1
         self.device.set_gateway_and_address = Mock(side_effect=assign)
         self.target = NS(address="00F7", device_name="Test", type_name="Linux", vendor_name="Vendor")
         self.gateway = NS(guid=guid, name="Local", perform_network_scan=Mock(return_value=[self.target]),
@@ -175,7 +176,7 @@ class AccessTest(unittest.TestCase):
         self.device.set_gateway_and_address.assert_called_once_with(self.gateway, "00F7")
         self.handle.login.assert_not_called()
 
-    def test_sp18_confirmed_same_address_requires_selection_and_never_rewrites(self):
+    def test_sp18_dummy_requires_activation_even_at_same_address(self):
         self.setup_gateway()
         self.agent.system.version = "3.5.18.60"
         self.settings.device_address, self.settings.device_name = "00F7", "Test"
@@ -183,7 +184,7 @@ class AccessTest(unittest.TestCase):
         self.assertEqual(service.heartbeat()["issue"], "DEVICE_ROUTE_UNVERIFIED")
         batch = self.scan()
         self.assertTrue(self.editor(mode="apply", ticket=batch["ticket"], index=0)["ok"])
-        self.device.set_gateway_and_address.assert_not_called()
+        self.device.set_gateway_and_address.assert_called_once_with(self.gateway, "00F7")
         self.assertFalse(service.heartbeat()["approved"])
         self.assertEqual(service.heartbeat()["state"], "offline")
         self.attach()
@@ -215,7 +216,7 @@ class AccessTest(unittest.TestCase):
             self.request("login")
         self.gateway.perform_network_scan.assert_called_once_with()
         self.handle.login.assert_called_once_with(3, False)
-        self.device.set_gateway_and_address.assert_not_called()
+        self.device.set_gateway_and_address.assert_called_once_with(self.gateway, "00F7")
 
     def test_sp18_scan_and_followup_can_use_distinct_gateway_wrappers(self):
         self.sp18_empty_cache()
@@ -225,7 +226,7 @@ class AccessTest(unittest.TestCase):
         self.gateway.perform_network_scan.side_effect = lambda: setattr(self.agent.online, "gateways", [fresh]) or [self.target]
         batch = self.scan()
         self.assertTrue(self.editor(mode="apply", ticket=batch["ticket"], index=0)["ok"])
-        self.device.set_gateway_and_address.assert_not_called()
+        self.device.set_gateway_and_address.assert_called_once_with(fresh, "00F7")
         self.gateway.perform_network_scan.assert_called_once_with()
 
     def test_uncached_scan_never_retargets_or_accepts_incomplete_identity(self):
@@ -318,7 +319,7 @@ class AccessTest(unittest.TestCase):
                     self.request("login")
                 self.handle.login.assert_called_with(3, False)
                 self.handle.start.assert_not_called()
-                self.device.set_gateway_and_address.assert_not_called()
+                self.device.set_gateway_and_address.assert_called_once_with(self.gateway, "00F7")
 
     def test_manual_session_needs_no_extra_prompt_and_never_becomes_editor_owned(self):
         self.agent.use_sp15_manager = True
@@ -368,6 +369,85 @@ class AccessTest(unittest.TestCase):
         self.handle.login.assert_not_called()
         with self.assertRaisesRegex(AgentError, "SIMULATION_REQUIRED"):
             _target(self.agent)
+
+    def test_dummy_echo_is_not_activation_and_tracked_path_is_idempotent(self):
+        self.sp18_empty_cache()
+        self.device.set_gateway_and_address.side_effect = None
+        self.assertEqual(self.editor(mode="apply", ticket=self.scan()["ticket"], index=0)["code"],
+                         "DEVICE_PATH_INACTIVE")
+        self.assertEqual(self.service.heartbeat()["issue"], "DEVICE_ROUTE_UNVERIFIED")
+        self.settings.TrackingMode = 1
+        self.assertTrue(self.editor(mode="apply", ticket=self.scan()["ticket"], index=0)["ok"])
+        self.device.set_gateway_and_address.assert_called_once_with(self.gateway, "00F7")
+        self.handle.login.assert_not_called()
+
+    def credential_fixture(self):
+        self.agent.use_sp15_manager = True
+        self.agent._login_count = lambda: len(self.apps)
+        self.agent.online.set_specific_credentials = Mock()
+        prompt = Mock(token="opaque", pipe_id="pipe")
+        prompt.expired.return_value = False
+        factory = patch("codesys_anywhere_bridge.credential_prompt.CredentialPrompt", return_value=prompt)
+        factory.start()
+        self.addCleanup(factory.stop)
+        return prompt
+
+    def test_mcp_terminal_scopes_credential_to_one_approved_login(self):
+        prompt = self.credential_fixture()
+        with self.assertRaisesRegex(AgentError, "LOCAL_APPROVAL_REQUIRED"):
+            self.request("prompt", channel="terminal", operation="login")
+        self.approve()
+        with self.assertRaisesRegex(AgentError, "INVALID_REQUEST"):
+            self.request("prompt", channel="editor", operation="login")
+        begin = self.request("prompt", channel="terminal", operation="login")
+        self.assertNotIn("pipe", begin)
+        self.assertTrue(begin["waiting"])
+        self.assertEqual(self.editor(mode="finish", prompt="opaque")["code"], "PROMPT_EXPIRED")
+        finish = dict(mode="finish", prompt="opaque")
+        prompt.take.side_effect = [None, ["demo", "never-echo"]]
+        self.assertTrue(self.service.request(finish)["waiting"])
+        self.handle.login.assert_not_called()
+        result = self.service.request(finish)
+        self.assertNotIn("never-echo", str(result))
+        self.assertTrue(result["readable"] and result["lease"] and not result["editorOwned"])
+        self.handle.login.assert_called_once_with(3, False)
+        self.handle.start.assert_not_called()
+        calls = self.agent.online.set_specific_credentials.call_args_list
+        self.assertEqual([x.args for x in calls], [(self.device, "demo", "never-echo"), (self.device, None)])
+        prompt.close.assert_called_once()
+        with self.assertRaisesRegex(AgentError, "PROMPT_EXPIRED"):
+            self.service.request(finish)
+
+    def test_editor_prompt_clears_on_login_exception_and_does_not_echo_vendor_text(self):
+        prompt = self.credential_fixture()
+        prompt.take.return_value = ["demo", "private"]
+        self.handle.login.side_effect = Exception("private")
+        result = self.editor_session("prompt", operation="login", channel="editor")
+        self.assertEqual(result["data"]["pipe"], "pipe")
+        failure = self.editor(mode="finish", prompt="opaque")
+        self.assertEqual(failure["code"], "DEVICE_LOGIN_FAILED")
+        self.assertNotIn("private", str(failure))
+        self.agent.online.set_specific_credentials.assert_called_with(self.device, None)
+        self.assertFalse(self.service.approved())
+
+    def test_prompt_cancel_expire_and_target_switch_denied_before_setting_credentials(self):
+        prompt = self.credential_fixture()
+        def begin():
+            self.assertTrue(self.editor_session("prompt", operation="login", channel="editor")["ok"])
+        begin()
+        self.assertTrue(self.editor(mode="cancel", prompt="opaque")["ok"])
+        begin()
+        prompt.expired.return_value = True
+        self.service.heartbeat()
+        self.assertEqual(self.editor(mode="finish", prompt="opaque")["code"], "PROMPT_EXPIRED")
+        prompt.expired.return_value = False
+        begin()
+        prompt.take.return_value = ["demo", "fixture"]
+        self.device.get_address = lambda: "00FE"
+        self.assertEqual(self.editor(mode="finish", prompt="opaque")["code"], "ONLINE_TARGET_CHANGED")
+        self.agent.online.set_specific_credentials.assert_not_called()
+        self.handle.login.assert_not_called()
+        self.assertEqual(prompt.close.call_count, 3)
 
     def test_login_without_download_read_and_own_logout(self):
         self.approve()

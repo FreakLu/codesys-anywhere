@@ -108,7 +108,8 @@ class OnlineAccess(object):
         self.query()  # resolve the manager now, on the ScriptEngine stack
         # SP18 may only construct the application handle on the startup script
         # stack. Preparing a handle does not establish a route or grant access.
-        self.staged = self.selection = None
+        self.staged = self.selection = self.prompt = None
+        self.credential_error = False
         prepare = prepare_device and supported_version(agent._ide_version())
         self.can_select = prepare
         app, self.key, device = _target(agent, allow_device=True, inspect_only=prepare)
@@ -142,7 +143,7 @@ class OnlineAccess(object):
                  and not self.form, "ONLINE_TARGET_CHANGED")
         route = _route(device, inspect_only=True)
         _require(route[1:3] == (gateway["guid"], row["address"]) and
-                 len(route) == 5 and route[3] in ("SystemAddress", "Dummy"), "DEVICE_ROUTE_UNVERIFIED")
+                 len(route) == 5 and route[3] == "SystemAddress", "DEVICE_ROUTE_UNVERIFIED")
         _require(row["name"] and row["model"] and row["vendor"] and
                  (not route[4] or route[4] == row["name"]), "DEVICE_ROUTE_UNVERIFIED")
         self.tickets.clear()
@@ -230,7 +231,9 @@ class OnlineAccess(object):
                       pending=self.form is not None, state=status, programMatches=matched,
                       sessionRead=session_read, editorOwned=bool(self.owner and self.editor_owner),
                       readable=bool((approved or session_read) and matched and status == "run"), owned=bool(self.owner))
-        if self.approval_error and not current:
+        if self.credential_error:
+            result["issue"] = "CREDENTIAL_CLEAR_FAILED"
+        elif self.approval_error and not current:
             result["issue"] = self.approval_error
         elif current and not matched:
             result["issue"] = "PROGRAM_MISMATCH"
@@ -240,6 +243,15 @@ class OnlineAccess(object):
 
     def heartbeat(self):
         try:
+            if self.prompt:
+                if self.prompt.expired():
+                    self._close_prompt()
+                else:
+                    # Drain the client's single write while VS Code waits for its sender.
+                    try:
+                        self.prompt.pump()
+                    except Exception:
+                        self._close_prompt()
             if self.form is not None and time.time() > self.pending_until:
                 self.form.Close()
             return self.summary()
@@ -338,6 +350,100 @@ class OnlineAccess(object):
         if stop:
             stop()
 
+    def _close_prompt(self):
+        prompt, self.prompt = self.prompt, None
+        if prompt:
+            prompt.close()
+
+    def _begin_prompt(self, editor, channel, operation):
+        from .credential_prompt import CredentialPrompt
+        _require(self.device and (editor or self.approved()), "LOCAL_APPROVAL_REQUIRED")
+        _require(channel == "terminal" or (editor and channel == "editor"), "INVALID_REQUEST")
+        _require(operation == "login" or (editor and operation == "authenticate"), "INVALID_REQUEST")
+        _require(not self.prompt and not self.form and not self._native(), "DEVICE_BUSY")
+        _require(hasattr(getattr(self.agent.online, "set_specific_credentials", None), "__call__"),
+                 "PROMPT_UNAVAILABLE")
+        self.agent._require_offline()
+        label = self.title + " | " + (self.route[4] if len(self.route) >= 5 else "") + " [" + self.route[2] + "]"
+        _require(not any(ord(c) < 32 or 127 <= ord(c) <= 159 for c in label), "DEVICE_ROUTE_UNVERIFIED")
+        try:
+            prompt = CredentialPrompt(channel == "terminal", label)
+        except Exception:
+            raise AgentError("PROMPT_UNAVAILABLE", "Local credential prompt unavailable.")
+        prompt.binding = _digest(self.binding)
+        prompt.editor = editor
+        prompt.operation = operation
+        self.prompt = prompt
+        result = dict(prompt=prompt.token, waiting=True, label=label)
+        if channel == "editor":
+            result["pipe"] = prompt.pipe_id
+        return result
+
+    def _finish_prompt(self, params, editor):
+        prompt = self.prompt
+        _require(set(params) == {"mode", "prompt"} and prompt and prompt.editor == editor
+                 and prompt.token == params["prompt"], "PROMPT_EXPIRED")
+        if params["mode"] == "cancel":
+            self._close_prompt()
+            return dict(cancelled=True)
+        try:
+            _require(not prompt.expired(), "PROMPT_EXPIRED")
+            fields = prompt.take()
+        except AgentError:
+            self._close_prompt()
+            raise
+        except Exception:
+            self._close_prompt()
+            raise AgentError("PROMPT_INVALID", "Local credential channel failed.")
+        if fields is None:
+            return dict(prompt=prompt.token, waiting=True)
+        self._close_prompt()
+        self.verify()
+        self._check_selection()
+        _require(_digest(self.binding) == prompt.binding, "ONLINE_TARGET_CHANGED")
+        _require(editor or self.approved(), "LOCAL_APPROVAL_REQUIRED")
+        self.agent._require_offline()
+        _require(not self._native(), "ALREADY_LOGGED_IN")
+        online = self.agent.online
+        target = self.bound_device
+        fallback = None
+        try:
+            try:
+                # Keep a bad or missing password from opening a second native
+                # login dialog. Restore the script-wide policy immediately.
+                fallback = getattr(online, "auth_fallback_modes", None)
+                if fallback is not None:
+                    from System import Enum
+                    online.auth_fallback_modes = Enum.ToObject(fallback.GetType(), 0)
+                online.set_specific_credentials(target, fields[0], fields[1])
+            except Exception:
+                raise AgentError("PROMPT_UNAVAILABLE", "The IDE did not accept script credentials.")
+            try:
+                return self._login(editor) if prompt.operation == "login" else self._authenticate()
+            except AgentError:
+                raise
+            except Exception:
+                raise AgentError("DEVICE_LOGIN_FAILED", "Check device authentication and application compatibility.")
+        finally:
+            fields[:] = []
+            try:
+                online.set_specific_credentials(target, None)
+            except Exception:
+                self.credential_error = True
+            if fallback is not None:
+                try:
+                    online.auth_fallback_modes = fallback
+                except Exception:
+                    self.credential_error = True
+
+    def _authenticate(self):
+        self.agent._require_offline()
+        with self.agent.online.create_online_device() as connection:
+            connection.connect()
+            _require(connection.connected is True, "DEVICE_AUTH_FAILED")
+            self.verify()
+        return self.summary()
+
     def _login(self, editor=False):
         from scriptengine import OnlineChangeOption
         self.verify()
@@ -390,7 +496,9 @@ class OnlineAccess(object):
         _require(isinstance(params, dict), "INVALID_REQUEST")
         mode = params.get("mode")
         if editor:
-            _require(mode in ("status", "login", "logout", "authenticate"), "INVALID_REQUEST")
+            _require(mode in ("status", "login", "logout", "authenticate", "prompt", "finish", "cancel"), "INVALID_REQUEST")
+        if mode in ("finish", "cancel"):
+            return self._finish_prompt(params, editor)
         if params == {"mode": "status"}:
             result = self._access_status()
             # Status polling by another MCP client must not invalidate a VS Code action.
@@ -405,8 +513,11 @@ class OnlineAccess(object):
         issued, blocked, source = self.tickets.pop(params.get("ticket"), (None, None, None))
         _require(source == editor and issued is not None and 0 <= time.time() - issued <= 8, "ONLINE_REQUEST_EXPIRED")
         keys = {"mode", "ticket", "lease"} if mode == "logout" else {"mode", "ticket"}
+        if mode == "prompt":
+            keys = {"mode", "ticket", "channel", "operation"}
         _require(set(params) == keys, "INVALID_REQUEST")
         if mode == "revoke":
+            self._close_prompt()
             self.tickets.clear()
             if self.form is not None:
                 self.form.Close()
@@ -423,27 +534,42 @@ class OnlineAccess(object):
         _require(blocked is None, blocked)
         self.verify()
         self._check_selection(continuing=mode == "logout")
+        if mode != "logout":
+            _require(not self.credential_error, "CREDENTIAL_CLEAR_FAILED")
+            _require(not self.prompt, "DEVICE_BUSY")
+        if mode == "prompt":
+            return self._begin_prompt(editor, params["channel"], params["operation"])
         if mode == "request":
             self._request()
             return self.summary()
         if mode == "authenticate":
             _require(self.device and (editor or self.approved()), "LOCAL_APPROVAL_REQUIRED")
-            self.agent._require_offline()
-            # CODESYS owns authentication and any certificate prompts. Only
-            # report a successful check after releasing this temporary handle.
-            with self.agent.online.create_online_device() as connection:
-                connection.connect()
-                _require(connection.connected is True, "DEVICE_AUTH_FAILED")
-                self.verify()
-            return self.summary()
+            return self._authenticate()
         if mode == "login":
-            return self._login(editor)
+            if editor or not self.device or self._native():
+                return self._login(editor)
+            _require(self.approved(), "LOCAL_APPROVAL_REQUIRED")
+            # An unattended MCP call cannot answer a native credential prompt.
+            fallback = getattr(self.agent.online, "auth_fallback_modes", None)
+            if fallback is None:
+                return self._login(editor)
+            try:
+                from System import Enum
+                self.agent.online.auth_fallback_modes = Enum.ToObject(fallback.GetType(), 0)
+                return self._login(editor)
+            except AgentError:
+                raise
+            except Exception:
+                raise AgentError("DEVICE_LOGIN_FAILED", "Check application status or use online-login-prompt.")
+            finally:
+                self.agent.online.auth_fallback_modes = fallback
         if mode == "logout":
             _require(self.editor_owner == editor, "SESSION_NOT_OWNED")
             return self._logout(params["lease"])
         raise AgentError("INVALID_REQUEST", "Unsupported access operation")
 
     def close(self):
+        self._close_prompt()
         if self.form is not None:
             self.form.Close()
         if not self.shared and self.handle is not None:
