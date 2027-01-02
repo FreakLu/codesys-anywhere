@@ -390,10 +390,7 @@ def _take_over(old, state, poll_ms, version, owner):
         session.handle, session.bound_key, session.device = prior.handle, prior.bound_key, prior.device
     if old.online_access:
         from .online_access import OnlineAccess
-        access = agent.online_access = OnlineAccess.__new__(OnlineAccess)
-        access.__dict__.update(old.online_access.__dict__)
-        access.agent, access.tickets = agent, {}
-        access.form = access.owner = access.watch = None
+        agent.online_access = OnlineAccess.from_idle(old.online_access, agent, state)
     if old.watch_launcher:
         _bind_watch(agent, state, lambda: False)
     agent.reload_key = old.reload_key

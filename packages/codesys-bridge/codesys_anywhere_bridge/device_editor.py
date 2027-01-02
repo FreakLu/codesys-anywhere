@@ -142,8 +142,8 @@ def _checked(agent, params):
                 current = _gateways(agent).get(guid)
                 _require(current and current[1] == description, "GATEWAY_CHANGED")
                 cache = current[0].get_cached_network_scan_result()
-                if cache is not None and not len(cache):
-                    proof = dict(issued=finished, verified=verified, uncached=True)
+                if cache is not None:
+                    proof = dict(issued=finished, verified=verified, uncached=not len(cache))
         _require(target == _snapshot(agent)[1], "ONLINE_TARGET_CHANGED")
         agent.device_scan = proof
         return dict(devices=rows, scanMs=max(0, int((finished - started) * 1000)),
@@ -158,23 +158,43 @@ def _checked(agent, params):
     guid = choices["guid"]
     _require(guid in gateways and gateways[guid][1] == choices, "GATEWAY_CHANGED")
     gate = gateways[guid][0]
-    _check_scan(agent, gate, row, proof)
+    try:
+        _check_scan(agent, gate, row, proof)
+    except AgentError:
+        raise
+    except Exception:
+        raise AgentError("SCAN_CHECK_FAILED", "Could not read the gateway cache.")
     access = agent.online_access
     _require(not access or (not access.form and not access.owner and not access.watch and not access.prompt), "DEVICE_BUSY")
     agent._require_offline()
     _require(target == _snapshot(agent)[1], "ONLINE_TARGET_CHANGED")
     # Change only the in-memory communication path. Never save other IDE changes.
-    same_path = target[1:3] == (guid, row["address"]) and target[3] == 1
-    if not same_path:
-        device.set_gateway_and_address(gate, row["address"])
-    current, check = _snapshot(agent, inspect_only=True)
-    _require(current == device and target[0] == check[0] and check[1:3] == (guid, row["address"]),
-             "ROUTE_READBACK_FAILED")
-    # A Dummy can echo the right address without tracking the controller.
-    _require(check[3] != 5, "DEVICE_PATH_INACTIVE")
-    if access and access.device and access.can_select and check[3] == 1:
+    same_path = target[1:3] == (guid, row["address"])
+    # SP18 may keep a saved, named address in Dummy mode. Reassigning the
+    # same address clears its name and dirties the copy without activating it.
+    # Bind only the operator's fresh, complete identity for this login.
+    selected = bool(same_path and target[3] == 5 and access and access.can_select and access.device
+                    and proof is not None and proof is getattr(agent, "device_scan", None)
+                    and row in proof["verified"] and 0 <= time.time() - proof["issued"] <= 120)
+    if same_path and target[3] == 5 and not selected:
+        raise AgentError("DEVICE_PATH_INACTIVE", "Cannot verify a named controller at this address.")
+    if not selected and not (same_path and target[3] == 1):
+        try:
+            device.set_gateway_and_address(gate, row["address"])
+        except Exception:
+            raise AgentError("DEVICE_PATH_SET_FAILED", "CODESYS rejected the selected path.")
+    try:
+        current, check = _snapshot(agent, inspect_only=True)
+    except AgentError:
+        raise
+    except Exception:
+        raise AgentError("ROUTE_READBACK_FAILED", "Cannot read the configured path.")
+    _require(current == device and target[0] == check[0] and check[1:3] == (guid, row["address"])
+             and (not selected or check == target), "ROUTE_READBACK_FAILED")
+    _require(check[3] == 1 or selected, "DEVICE_PATH_INACTIVE")
+    if access and access.device and access.can_select:
         access.stage_selection(current, check, choices, row, proof)
-    return dict(gateway=guid, address=row["address"], reload=True)
+    return dict(gateway=guid, address=row["address"], reload=True, scanBound=selected)
 
 
 def device_editor(agent, params):

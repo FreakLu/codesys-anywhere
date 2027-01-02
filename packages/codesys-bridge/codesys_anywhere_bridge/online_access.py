@@ -134,6 +134,27 @@ class OnlineAccess(object):
             self.close()
             raise AgentError("MONITOR_API_UNAVAILABLE", "Missing ScriptOnlineApplication operations")
 
+    @classmethod
+    def from_idle(cls, prior, agent, state):
+        # The native handle must survive the WinForms handover. A previous
+        # build's __dict__ does not include fields added by newer constructors.
+        _require(getattr(prior, "prompt", None) is None and prior.form is None, "DEVICE_BUSY")
+        access = cls.__new__(cls)
+        access.__dict__.update(prior.__dict__)
+        access.agent, access.state, access.tickets = agent, state, {}
+        access.form = access.owner = access.watch = access.prompt = None
+        access.editor_owner = False
+        access.credential_error = getattr(prior, "credential_error", False)
+        access.staged = access.selection = None
+        access.binding = dict(prior.binding)
+        if "selected" in access.binding:
+            # A scan proof belongs to the prior daemon, not the replacement.
+            access.binding.pop("selected")
+            access.binding.pop("gateway", None)
+            access.route = ("device", "", "")
+            access.binding["route"] = list(access.route)
+        return access
+
     def stage_selection(self, device, snapshot, gateway, row, proof):
         # Only called after an explicit fresh scan, unique match, operator
         # confirmation, scan verification and independent route readback.
@@ -143,7 +164,10 @@ class OnlineAccess(object):
                  and not self.form, "ONLINE_TARGET_CHANGED")
         route = _route(device, inspect_only=True)
         _require(route[1:3] == (gateway["guid"], row["address"]) and
-                 len(route) == 5 and route[3] == "SystemAddress", "DEVICE_ROUTE_UNVERIFIED")
+                 len(route) == 5 and (route[3] == "SystemAddress" or
+                 (route[3] == "Dummy" and route[4] == row["name"] and proof is not None
+                  and proof is getattr(self.agent, "device_scan", None) and row in proof["verified"])),
+                 "DEVICE_ROUTE_UNVERIFIED")
         _require(row["name"] and row["model"] and row["vendor"] and
                  (not route[4] or route[4] == row["name"]), "DEVICE_ROUTE_UNVERIFIED")
         self.tickets.clear()
@@ -173,6 +197,9 @@ class OnlineAccess(object):
         gateway, row, proof = self.selection
         actual = _gateways(self.agent).get(gateway["guid"])
         _require(actual and actual[1] == gateway, "GATEWAY_CHANGED")
+        if self.route[3] == "Dummy" and not continuing:
+            _require(proof is not None and proof is getattr(self.agent, "device_scan", None), "SCAN_CHANGED")
+            _require(0 <= time.time() - proof["issued"] <= 120, "SELECTION_EXPIRED")
         _check_scan(self.agent, actual[0], row, proof, continuing)
 
     def approved(self):
@@ -231,6 +258,11 @@ class OnlineAccess(object):
                       pending=self.form is not None, state=status, programMatches=matched,
                       sessionRead=session_read, editorOwned=bool(self.owner and self.editor_owner),
                       readable=bool((approved or session_read) and matched and status == "run"), owned=bool(self.owner))
+        if self.selection and self.route[3] == "Dummy" and not current:
+            proof = self.selection[2]
+            if (not proof or proof is not getattr(self.agent, "device_scan", None)
+                    or not 0 <= time.time() - proof["issued"] <= 120):
+                result["issue"] = "SELECTION_EXPIRED"
         if self.credential_error:
             result["issue"] = "CREDENTIAL_CLEAR_FAILED"
         elif self.approval_error and not current:

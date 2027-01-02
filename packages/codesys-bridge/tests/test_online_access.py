@@ -176,7 +176,7 @@ class AccessTest(unittest.TestCase):
         self.device.set_gateway_and_address.assert_called_once_with(self.gateway, "00F7")
         self.handle.login.assert_not_called()
 
-    def test_sp18_dummy_requires_activation_even_at_same_address(self):
+    def test_sp18_dummy_requires_unique_named_scan_without_rewriting_the_same_address(self):
         self.setup_gateway()
         self.agent.system.version = "3.5.18.60"
         self.settings.device_address, self.settings.device_name = "00F7", "Test"
@@ -184,7 +184,7 @@ class AccessTest(unittest.TestCase):
         self.assertEqual(service.heartbeat()["issue"], "DEVICE_ROUTE_UNVERIFIED")
         batch = self.scan()
         self.assertTrue(self.editor(mode="apply", ticket=batch["ticket"], index=0)["ok"])
-        self.device.set_gateway_and_address.assert_called_once_with(self.gateway, "00F7")
+        self.device.set_gateway_and_address.assert_not_called()
         self.assertFalse(service.heartbeat()["approved"])
         self.assertEqual(service.heartbeat()["state"], "offline")
         self.attach()
@@ -216,7 +216,7 @@ class AccessTest(unittest.TestCase):
             self.request("login")
         self.gateway.perform_network_scan.assert_called_once_with()
         self.handle.login.assert_called_once_with(3, False)
-        self.device.set_gateway_and_address.assert_called_once_with(self.gateway, "00F7")
+        self.device.set_gateway_and_address.assert_not_called()
 
     def test_sp18_scan_and_followup_can_use_distinct_gateway_wrappers(self):
         self.sp18_empty_cache()
@@ -226,7 +226,7 @@ class AccessTest(unittest.TestCase):
         self.gateway.perform_network_scan.side_effect = lambda: setattr(self.agent.online, "gateways", [fresh]) or [self.target]
         batch = self.scan()
         self.assertTrue(self.editor(mode="apply", ticket=batch["ticket"], index=0)["ok"])
-        self.device.set_gateway_and_address.assert_called_once_with(fresh, "00F7")
+        self.device.set_gateway_and_address.assert_not_called()
         self.gateway.perform_network_scan.assert_called_once_with()
 
     def test_uncached_scan_never_retargets_or_accepts_incomplete_identity(self):
@@ -319,7 +319,7 @@ class AccessTest(unittest.TestCase):
                     self.request("login")
                 self.handle.login.assert_called_with(3, False)
                 self.handle.start.assert_not_called()
-                self.device.set_gateway_and_address.assert_called_once_with(self.gateway, "00F7")
+                self.device.set_gateway_and_address.assert_not_called()
 
     def test_manual_session_needs_no_extra_prompt_and_never_becomes_editor_owned(self):
         self.agent.use_sp15_manager = True
@@ -370,15 +370,65 @@ class AccessTest(unittest.TestCase):
         with self.assertRaisesRegex(AgentError, "SIMULATION_REQUIRED"):
             _target(self.agent)
 
-    def test_dummy_echo_is_not_activation_and_tracked_path_is_idempotent(self):
+    def test_unmatched_dummy_echo_is_not_activation_and_tracked_path_is_idempotent(self):
         self.sp18_empty_cache()
-        self.device.set_gateway_and_address.side_effect = None
+        self.gateway.get_cached_network_scan_result.return_value = [self.target]
+        self.settings.device_name = "Other"
         self.assertEqual(self.editor(mode="apply", ticket=self.scan()["ticket"], index=0)["code"],
                          "DEVICE_PATH_INACTIVE")
         self.assertEqual(self.service.heartbeat()["issue"], "DEVICE_ROUTE_UNVERIFIED")
-        self.settings.TrackingMode = 1
+        self.settings.device_name, self.settings.TrackingMode = "Test", 1
+        self.assertFalse(self.editor(mode="apply", ticket=self.scan()["ticket"], index=0)["data"]["scanBound"])
+        self.device.set_gateway_and_address.assert_not_called()
+        self.handle.login.assert_not_called()
+
+    def test_upgrade_from_pre_prompt_bridge_migrates_handle_and_discards_tickets(self):
+        self.sp18_empty_cache()
+        old = self.service
+        ticket = self.editor(mode="status")["data"]["ticket"]
+        del old.prompt, old.credential_error
+        upgraded = self.agent.online_access = access.OnlineAccess.from_idle(old, self.agent, {})
+        self.assertIs(upgraded.handle, old.handle)
+        self.assertEqual(upgraded.heartbeat()["issue"], "DEVICE_ROUTE_UNVERIFIED")
+        self.assertEqual(self.editor(mode="login", ticket=ticket)["code"], "ONLINE_REQUEST_EXPIRED")
+        result = self.editor(mode="apply", ticket=self.scan()["ticket"], index=0)["data"]
+        self.assertTrue(result["scanBound"])
+        self.assertEqual(upgraded.heartbeat()["state"], "offline")
+        self.assertEqual(self.settings.TrackingMode, 5)
+        self.device.set_gateway_and_address.assert_not_called()
+        self.credential_fixture()
+        self.assertTrue(self.editor_session("prompt", operation="login", channel="editor")["ok"])
+        self.assertTrue(self.editor(mode="cancel", prompt="opaque")["ok"])
+        upgraded.credential_error = True
+        other = access.OnlineAccess.from_idle(upgraded, self.agent, {})
+        self.assertTrue(other.credential_error)
+        self.assertIsNone(other.selection)
+        self.assertEqual(other.heartbeat()["issue"], "DEVICE_ROUTE_UNVERIFIED")
+        self.handle.login.assert_not_called()
+
+    def test_cached_placeholder_selection_expires_and_cannot_override_target(self):
+        self.sp18_empty_cache()
+        self.gateway.get_cached_network_scan_result.return_value = [self.target]
         self.assertTrue(self.editor(mode="apply", ticket=self.scan()["ticket"], index=0)["ok"])
-        self.device.set_gateway_and_address.assert_called_once_with(self.gateway, "00F7")
+        self.assertEqual(self.service.heartbeat()["state"], "offline")
+        self.agent.device_scan["issued"] -= 121
+        self.assertEqual(self.service.heartbeat()["issue"], "SELECTION_EXPIRED")
+        self.assertEqual(self.editor_session("login")["code"], "SELECTION_EXPIRED")
+        self.handle.login.assert_not_called()
+
+    def test_path_change_needs_readback_and_errors_exclude_vendor_details(self):
+        self.setup_gateway()
+        self.device.set_gateway_and_address.side_effect = Exception("private")
+        result = self.editor(mode="apply", ticket=self.scan()["ticket"], index=0)
+        self.assertEqual(result["code"], "DEVICE_PATH_SET_FAILED")
+        self.assertNotIn("private", str(result))
+        self.device.set_gateway_and_address.side_effect = None
+        self.assertEqual(self.editor(mode="apply", ticket=self.scan()["ticket"], index=0)["code"],
+                         "ROUTE_READBACK_FAILED")
+        self.gateway.get_cached_network_scan_result.side_effect = Exception("private")
+        result = self.editor(mode="apply", ticket=self.scan()["ticket"], index=0)
+        self.assertEqual(result["code"], "SCAN_CHECK_FAILED")
+        self.assertNotIn("private", str(result))
         self.handle.login.assert_not_called()
 
     def credential_fixture(self):
