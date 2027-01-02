@@ -209,7 +209,7 @@ export class WatchConnectionError extends Error {
   constructor(readonly code: string, message: string) { super(message); }
 }
 
-function checkQueue(root: string) {
+export function checkQueue(root: string) {
   const transport = subfolder(subfolder(root, '.codesys-anywhere'), 'transport');
   subfolder(transport, 'requests');
   subfolder(transport, 'responses');

@@ -75,6 +75,7 @@ def smoke(folder):
     names = {tool['name'] for tool in replies[2]['tools']}
     check({'codesys_status','codesys_inspect_project','codesys_bridge_status','codesys_upgrade_bridge'} <= names, 'MCP discovery')
     required = {'codesys_online_' + op for op in ('status', 'request', 'login', 'logout', 'revoke')}
+    required.add('codesys_communication_info')
     required.update('codesys_watch_' + op for op in
                     ('signals', 'snapshot', 'sample', 'progress', 'result', 'cancel', 'history', 'diagnose'))
     check(required <= names, 'missing online tools: ' + str(sorted(required - names)))

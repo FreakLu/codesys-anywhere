@@ -43,6 +43,41 @@ afterEach(() => {
 async function query(command: string, args: Record<string, unknown> = {}): Promise<any> {
   return analyze(command, ws, args);
 }
+it('returns only IDE communication facts via MCP and CLI and rejects stale or invalid replies',async()=>{
+  const t=new FileQueueTransport(ws);
+  t.ensureDirectories();
+  new ThreeWaySyncEngine(ws).updateConfig({projectFile:'Demo.project'});
+  const beat={pid:2,writeCompatible:false,timestamp:Date.now()/1000,protocolVersion:1,projectOpen:true,projectKind:'project',
+    openProjectPath:path.join(ws,'Demo.project'),capabilities:['sync_v1','write_guard','communication_info_v1']};
+  const publish=()=>fs.writeFileSync(t.heartbeatFile,JSON.stringify(beat));
+  publish();
+  const gateway={status:'configured',name:'Home',host:'localhost',driver:'TCP/IP',port:1217,cache:null};
+  const data={target:'device',application:'App',device:'PLC',ideVersion:'3.5.16.0',verifiedOnline:false,
+    gatewayGuid:'11111111-1111-1111-1111-111111111111',address:'00AF',tracking:null,configuredName:null,
+    gateway,lastScan:{name:'PLC',model:null,vendor:null,version:null,targetId:null,endpoint:'192.0.2.3:11740'}};
+  let switched=false;
+  const send=vi.spyOn(FileQueueTransport.prototype,'sendRequest').mockImplementation(async(action,params)=>{
+    expect(action).toBe('communication_info');
+    expect(params).toEqual({});
+    if(switched){ beat.pid++; publish(); }
+    return {id:'mock',timestamp:Date.now(),ok:true,data:{...data,password:'REDACTED'}};
+  });
+  const reply:any=await new CodesysMcpServer(ws).handleJsonRpcMessage({id:9,jsonrpc:'2.0',method:'tools/call',
+    params:{name:'codesys_communication_info',arguments:{}}});
+  expect(JSON.parse(reply.result.content[0].text)).toEqual(data);
+  let stdout='';
+  expect(await runCli(['communication-info','--workspace',ws,'--json'],{stdout:s=>stdout=s,stderr:()=>{}})).toBe(0);
+  expect(JSON.parse(stdout).data).toEqual(data);
+  await expect(query('communication-info',{scan:true})).rejects.toThrow('Unknown argument');
+  expect(send).toHaveBeenCalledTimes(2);
+  gateway.port=99999;
+  await expect(query('communication-info')).rejects.toThrow('INVALID_COMMUNICATION_REPLY');
+  switched=true;
+  await expect(query('communication-info')).rejects.toThrow('ONLINE_TARGET_CHANGED');
+  beat.capabilities.pop(); publish();
+  await expect(query('communication-info')).rejects.toThrow('ONLINE_BRIDGE_UPDATE_REQUIRED');
+});
+
 it('uses the same approved device session from MCP and CLI without accepting targets or write flags', async()=>{
   const transport=new FileQueueTransport(ws);
   transport.ensureDirectories();
