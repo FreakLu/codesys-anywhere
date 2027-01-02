@@ -42,7 +42,7 @@ import {
   createDefaultWorkspaceConfig,
   createInitialRuntimeState,
   launchWindowsCodesysDaemon, WindowsLauncherError, environmentFindings,
-  updateRunningBridge,
+  updateRunningBridge, matchesReloadKey,
 } from '@codesys-anywhere/core';
 import { formatStatusBarPills } from './ui/statusFormatter';
 import { ObjectTreeNode, buildObjectTreeNodes } from './ui/objectTreeModel';
@@ -507,11 +507,13 @@ function registerCommentPreview(context: vscode.ExtensionContext): void {
   refresh();
 }
 
+declare const __CA_PACKAGE_BUILD__: string;
+
 export function activate(context: vscode.ExtensionContext): void {
   configureLanguage(vscode.env.language || Intl.DateTimeFormat().resolvedOptions().locale);
   registerCommentPreview(context);
   const output = vscode.window.createOutputChannel('CODESYS Anywhere');
-  const extensionVersion = String(context.extension.packageJSON.version || '0.0.0');
+  const extensionVersion = typeof __CA_PACKAGE_BUILD__ === 'string' ? __CA_PACKAGE_BUILD__ : String(context.extension.packageJSON.version || '0.0.0');
   const getBundledBridgeDir = (): string | undefined => {
     const dir = path.join(context.extensionPath, 'dist', 'bridge-bundle');
     return fs.existsSync(dir) ? dir : undefined;
@@ -846,13 +848,13 @@ export function activate(context: vscode.ExtensionContext): void {
         `${tr('CODESYS running Bridge')}: ${hb ? `v${hb.agentVersion} · CODESYS ${hb.codesysVersion} · PID ${hb.pid}` : tr('OFFLINE')}`,
         `${tr('Protocol compatibility')}: ${hb ? (status.protocolCompatible ? tr('Compatible') : tr('Incompatible')) + ` (v${status.runningProtocolVersion ?? '?'})` : `v${status.bundledProtocolVersion}`}`,
         hb ? `${hb.openProjectPath || tr('No working copy')}\n${hb.isoTime}` : '',
-        status.nextStep,
+        deferred(status,hb) ? nextLaunch() : tr(status.nextStep),
       ].filter(Boolean).join('\n');
       const actions: string[] = [];
-      if (!status.bridgeNewer && (status.upgradeAvailable || status.state === 'not_deployed')) {
+      if (!deferred(status,hb) && !status.bridgeNewer && (status.upgradeAvailable || status.state === 'not_deployed')) {
         actions.push(tr(status.state === 'not_deployed' ? 'Deploy Bridge' : 'Update Bridge'));
       }
-      if (status.reloadRequired) actions.push(tr('Copy reload script path'));
+      if (status.reloadRequired && !deferred(status,hb)) actions.push(tr('Copy reload script path'));
       if (status.launchRequired) actions.push(tr('Launch Bridge…'));
       const pick = await vscode.window.showInformationMessage('CODESYS Anywhere v' + extensionVersion, { modal: true, detail }, ...actions);
       if (pick === tr('Update Bridge') || pick === tr('Deploy Bridge')) {
@@ -893,6 +895,11 @@ export function activate(context: vscode.ExtensionContext): void {
     );
   }
 
+  const nextLaunch = () => tr('This Bridge will update automatically the next time VS Code starts CODESYS. Save and close the IDE when convenient, then reconnect here.');
+  const deferred = (status:BridgeStatusReport,hb:AgentHeartbeat|null) =>
+    !!hb && !status.bridgeNewer && status.deployedComplete && !hb.bridgeReload &&
+    (status.reloadRequired || status.upgradeAvailable || status.state==='up_to_date');
+
   async function bridgeSigningKey(): Promise<crypto.KeyObject> {
     const id = 'codesysAnywhere.bridgeReload.rsa.v1';
     const stored = await context.secrets.get(id);
@@ -921,6 +928,11 @@ export function activate(context: vscode.ExtensionContext): void {
           await scheduler?.waitForActiveSync();
           const key = await bridgeSigningKey();
           if (engine !== active || !vscode.workspace.isTrusted) throw new Error(tr('Workspace changed.'));
+          const running = active.transport.getHeartbeat();
+          if (running && !matchesReloadKey(running,key)) {
+            void vscode.window.showInformationMessage(nextLaunch());
+            return;
+          }
           const messages = {
             wait:tr('Waiting for workspace operations…'),
             prepare:tr('Waiting for Bridge to become idle…'),
@@ -941,32 +953,14 @@ export function activate(context: vscode.ExtensionContext): void {
           });
         }
       );
+      if (!res) return;
       output.appendLine(
         `[BRIDGE UPGRADE] deployed=${res.deployedVersion} prev=${res.previousDeployedVersion || 'none'} running=${res.runningVersionAfter || 'offline'} reloadRequired=${res.reloadRequired} backup=${res.backupPath || 'none'}`
       );
       resetBridgeRefreshState();
       refreshAllUi();
       if (res.reloadRequired) {
-        const detail = [
-          `${tr('Disk deployed')}: v${res.deployedVersion}${res.backupPath ? ' · ' + tr('Previous Bridge backed up') : ''}`,
-          `${tr('CODESYS running')}: ${res.runningVersionAfter ? 'v' + res.runningVersionAfter : tr('Unknown')} · ${tr('CODESYS was not closed or restarted')}`,
-          '',
-          ...res.reloadSteps,
-        ].join('\n');
-        const choice = await vscode.window.showWarningMessage(
-          tr('Reload the deployed Bridge once in CODESYS to enable hot updates.'),
-          { modal: true, detail },
-          tr('Copy reload script path'),
-          tr('Copy Windows launcher path'),
-          tr('Recheck Bridge')
-        );
-        if (choice === tr('Copy reload script path')) {
-          await copyReloadScriptPath(res.statusAfter);
-        } else if (choice === tr('Copy Windows launcher path')) {
-          await vscode.commands.executeCommand('codesysAnywhere.copyLauncher');
-        } else if (choice === tr('Recheck Bridge')) {
-          await showBridgeCheckDialog(active);
-        }
+        void vscode.window.showInformationMessage(nextLaunch());
       } else if (res.launchRequired) {
         const choice = await vscode.window.showInformationMessage(
           tr('Bridge files deployed and verified on disk: ') + 'v' + res.deployedVersion + '. ' + tr('Bridge is currently offline.'),
@@ -1009,13 +1003,10 @@ export function activate(context: vscode.ExtensionContext): void {
       versionLines.push(status.compatibilityReasons.join(' '));
     }
     const hot = hb?.capabilities?.includes('bridge_reload_v1') && hb.bridgeReload;
-    versionLines.push('', hot && !status.bridgeNewer
+    const later = deferred(status,hb);
+    versionLines.push('', later ? nextLaunch() : hot && !status.bridgeNewer
       ? tr('Update Bridge keeps the IDE and project open. Save and log out first.')
-      : status.nextStep);
-    if (hb && !hot && !status.bridgeNewer) versionLines.push(tr('Reload the deployed Bridge once in CODESYS to enable hot updates.'));
-    if (status.reloadRequired) {
-      versionLines.push('', ...status.reloadSteps);
-    }
+      : tr(status.nextStep));
     const detail = versionLines.join('\n');
 
     const titleByState: Record<BridgeStatusReport['state'], string> = {
@@ -1030,16 +1021,16 @@ export function activate(context: vscode.ExtensionContext): void {
 
     const actions: string[] = [];
     // A developmental build can add Watch without changing the published semver.
-    if (!status.bridgeNewer && status.bundledVersion) {
+    if (!later && !status.bridgeNewer && status.bundledVersion) {
       actions.push(tr(status.state === 'not_deployed' ? 'Deploy Bridge' : 'Update Bridge'));
     }
-    if (status.reloadRequired || watch) {
+    if (!later && (status.reloadRequired || watch)) {
       actions.push(tr('Copy reload script path'));
     }
     if (status.launchRequired) {
       actions.push(tr('Launch Bridge…'));
     }
-    if (status.launchRequired || status.reloadRequired) {
+    if (!later && (status.launchRequired || status.reloadRequired)) {
       actions.push(tr('Copy Windows launcher path'));
     }
     if (status.state === 'incompatible' && status.bridgeNewer) {
@@ -1053,7 +1044,7 @@ export function activate(context: vscode.ExtensionContext): void {
       status.state === 'incompatible' || status.state === 'restart_required'
         ? vscode.window.showWarningMessage
         : vscode.window.showInformationMessage;
-    const pick = await show(titleByState[status.state], { modal: true, detail }, ...actions);
+    const pick = await show(later ? tr('Bridge update on next launch') : titleByState[status.state], { modal: true, detail }, ...actions);
     if (pick === tr('Update Bridge') || pick === tr('Deploy Bridge')) {
       await performBridgeUpgrade(active);
     } else if (pick === tr('Copy reload script path')) {
@@ -1085,6 +1076,10 @@ export function activate(context: vscode.ExtensionContext): void {
       return;
     }
     const status = decision.status;
+    if (deferred(status,hb)) {
+      void vscode.window.showInformationMessage(nextLaunch());
+      return;
+    }
 
     if (status.state === 'incompatible') {
       const action = status.bridgeNewer
@@ -1746,19 +1741,7 @@ export function activate(context: vscode.ExtensionContext): void {
         output.appendLine(`[INIT] Deployed CODESYS Bridge v${deployed.deployedVersion} to ${deployed.targetBridgeDir}`);
         refreshAllUi();
         if (deployed.reloadRequired) {
-          void vscode.window.showWarningMessage(
-            tr('Reload the deployed Bridge once in CODESYS to enable hot updates.'),
-            tr('Copy reload script path')
-          ).then((pick) => {
-            if (pick === tr('Copy reload script path')) {
-              void copyReloadScriptPath(
-                inspectBridgeStatus(ws, {
-                  clientVersion: extensionVersion,
-                  explicitBridgeSourceDir: getBundledBridgeDir(),
-                })
-              );
-            }
-          });
+          void vscode.window.showInformationMessage(nextLaunch());
         } else {
           void vscode.window.showInformationMessage(
             tr('Bridge deployed. Run in Windows: ')+path.basename(deployed.windowsLauncherPath)
@@ -2138,12 +2121,19 @@ export function activate(context: vscode.ExtensionContext): void {
       refreshAllUi();
       const bundledBridgeDir = path.join(context.extensionPath, 'dist', 'bridge-bundle');
       try {
+        const signingKey = await bridgeSigningKey();
+        if (ws !== getWorkspaceRoot() || !vscode.workspace.isTrusted) return;
         const launch = (windowsExecutable?: string) => vscode.window.withProgress(
           {
             location: vscode.ProgressLocation.Notification,
             title: tr('Launching Windows CODESYS Bridge…'),
           },
-          () => launchWindowsCodesysDaemon(ws, {
+          progress => launchWindowsCodesysDaemon(ws, {
+            signingKey,
+            onDeployed:(version,backup)=>{
+              progress.report({message:tr('Bridge files verified. Starting CODESYS…')+' '+version});
+              output.appendLine('[BRIDGE] '+version+' · '+(backup || tr('No previous Bridge')));
+            },
             headless: modePick.headless,
             background: modePick.background===true,
             waitOnlineMs: 180000,

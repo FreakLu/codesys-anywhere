@@ -20,7 +20,7 @@ import sys
 import time
 import traceback
 
-from . import __device_scan__, __protocol_version__, __version__
+from . import __build__, __device_scan__, __protocol_version__, __version__
 from .xml_compat import (
     ZERO_GUID,
     canonical_section,
@@ -584,7 +584,8 @@ class CodesysBridge(object):
             "pid": os.getpid(),
             "timestamp": now_ts,
             "isoTime": iso_now,
-            "agentVersion": __version__,
+            "agentVersion": __build__ or __version__,
+            "agentBuild": __build__,
             "protocolVersion": BRIDGE_PROTOCOL_VERSION,
             "capabilities": list(BRIDGE_CAPABILITIES) + (["bridge_reload_v1"] if self.reload_status else []) + (["simulation_watch_v1"] if self.watch_launcher and self.simulation_session else []) + \
                             (["online_session_v1", "online_watch_v1"] if self.online_access else []) + \

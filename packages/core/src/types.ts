@@ -148,6 +148,7 @@ export interface OnlineAccessStatus {
 }
 
 export interface AgentHeartbeat {
+  agentBuild?: string | null;
   bridgeReload?: {
     instance: string;
     key: string;

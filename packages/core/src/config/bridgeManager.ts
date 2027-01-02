@@ -42,6 +42,7 @@ export interface DeployedBridgeMetadata {
   exists: boolean;
   complete: boolean;
   deviceScan?: string;
+  numbered?: boolean;
   isSymlink: boolean;
   version?: string;
   protocolVersion?: number;
@@ -54,6 +55,7 @@ export interface BridgeStatusReport {
   clientVersion: string;
   bundledVersion?: string;
   deployedVersion?: string;
+  deployedNumbered?: boolean;
   deployedProtocolVersion?: number;
   runningVersion?: string;
   deployedComplete: boolean;
@@ -153,7 +155,21 @@ export class BridgeUpgradeError extends Error {
   }
 }
 
-function readPythonVersionMetadata(initPyPath: string): { version?: string; protocolVersion?: number; deviceScan?: string } {
+// Only the pre-release 0.9.0 builds used the final number before we began
+// stamping bundles. Never treat a marked final release as a preview.
+function compareBuild(a?:string, b?:string, markedA=false, markedB=false): number|null {
+  const base = compareSemver(a,b);
+  if (base !== 0) return base;
+  function rank(value:string, marked:boolean) {
+    if (!marked && value === '0.9.0') return [0,0];
+    const tag = /-(dev|rc)\.(\d+)$/.exec(value);
+    return tag ? [tag[1] === 'dev' ? 1 : 2,Number(tag[2])] : [3,0];
+  }
+  const left=rank(a!,markedA), right=rank(b!,markedB);
+  return Math.sign(left[0]-right[0] || left[1]-right[1]);
+}
+
+function readPythonVersionMetadata(initPyPath: string): { version?: string; protocolVersion?: number; deviceScan?: string; numbered?:boolean } {
   let content: string;
   try {
     content = fs.readFileSync(initPyPath, 'utf8');
@@ -169,7 +185,11 @@ function readPythonVersionMetadata(initPyPath: string): { version?: string; prot
     throw new BridgeUpgradeError('INCOMPLETE_BRIDGE', 'Invalid Bridge protocol metadata. Restore __init__.py before retrying.');
   }
   const deviceScan = /^__device_scan__[ \t]*=[ \t]*["'](device_scan_v\d+)["']/m.exec(content)?.[1];
-  return { version, deviceScan, protocolVersion: raw ? Number(raw) : undefined };
+  const build = /^__build__[ \t]*=[ \t]*["']([^"'\r\n]+)["']/m.exec(content)?.[1];
+  if (build && (build.split('-')[0] !== version || !/^\d+\.\d+\.\d+(?:-(dev|rc)\.[1-9]\d*)?$/.test(build))) {
+    throw new BridgeUpgradeError('INCOMPLETE_BRIDGE','Invalid Bridge build metadata.');
+  }
+  return { version:build ?? version, numbered:!!build, deviceScan, protocolVersion: raw ? Number(raw) : undefined };
 }
 
 export function checkDeployedProtocol(protocol?: number): void {
@@ -184,7 +204,7 @@ function requiredBridgeFiles(version?: string): string[] {
   // Early 0.9.0 previews used the final version number before adding these modules.
   // Keep older, independently usable deployments on their original file contract.
   const required: string[] = [...REQUIRED_BRIDGE_FILES];
-  if (version === '0.9.0') {
+  if (version && (compareSemver(version,'0.9.0') ?? -1) >= 0) {
     required.push('codesys_anywhere_bridge/dialogMonitor.ps1');
     for (const module of ['dialog_worker','communication', 'device_editor', 'online_access', 'simulation_session', 'sp15_reader', 'resident', 'read_grant',
       'simulation', 'watch_symbols', 'watch_picker', 'capture']) {
@@ -234,6 +254,7 @@ export function inspectDeployedBridge(workspaceRoot: string): DeployedBridgeMeta
     isSymlink: false,
     version: meta.version,
     deviceScan: meta.deviceScan,
+    numbered: meta.numbered,
     protocolVersion: meta.protocolVersion,
     missingFiles,
     targetBridgeDir,
@@ -309,12 +330,14 @@ export function inspectBridgeStatus(
 ): BridgeStatusReport {
   let bundledVersion: string | undefined;
   let bundledScan: string | undefined;
+  let bundledNumbered = false;
   let bundledProtocolVersion = BRIDGE_SUPPORTED_PROTOCOL_MAX;
   try {
     const srcDir = resolveBundledBridgeSourceDir(options?.explicitBridgeSourceDir);
     const meta = readPythonVersionMetadata(path.join(srcDir, 'codesys_anywhere_bridge', '__init__.py'));
     bundledVersion = meta.version;
     bundledScan = meta.deviceScan;
+    bundledNumbered = !!meta.numbered;
     if (meta.protocolVersion !== undefined) {
       bundledProtocolVersion = meta.protocolVersion;
     }
@@ -339,11 +362,11 @@ export function inspectBridgeStatus(
   );
 
   const cmpDeployedToBundled =
-    deployed.version && bundledVersion ? compareSemver(deployed.version, bundledVersion) : null;
+    deployed.version && bundledVersion ? compareBuild(deployed.version, bundledVersion, deployed.numbered, bundledNumbered) : null;
   const cmpRunningToBundled =
-    runningVersion && bundledVersion ? compareSemver(runningVersion, bundledVersion) : null;
+    runningVersion && bundledVersion ? compareBuild(runningVersion, bundledVersion, !!hb?.agentBuild, bundledNumbered) : null;
   const cmpDeployedToRunning =
-    deployed.version && runningVersion ? compareSemver(deployed.version, runningVersion) : null;
+    deployed.version && runningVersion ? compareBuild(deployed.version, runningVersion, deployed.numbered, !!hb?.agentBuild) : null;
 
   // Preview packages share a semver. Distinguish missing disk support from a
   // still-running old script using metadata already read during the check.
@@ -384,7 +407,7 @@ export function inspectBridgeStatus(
       deployedProtocolOk &&
         bundledVersion &&
         deployed.version &&
-        compareSemver(deployed.version, bundledVersion) === 0
+        compareBuild(deployed.version, bundledVersion, deployed.numbered, bundledNumbered) === 0
     );
     if (bridgeNewer) {
       upgradeAvailable = false;
@@ -404,6 +427,10 @@ export function inspectBridgeStatus(
     upgradeAvailable = Boolean(bundledVersion);
     nextStep =
       'Workspace Bridge files are missing or incomplete on disk. Deploy Bridge to restore workspace scripts.';
+  } else if ((cmpRunningToBundled ?? 0) > 0 || (cmpDeployedToBundled ?? 0) > 0) {
+    state = 'bridge_newer';
+    bridgeNewer = true;
+    nextStep = 'A newer Bridge is already installed. No downgrade will be performed.';
   } else if (scanUpdate && runningVersion === deployed.version) {
     state = 'update_available';
     upgradeAvailable = true;
@@ -423,13 +450,6 @@ export function inspectBridgeStatus(
     upgradeAvailable = cmpDeployedToBundled !== null && cmpDeployedToBundled < 0;
     bridgeNewer = cmpDeployedToBundled !== null && cmpDeployedToBundled > 0;
     nextStep = `Bridge ${deployed.version} is deployed on disk, but CODESYS is still running ${runningVersion}. Reload ${paths.windowsDaemonScriptPath || paths.daemonScriptPath} in CODESYS (Tools -> Scripting -> Execute Script File...).`;
-  } else if (
-    (cmpRunningToBundled !== null && cmpRunningToBundled > 0) ||
-    (cmpDeployedToBundled !== null && cmpDeployedToBundled > 0)
-  ) {
-    state = 'bridge_newer';
-    bridgeNewer = true;
-    nextStep = `Bridge ${runningVersion || deployed.version} is newer than this client (${clientVersion}) and protocol-compatible. Keeping existing Bridge without downgrading.`;
   } else if (
     (cmpRunningToBundled !== null && cmpRunningToBundled < 0) ||
     (cmpDeployedToBundled !== null && cmpDeployedToBundled < 0)
@@ -451,6 +471,7 @@ export function inspectBridgeStatus(
     clientVersion,
     bundledVersion,
     deployedVersion: deployed.version,
+    deployedNumbered: deployed.numbered,
     deployedProtocolVersion: deployed.protocolVersion,
     runningVersion,
     deployedComplete: deployed.complete,
@@ -830,7 +851,7 @@ export function upgradeCodesysBridge(workspaceRoot: string, options?: UpgradeBri
 }
 
 function deployLocked(workspaceRoot: string, lock: UpgradeLock, options?: UpgradeBridgeOptions,
-  reload?: ReloadDeployment): UpgradeBridgeResult {
+  reload?: ReloadDeployment, beforeSwap?:()=>void): UpgradeBridgeResult {
     const {metaDir, opLockPath, lockOwner} = lock;
     options?._testHooks?.afterLockAcquired?.({ lockPath: opLockPath, lockOwner });
 
@@ -878,6 +899,7 @@ function deployLocked(workspaceRoot: string, lock: UpgradeLock, options?: Upgrad
     if (!bundledMeta.version || !parseSemver(bundledMeta.version)) {
       throw new BridgeUpgradeError('INVALID_BUNDLE', 'Bundled Bridge source is missing a valid __version__.');
     }
+    checkDeployedProtocol(bundledMeta.protocolVersion);
     const bundledVersion = bundledMeta.version;
 
     const statusBefore = inspectBridgeStatus(workspaceRoot, {
@@ -896,10 +918,10 @@ function deployLocked(workspaceRoot: string, lock: UpgradeLock, options?: Upgrad
     if (!options?.allowDowngrade) {
       const deployedNewer =
         statusBefore.deployedVersion !== undefined &&
-        (compareSemver(statusBefore.deployedVersion, bundledVersion) ?? 0) > 0;
+        (compareBuild(statusBefore.deployedVersion, bundledVersion, statusBefore.deployedNumbered, bundledMeta.numbered) ?? 0) > 0;
       const runningNewer =
         statusBefore.runningVersion !== undefined &&
-        (compareSemver(statusBefore.runningVersion, bundledVersion) ?? 0) > 0;
+        (compareBuild(statusBefore.runningVersion, bundledVersion, !!hb?.agentBuild, bundledMeta.numbered) ?? 0) > 0;
       if (deployedNewer || runningNewer) {
         throw new BridgeUpgradeError(
           'BRIDGE_NEWER_THAN_BUNDLED',
@@ -933,8 +955,10 @@ function deployLocked(workspaceRoot: string, lock: UpgradeLock, options?: Upgrad
       }
       verifyDeployedTree(stagingDir, bundledVersion, expectedHashes);
       options?._testHooks?.beforeSwap?.({ stagingDir, targetDir: targetBridgeDir });
+      beforeSwap?.();
     } catch (err) {
       safeRemoveRealTree(stagingDir);
+      if (err instanceof BridgeUpgradeError) throw err;
       const errno = (err as NodeJS.ErrnoException)?.code;
       if (errno === 'EACCES' || errno === 'EPERM' || errno === 'EROFS') {
         throw new BridgeUpgradeError(
@@ -1030,7 +1054,7 @@ function deployLocked(workspaceRoot: string, lock: UpgradeLock, options?: Upgrad
     const runningUpdated = Boolean(
       runningAfter &&
         statusAfter.protocolCompatible && !statusAfter.reloadRequired &&
-        (compareSemver(runningAfter, bundledVersion) ?? -1) >= 0
+        (compareBuild(runningAfter, bundledVersion, !!hb?.agentBuild, bundledMeta.numbered) ?? -1) >= 0
     );
     const reloadRequired = Boolean(hb !== null && !runningUpdated);
     const launchRequired = hb === null;
@@ -1093,6 +1117,64 @@ function ownsUpgrade(lock: UpgradeLock): boolean {
   } catch { return false; }
 }
 
+function reloadPublicKey(privateKey:crypto.KeyObject):string {
+  const jwk = crypto.createPublicKey(privateKey).export({format:'jwk'});
+  const b64 = (s: string) => Buffer.from(s,'base64url').toString('base64');
+  const publicKey = '<RSAKeyValue><Modulus>' + b64(jwk.n!) + '</Modulus><Exponent>' +
+    b64(jwk.e!) + '</Exponent></RSAKeyValue>';
+  return publicKey;
+}
+
+export function matchesReloadKey(hb:AgentHeartbeat, key:crypto.KeyObject):boolean {
+  return !!hb.capabilities?.includes('bridge_reload_v1') && !!hb.bridgeReload &&
+    /^[0-9a-f]{32}$/.test(hb.bridgeReload.instance) &&
+    hb.bridgeReload.key === crypto.createHash('sha256').update(reloadPublicKey(key)).digest('hex');
+}
+
+// An IDE blocked in a modal dialog may have stopped sending heartbeats.
+// Do not treat a recent missing pulse as permission to replace running code.
+function requireStopped(transport:FileQueueTransport) {
+  if (!fs.existsSync(transport.heartbeatFile)) return;
+  const last=transport.getHeartbeat(Number.MAX_SAFE_INTEGER);
+  if (last && !transport.getHeartbeat()) {
+    if (process.platform === 'win32' && Number.isSafeInteger(last.pid) && last.pid>0) {
+      try { process.kill(last.pid,0); }
+      catch (err) { if ((err as NodeJS.ErrnoException).code==='ESRCH') return; }
+    } else if (last.plcOnline===false && last.projectDirty===false && !last.projectActivity &&
+        !last.watchSession && Date.now()-last.timestamp*1000>=120000) return;
+  }
+  throw new BridgeUpgradeError('OPERATION_IN_PROGRESS','Check that the workspace IDE is closed before updating Bridge.');
+}
+
+// Only called from explicit launcher paths, never by status checks or heartbeat polls.
+export function prepareLaunchBridge(workspaceRoot:string, source?:string, signingKey?:crypto.KeyObject) {
+  const transport = new FileQueueTransport(workspaceRoot);
+  const options = {explicitBridgeSourceDir:source,heartbeat:null};
+  const publicKey = signingKey && reloadPublicKey(signingKey);
+  const needsUpdate = () => {
+    const status = inspectBridgeStatus(workspaceRoot,options);
+    if (status.bridgeNewer) return false;
+    if (status.upgradeAvailable) return true;
+    if (!publicKey || !status.deployedComplete || !status.bundledVersion) return false;
+    const file=path.join(status.targetBridgeDir,'reload-public.xml');
+    const stat=fs.lstatSync(file,{throwIfNoEntry:false});
+    return !stat || !stat.isFile() || stat.size>2048 || fs.readFileSync(file,'utf8')!==publicKey;
+  };
+  if (!needsUpdate()) return;
+  const lock = acquireOperation(workspaceRoot,'bridge_upgrade');
+  try {
+    requireStopped(transport);
+    const deployed = inspectDeployedBridge(workspaceRoot);
+    if (deployed.exists && !deployed.complete)
+      throw new BridgeUpgradeError('INCOMPLETE_BRIDGE','Check the existing Bridge files before updating.');
+    if (!needsUpdate()) return;
+    return deployLocked(workspaceRoot,lock,options,publicKey ? {publicKey,files:new Map()} : undefined,
+      () => requireStopped(transport));
+  } finally {
+    releaseOwnedLock(lock.opLockPath,lock.lockOwner);
+  }
+}
+
 // Only the interactive extension holds a signing key. The queue never accepts
 // a caller-specified module, script, import path or command to execute.
 export async function updateRunningBridge(workspaceRoot: string, privateKey: crypto.KeyObject,
@@ -1101,24 +1183,14 @@ export async function updateRunningBridge(workspaceRoot: string, privateKey: cry
   confirmLegacy?: LegacyRecovery): Promise<UpgradeBridgeResult> {
   const transport = new FileQueueTransport(workspaceRoot);
   const hb = transport.getHeartbeat();
-  const jwk = crypto.createPublicKey(privateKey).export({format:'jwk'});
-  const b64 = (s: string) => Buffer.from(s,'base64url').toString('base64');
-  const publicKey = '<RSAKeyValue><Modulus>' + b64(jwk.n!) + '</Modulus><Exponent>' +
-    b64(jwk.e!) + '</Exponent></RSAKeyValue>';
+  const publicKey = reloadPublicKey(privateKey);
   const deployment: ReloadDeployment = {publicKey, files:new Map()};
   const reload = hb?.bridgeReload;
-  const instance = reload && hb?.capabilities?.includes('bridge_reload_v1') &&
-    reload.key === crypto.createHash('sha256').update(publicKey).digest('hex') &&
-    /^[0-9a-f]{32}$/.test(reload.instance) ? reload.instance : undefined;
+  const instance = hb && reload && matchesReloadKey(hb,privateKey) ? reload.instance : undefined;
   const busy = () => new BridgeUpgradeError('OPERATION_IN_PROGRESS',
     'Save the project, finish pending operations and log out before updating Bridge.');
   if (hb && (hb.plcOnline !== false || hb.projectActivity || hb.watchSession || hb.projectDirty !== false)) throw busy();
-  if (!hb && fs.existsSync(transport.heartbeatFile)) {
-    // A stalled UI thread can leave an old beat during login or download.
-    const last = transport.getHeartbeat(Number.MAX_SAFE_INTEGER);
-    if (!last || last.plcOnline !== false || last.projectActivity || last.watchSession || last.projectDirty !== false ||
-        Date.now() - last.timestamp * 1000 < 120000) throw busy();
-  }
+  if (!hb) requireStopped(transport);
   const lock = await waitForOperation(workspaceRoot,'bridge_upgrade',instance,()=>progress?.('wait'),confirmLegacy);
   const owner = lock.lockOwner;
   const marker = path.join(transport.transportRoot, 'bridge-reload-' + owner + '.json');

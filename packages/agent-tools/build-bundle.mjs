@@ -1,3 +1,4 @@
+import {define,stampBridge} from '../../scripts/build-version.mjs';
 import esbuild from 'esbuild';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -7,6 +8,7 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const outFile = path.join(__dirname, 'dist', 'codesys-anywhere.cjs');
 
 await esbuild.build({
+  define,
   entryPoints: [path.join(__dirname, 'src', 'bin.ts')],
   bundle: true,
   platform: 'node',
@@ -39,3 +41,4 @@ function copyRecursive(src, dst) {
 }
 
 copyRecursive(bridgeSrc, bridgeDst);
+stampBridge(bridgeDst);

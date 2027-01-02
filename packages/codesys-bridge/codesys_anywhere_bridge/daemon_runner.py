@@ -103,6 +103,8 @@ def start_codesys_ui_daemon(workspace_root, projects_api, system_api, online_api
     gui = sys.platform == "cli" and bool(getattr(system_api, "ui_present", True))
     state = _get_anchor_dict()
     if gui:
+        # The empty-window startup handshake can publish a heartbeat immediately.
+        _enable_reload(agent)
         try:
             from .dialog_worker import start as start_dialogs
             state["stop_dialogs"] = start_dialogs(agent)
@@ -137,8 +139,6 @@ def start_codesys_ui_daemon(workspace_root, projects_api, system_api, online_api
             _bind_watch(agent, state, lambda: initializing)
     elif gui:
         agent.online_issue = "ONLINE_VERSION_UNVERIFIED"
-    if gui:
-        _enable_reload(agent)
     status = agent.write_heartbeat()
     # SP15 can require the initial online handle to be created inside ScriptEngine.
     # Validate the simulation before opening it. No values are read until subscribed.

@@ -12,6 +12,8 @@ import {
   compareSemver,
   inspectBridgeStatus,
   inspectDeployedBridge,
+  prepareLaunchBridge,
+  matchesReloadKey,
   upgradeCodesysBridge,
 } from './bridgeManager';
 
@@ -26,6 +28,8 @@ export interface DeployBridgeResult {
 }
 
 export interface LaunchDaemonOptions {
+  signingKey?: import('node:crypto').KeyObject;
+  onDeployed?: (version:string, backup?:string)=>void;
   headless?: boolean;
   waitOnlineMs?: number;
   /** Windows-only override, scoped to the launcher process. */
@@ -94,7 +98,7 @@ export function findParallelsWindowsVmApp(): string | null {
 // Never bypasses safe path checks, version protection, backup, or integrity verification.
 export function resolveLauncherForOfflineStart(
   workspaceRoot: string,
-  options?: Pick<LaunchDaemonOptions, 'headless' | 'explicitBridgeSourceDir'>
+  options?: Pick<LaunchDaemonOptions, 'headless' | 'explicitBridgeSourceDir' | 'signingKey' | 'onDeployed'>
 ): string {
   const targetBridgeDir = path.join(workspaceRoot, '.codesys-anywhere', 'bridge');
   const existingLauncher = path.join(
@@ -116,19 +120,11 @@ export function resolveLauncherForOfflineStart(
     );
   }
 
-  // Complete deployed Bridge: reuse directly without overwriting or downgrading.
-  if (deployed.complete && parseSemver(deployed.version)) {
+  if (!deployed.exists || (deployed.complete && parseSemver(deployed.version))) {
     checkDeployedProtocol(deployed.protocolVersion);
+    const updated = prepareLaunchBridge(workspaceRoot,options?.explicitBridgeSourceDir,options?.signingKey);
+    if (updated) options?.onDeployed?.(updated.deployedVersion,updated.backupPath);
     return existingLauncher;
-  }
-
-  // Brand-new workspace with no Bridge yet: deploy through the full atomic upgrade/verification pipeline.
-  if (!deployed.exists) {
-    const fresh = upgradeCodesysBridge(workspaceRoot, {
-      explicitBridgeSourceDir: options?.explicitBridgeSourceDir,
-      heartbeat: null,
-    });
-    return options?.headless ? fresh.windowsHeadlessLauncherPath : fresh.windowsLauncherPath;
   }
 
   // Partial or damaged Bridge directory on disk: never overwrite silently!
@@ -206,7 +202,13 @@ export async function launchWindowsCodesysDaemon(
     };
   }
 
-  const launcherBatPath = resolveLauncherForOfflineStart(workspaceRoot, options);
+  let installed: string | undefined;
+  const launcherBatPath = resolveLauncherForOfflineStart(workspaceRoot, {...options,onDeployed:(version,backup)=>{
+    installed=version;
+    options?.onDeployed?.(version,backup);
+  }});
+  if (transport.getHeartbeat()) throw new BridgeUpgradeError('OPERATION_IN_PROGRESS',
+    'Bridge is already connected.');
 
   let method: LaunchDaemonResult['method'];
   let vmAppPath: string | undefined;
@@ -238,6 +240,10 @@ export async function launchWindowsCodesysDaemon(
     hb = transport.getHeartbeat();
   }
 
+  if (hb && installed && (hb.agentVersion !== installed ||
+      (options?.signingKey && !options.headless && !matchesReloadKey(hb,options.signingKey)))) {
+    throw new BridgeUpgradeError('UPGRADE_FAILED','The running Bridge did not confirm the installed build. Check the workspace and restart CODESYS.');
+  }
   return {
     alreadyRunning: false,
     launched: true,

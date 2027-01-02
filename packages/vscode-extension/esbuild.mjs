@@ -1,3 +1,4 @@
+import {define,stampBridge} from '../../scripts/build-version.mjs';
 import esbuild from 'esbuild';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -11,6 +12,7 @@ fs.mkdirSync(distDir, { recursive: true });
 
 // 1. Bundle VS Code extension host entry
 await esbuild.build({
+  define,
   entryPoints: [path.join(__dirname, 'src', 'extension.ts')],
   bundle: true,
   platform: 'node',
@@ -24,6 +26,7 @@ await esbuild.build({
 // 2. Bundle self-contained AI Agent MCP Server + CLI right inside the extension's dist/
 const cliOut = path.join(distDir, 'codesys-anywhere.cjs');
 await esbuild.build({
+  define,
   absWorkingDir: path.resolve(__dirname, '../agent-tools'),
   entryPoints: [path.resolve(__dirname, '../agent-tools/src/bin.ts')],
   bundle: true,
@@ -61,6 +64,7 @@ function copyRecursive(src, dst) {
 }
 
 copyRecursive(bridgeSrc, bridgeDst);
+stampBridge(bridgeDst);
 
 // 4. Mirror LICENSE, THIRD_PARTY_NOTICES.md, and README.md for VSIX compliance
 for (const fileName of ['LICENSE', 'THIRD_PARTY_NOTICES.md', 'README.md', 'README.zh-CN.md']) {

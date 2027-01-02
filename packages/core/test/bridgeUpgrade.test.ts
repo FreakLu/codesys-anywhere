@@ -19,6 +19,7 @@ import {
   evaluateHeartbeatProtocol,
   inspectBridgeStatus,
   resolveLauncherForOfflineStart,
+  launchWindowsCodesysDaemon,
   saveObjectMap,
   saveRuntimeState,
   saveWorkspaceConfig,
@@ -881,6 +882,65 @@ describe('Bridge version detection, atomic upgrade, rollback, and legacy workspa
     fs.unlinkSync(init);
     expect(() => upgradeCodesysBridge(ws)).toThrow(/Cannot verify/);
     expect(fs.existsSync(init)).toBe(false);
+  });
+
+  it('backs up a complete 0.8.0 workspace once, then reuses the signed build without touching the project',()=>{
+    const ws=makeTempWorkspace();
+    const first=upgradeCodesysBridge(ws);
+    setDeployedBridgeVersion(ws,'0.8.0',1);
+    const project=path.join(ws,'Untouched.project');
+    fs.writeFileSync(project,'saved bytes');
+    const deployed=vi.fn();
+    const signingKey=crypto.generateKeyPairSync('rsa',{modulusLength:2048}).privateKey;
+    const options={signingKey,onDeployed:deployed};
+    expect(resolveLauncherForOfflineStart(ws,options)).toBe(first.windowsLauncherPath);
+    expect(deployed).toHaveBeenCalledTimes(1);
+    const [version,backup]=deployed.mock.calls[0];
+    expect(version).toBe(first.deployedVersion);
+    expect(fs.readFileSync(path.join(backup,'codesys_anywhere_bridge','__init__.py'),'utf8')).toContain('0.8.0');
+    expect(fs.readFileSync(path.join(first.targetBridgeDir,'reload-public.xml'),'utf8')).toContain('<Modulus>');
+    resolveLauncherForOfflineStart(ws,options);
+    expect(deployed).toHaveBeenCalledTimes(1);
+    expect(fs.readFileSync(project,'utf8')).toBe('saved bytes');
+  });
+
+  it('orders unnumbered previews, numeric dev/rc builds and final release and refuses downgrades',()=>{
+    const ws=makeTempWorkspace(), bundle=makeTempWorkspace();
+    const installed=upgradeCodesysBridge(ws);
+    const folder='codesys_anywhere_bridge';
+    fs.cpSync(path.join(installed.targetBridgeDir,folder),path.join(bundle,folder),{recursive:true});
+    fs.mkdirSync(path.join(bundle,'scripts'));
+    for(const file of fs.readdirSync(installed.targetBridgeDir)){
+      if(file!==folder)fs.copyFileSync(path.join(installed.targetBridgeDir,file),path.join(bundle,'scripts',file));
+    }
+    const init=path.join(bundle,folder,'__init__.py');
+    const source=fs.readFileSync(init,'utf8');
+    const options={explicitBridgeSourceDir:bundle};
+    for(const version of ['0.9.0-dev.9','0.9.0-dev.15','0.9.0-rc.1','0.9.0']){
+      fs.writeFileSync(init,source.replace('__build__ = None','__build__ = "'+version+'"'));
+      expect(inspectBridgeStatus(ws,options).upgradeAvailable).toBe(true);
+      resolveLauncherForOfflineStart(ws,options);
+      expect(inspectBridgeStatus(ws,options)).toMatchObject({deployedVersion:version,upgradeAvailable:false});
+    }
+    fs.writeFileSync(init,source.replace('__build__ = None','__build__ = "0.9.0-dev.16"'));
+    expect(inspectBridgeStatus(ws,options).bridgeNewer).toBe(true);
+    resolveLauncherForOfflineStart(ws,options);
+    expect(inspectBridgeStatus(ws,options).deployedVersion).toBe('0.9.0');
+    expect(()=>upgradeCodesysBridge(ws,options)).toThrow(/newer/);
+  });
+
+  it('does not deploy over a running legacy IDE or a heartbeat that stopped during login',async()=>{
+    const ws=makeTempWorkspace();
+    upgradeCodesysBridge(ws);
+    setDeployedBridgeVersion(ws,'0.8.0',1);
+    const onDeployed=vi.fn();
+    writeHeartbeat(ws,{pid:process.pid,agentVersion:'0.8.0'});
+    expect(await launchWindowsCodesysDaemon(ws,{onDeployed})).toMatchObject({alreadyRunning:true,launched:false});
+    expect(()=>resolveLauncherForOfflineStart(ws,{onDeployed})).toThrow(/closed/);
+    writeHeartbeat(ws,{pid:process.pid,agentVersion:'0.8.0',plcOnline:true,timestamp:Date.now()/1000-300});
+    expect(()=>resolveLauncherForOfflineStart(ws,{onDeployed})).toThrow(/closed/);
+    expect(inspectBridgeStatus(ws).deployedVersion).toBe('0.8.0');
+    expect(onDeployed).not.toHaveBeenCalled();
   });
 
   it('routes offline launcher resolution through safe checks: reuses complete Bridge, deploys fresh, rejects damaged/newer/symlinked Bridge (P0-2)', () => {
