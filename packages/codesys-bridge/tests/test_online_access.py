@@ -89,6 +89,30 @@ class AccessTest(unittest.TestCase):
         with self.assertRaisesRegex(AgentError, "DEVICE_ROUTE_UNVERIFIED"):
             self.service.check_read()
 
+    def test_sp18_placeholder_reports_saved_route_but_cannot_bind_or_monitor(self):
+        settings = NS(gateway_guid=self.device.get_gateway(), device_address="00F7",
+                      TrackingMode=5, device_name="test-plc", scanned_ip_address_and_port="")
+        self.device.get_address = lambda: "00F7"
+        self.device.get_device_communication_settings = lambda: settings
+        self.agent.online.create_online_application.reset_mock()
+        data = self.info()["data"]
+        self.assertEqual((data["tracking"], data["address"], data["configuredName"]),
+                         ("Dummy", "00F7", "test-plc"))
+        self.assertFalse(data["verifiedOnline"])
+        self.assertIsNone(data["lastScan"]["endpoint"])
+        with self.assertRaisesRegex(AgentError, "DEVICE_ROUTE_UNVERIFIED"):
+            access.OnlineAccess(self.agent, {})
+        with self.assertRaisesRegex(AgentError, "DEVICE_ROUTE_UNVERIFIED"):
+            self.service.check_read()
+        self.agent.online.create_online_application.assert_not_called()
+        self.handle.login.assert_not_called()
+        settings.device_address = "00AA"
+        self.assertEqual(self.info()["code"], "DEVICE_ROUTE_UNVERIFIED")
+        settings.device_address = "00F7"
+        for mode in (4, 99):
+            settings.TrackingMode = mode
+            self.assertEqual(self.info()["code"], "DEVICE_ROUTE_UNVERIFIED")
+
     def test_route_changes_and_optional_api_absence(self):
         self.assertEqual(self.info()["data"]["gateway"]["status"], "unavailable")
         self.device.get_address = Mock(side_effect=["00AF", "00BF"])

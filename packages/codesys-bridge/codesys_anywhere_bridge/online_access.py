@@ -44,7 +44,7 @@ def _monitor_contract(application):
                      "MONITOR_API_UNAVAILABLE")
 
 
-def _route(device, inspect_name_only=False):
+def _route(device, inspect_only=False):
     simulation = device.get_simulation_mode()
     _require(type(simulation) is bool, "TARGET_MODE_UNKNOWN")
     if simulation:
@@ -61,7 +61,7 @@ def _route(device, inspect_name_only=False):
     # Only a passive report may describe name tracking before an address is known.
     # Approval, login and monitoring always require the complete route.
     mode = getattr(settings, "TrackingMode", None)
-    named = inspect_name_only and mode is not None and int(mode) == 0
+    named = inspect_only and mode is not None and int(mode) == 0
     configured = configured_gateway is not None and (configured_address is not None or named)
     _require(direct or configured, "DEVICE_ROUTE_UNVERIFIED")
     gateway = normalize_guid(get_gateway() if hasattr(get_gateway, "__call__") else configured_gateway)
@@ -75,8 +75,11 @@ def _route(device, inspect_name_only=False):
              "DEVICE_ROUTE_UNVERIFIED")
     if mode is None:
         return ("device", gateway, address)
-    # Only actual PLC routes qualify. No network scan or changes to communication settings.
+    # A saved SP18 project can retain a gateway and address even when the IDE
+    # has no tracked target. Never promote a placeholder to SystemAddress.
     tracking = {0: "Name", 1: "SystemAddress", 2: "IPAddressUdp", 3: "IPAddressTcp", 6: "DNS"}.get(int(mode))
+    if inspect_only and int(mode) == 5:
+        tracking = "Dummy"
     name = text(getattr(settings, "device_name", "") or "").strip()
     _require(tracking and (tracking != "Name" or name) and len(name) <= 256 and
              not any(ord(c) < 32 for c in name), "DEVICE_ROUTE_UNVERIFIED")
