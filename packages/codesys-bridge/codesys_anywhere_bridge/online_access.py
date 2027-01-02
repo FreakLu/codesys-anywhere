@@ -359,6 +359,16 @@ class OnlineAccess(object):
         if mode == "request":
             self._request()
             return self.summary()
+        if mode == "authenticate":
+            _require(self.device and self.approved(), "LOCAL_APPROVAL_REQUIRED")
+            self.agent._require_offline()
+            # CODESYS owns authentication and any certificate prompts. Only
+            # report a successful check after releasing this temporary handle.
+            with self.agent.online.create_online_device() as connection:
+                connection.connect()
+                _require(connection.connected is True, "DEVICE_AUTH_FAILED")
+                self.verify()
+            return self.summary()
         if mode == "login":
             return self._login()
         if mode == "logout":

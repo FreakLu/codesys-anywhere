@@ -176,7 +176,7 @@ export interface AgentHeartbeat {
 
 export type AgentAction =
   | 'simulation_prepare' | 'simulation_execute'
-  | 'communication_info' | 'online_access' | 'prepare_watch'
+  | 'communication_info' | 'device_editor' | 'online_access' | 'prepare_watch'
   | 'watch_begin' | 'watch_progress' | 'watch_cancel' | 'watch_rows'
   | 'watch_history' | 'watch_share' | 'watch_end'
   | 'watch_catalog' | 'watch_inline' | 'watch_subscribe' | 'watch_poll' | 'watch_release'

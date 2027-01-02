@@ -56,7 +56,8 @@ def _cached(gateway):
             rows.append(dict(name=_label(_get(item, "device_name")),
                              vendor=_label(_get(item, "vendor_name")),
                              model=_label(_get(item, "type_name")),
-                             address=_label(".".join(text(int(n)) for n in addr)) if addr is not None else None))
+                             address=_label(addr) if isinstance(addr, (str, text)) else
+                             _label(".".join(text(int(n)) for n in addr)) if addr is not None else None))
         return dict(devices=rows, truncated=False)
     except Exception:
         return None

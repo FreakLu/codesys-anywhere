@@ -1,0 +1,127 @@
+# -*- coding: utf-8 -*-
+"""Interactive device editor. Only IDE gateways and fresh scan results are selectable."""
+from __future__ import unicode_literals
+
+import re
+import time
+import uuid
+
+from .bridge_core import AgentError
+from .communication import _get, _label, _endpoint
+from .online_access import text
+from .read_grant import _require
+from .simulation_session import _target
+from .xml_compat import normalize_guid, ZERO_GUID
+
+
+def _snapshot(agent):
+    _, key, device = _target(agent, allow_device=True)
+    _require(device.get_simulation_mode() is False, "DEVICE_REQUIRED")
+    settings = device.get_device_communication_settings()
+    gateway = normalize_guid(device.get_gateway())
+    address = text(device.get_address() or "").strip()
+    mode = _get(settings, "TrackingMode")
+    # Unconfigured devices can still list gateways. Disagreeing APIs cannot.
+    _require(gateway == normalize_guid(settings.gateway_guid) and
+             address == text(settings.device_address or "").strip(), "DEVICE_ROUTE_UNVERIFIED")
+    return device, (key, gateway, address, int(mode) if mode is not None else None, _label(settings.device_name))
+
+
+def _gateways(agent):
+    rows = {}
+    for gate in agent.online.gateways:
+        guid = normalize_guid(gate.guid)
+        _require(guid != ZERO_GUID and re.match(r"^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$", guid)
+                 and guid not in rows and len(rows) < 128, "GATEWAY_AMBIGUOUS")
+        driver = _get(gate, "gateway_driver")
+        try:
+            host, port = _endpoint(gate, driver)
+        except Exception:
+            host, port = None, None
+        rows[guid] = (gate, dict(guid=guid, name=_label(gate.name), driver=_label(_get(driver, "name")),
+                                 host=host, port=port))
+    return rows
+
+
+def _row(item):
+    address = _get(item, "address")
+    # The official setter takes the CODESYS address string, never an IP inferred
+    # from the name or a converted sequence of driver-specific bytes.
+    exact = isinstance(address, (str, text))
+    if address is not None and not exact:
+        address = ".".join(text(int(n)) for n in address)
+    address = _label(address)
+    valid = exact and address and re.match(r"^[a-fA-F0-9]+(?:[.][a-fA-F0-9]+)*$", address)
+    return dict(address=address, name=_label(_get(item, "device_name")),
+                vendor=_label(_get(item, "vendor_name")), model=_label(_get(item, "type_name")),
+                selectable=bool(valid and _get(item, "locked_in_cache") is not True))
+
+
+def _issue(agent, state):
+    ticket = str(uuid.uuid4())
+    agent.device_selection = (ticket, time.time(), state)
+    return ticket
+
+
+def _checked(agent, params):
+    _require(agent.use_sp15_manager and agent.online is not None, "ONLINE_BRIDGE_UPDATE_REQUIRED")
+    _require(isinstance(params, dict), "INVALID_REQUEST")
+    mode = params.get("mode")
+    expected = {"list": {"mode"}, "scan": {"mode", "ticket", "gateway"},
+                "apply": {"mode", "ticket", "index"}}.get(mode)
+    _require(expected is not None and set(params) == expected, "INVALID_REQUEST")
+    device, target = _snapshot(agent)
+    gateways = _gateways(agent)
+    if mode == "list":
+        descriptions = dict((guid, pair[1]) for guid, pair in gateways.items())
+        return dict(device=target[0][3], label=_label(device.get_name()), current=target[1],
+                    gateways=list(descriptions.values()), ticket=_issue(agent, (target, descriptions, None)))
+    saved = getattr(agent, "device_selection", None)
+    agent.device_selection = None
+    _require(saved and saved[0] == params["ticket"] and 0 <= time.time() - saved[1] <= 120,
+             "SELECTION_EXPIRED")
+    previous, choices, scan = saved[2]
+    _require(previous == target, "ONLINE_TARGET_CHANGED")
+    agent._require_offline()
+    if mode == "scan":
+        guid = params["gateway"]
+        _require(scan is None and guid in choices and guid in gateways and choices[guid] == gateways[guid][1],
+                 "GATEWAY_CHANGED")
+        gate, description = gateways[guid]
+        targets = gate.perform_network_scan()
+        _require(len(targets) <= 256, "SCAN_TOO_LARGE")
+        rows = [_row(item) for item in targets]
+        for row in rows:
+            if sum(r["address"] == row["address"] for r in rows) != 1:
+                row["selectable"] = False
+        _require(target == _snapshot(agent)[1], "ONLINE_TARGET_CHANGED")
+        return dict(devices=rows, ticket=_issue(agent, (target, description, rows)))
+
+    index = params["index"]
+    _require(scan is not None and type(index) is int and 0 <= index < len(scan), "INVALID_REQUEST")
+    row = scan[index]
+    _require(row["selectable"], "DEVICE_AMBIGUOUS")
+    guid = choices["guid"]
+    _require(guid in gateways and gateways[guid][1] == choices, "GATEWAY_CHANGED")
+    gate = gateways[guid][0]
+    matches = [_row(x) for x in gate.get_cached_network_scan_result()]
+    _require([m for m in matches if m["address"] == row["address"]] == [row], "SCAN_CHANGED")
+    access = agent.online_access
+    _require(not access or (not access.form and not access.owner and not access.watch), "DEVICE_BUSY")
+    agent._require_offline()
+    _require(target == _snapshot(agent)[1], "ONLINE_TARGET_CHANGED")
+    # Change only the in-memory communication path. Never save other IDE changes.
+    device.set_gateway_and_address(gate, row["address"])
+    _require(normalize_guid(device.get_gateway()) == guid and text(device.get_address()) == row["address"],
+             "ROUTE_READBACK_FAILED")
+    return dict(gateway=guid, address=row["address"], reload=True)
+
+
+def device_editor(agent, params):
+    try:
+        return _checked(agent, params)
+    except AgentError:
+        raise
+    except Exception:
+        # Vendor diagnostics may include credentials or driver parameters.
+        raise AgentError("DEVICE_EDITOR_FAILED", "Check the selected gateway and the device editor.")

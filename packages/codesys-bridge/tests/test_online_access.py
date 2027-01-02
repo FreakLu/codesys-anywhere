@@ -137,6 +137,74 @@ class AccessTest(unittest.TestCase):
         ticket = self.service.request(dict(mode="status"))["ticket"]
         return self.service.request(dict(mode=mode, ticket=ticket, **args))
 
+    def editor(self, **params):
+        return self.agent.dispatch_request(dict(action="device_editor", params=params))
+
+    def setup_gateway(self):
+        self.agent.use_sp15_manager = True
+        self.agent._login_count = lambda: 0
+        guid = self.device.get_gateway()
+        self.settings = NS(gateway_guid=guid, device_address="00AF", device_name="PLC", TrackingMode=5)
+        self.device.get_device_communication_settings = lambda: self.settings
+        self.device.get_address = lambda: self.settings.device_address
+        def assign(gateway, address):
+            self.settings.device_address = address
+        self.device.set_gateway_and_address = Mock(side_effect=assign)
+        self.target = NS(address="00F7", device_name="Test", type_name="Linux", vendor_name="Vendor")
+        self.gateway = NS(guid=guid, name="Local", perform_network_scan=Mock(return_value=[self.target]),
+                          get_cached_network_scan_result=Mock(return_value=[self.target]))
+        self.agent.online.gateways = [self.gateway]
+
+    def scan(self):
+        ticket = self.editor(mode="list")["data"]["ticket"]
+        return self.editor(mode="scan", ticket=ticket, gateway=self.gateway.guid)["data"]
+
+    def test_explicit_path_preview_then_single_apply_without_login_or_save(self):
+        self.assertEqual(self.editor(mode="list")["code"], "ONLINE_BRIDGE_UPDATE_REQUIRED")
+        self.setup_gateway()
+        self.assertTrue(self.editor(mode="list")["ok"])
+        self.gateway.perform_network_scan.assert_not_called()
+        batch = self.scan()
+        self.assertTrue(batch["devices"][0]["selectable"])
+        self.device.set_gateway_and_address.assert_not_called()
+        self.assertEqual(self.editor(mode="apply", ticket=batch["ticket"], index=0, address="00AA")["code"],
+                         "INVALID_REQUEST")
+        result = self.editor(mode="apply", ticket=batch["ticket"], index=0)
+        self.assertEqual(result["data"]["address"], "00F7")
+        self.assertEqual(self.editor(mode="apply", ticket=batch["ticket"], index=0)["code"], "SELECTION_EXPIRED")
+        self.device.set_gateway_and_address.assert_called_once_with(self.gateway, "00F7")
+        self.handle.login.assert_not_called()
+
+    def test_changed_cache_ambiguous_result_dirty_or_online_blocks_path(self):
+        self.setup_gateway()
+        batch = self.scan()
+        self.target.device_name = "Different"
+        self.assertEqual(self.editor(mode="apply", ticket=batch["ticket"], index=0)["code"], "SCAN_CHANGED")
+        self.gateway.perform_network_scan.return_value = [self.target, self.target]
+        batch = self.scan()
+        self.assertFalse(batch["devices"][0]["selectable"])
+        self.assertEqual(self.editor(mode="apply", ticket=batch["ticket"], index=0)["code"], "DEVICE_AMBIGUOUS")
+        batch = self.scan()
+        self.agent._login_count = lambda: 1
+        self.assertEqual(self.editor(mode="apply", ticket=batch["ticket"], index=0)["code"], "PLC_ONLINE")
+        self.project.dirty = True
+        self.assertEqual(self.editor(mode="list")["code"], "SAVE_PROJECT_FIRST")
+        self.device.set_gateway_and_address.assert_not_called()
+
+    def test_device_authentication_is_explicit_and_does_not_log_in_application(self):
+        from unittest.mock import MagicMock
+        self.agent.use_sp15_manager = True
+        self.agent._login_count = lambda: 0
+        connection = MagicMock(connected=True)
+        self.agent.online.create_online_device = MagicMock()
+        self.agent.online.create_online_device.return_value.__enter__.return_value = connection
+        with self.assertRaisesRegex(AgentError, "LOCAL_APPROVAL_REQUIRED"):
+            self.request("authenticate")
+        self.approve()
+        self.assertEqual(self.request("authenticate")["state"], "offline")
+        connection.connect.assert_called_once_with()
+        self.handle.login.assert_not_called()
+
     def test_agent_cannot_grant_permission_or_supply_target(self):
         with self.assertRaisesRegex(AgentError, "LOCAL_APPROVAL_REQUIRED"):
             self.request("login")

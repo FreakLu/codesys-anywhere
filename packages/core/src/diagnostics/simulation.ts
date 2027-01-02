@@ -253,13 +253,13 @@ export function supportsOnlineSession(beat:AgentHeartbeat) {
     evaluateHeartbeatProtocol(beat).protocolCompatible && !!beat.capabilities?.includes('online_session_v1');
 }
 
-export type OnlineOperation = 'status'|'request'|'login'|'logout'|'revoke';
+export type OnlineOperation = 'authenticate'|'status'|'request'|'login'|'logout'|'revoke';
 type AccessReply = OnlineAccessStatus & { ticket?: string; lease?: string };
 const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 
 /** The IDE supplies the target. A short-lived ticket prevents delayed queue entries from logging in. */
 export async function onlineSession(workspace:string, mode:OnlineOperation, lease?:string) {
-  if (!['status','request','login','logout','revoke'].includes(mode) ||
+  if (!['status','request','login','logout','revoke','authenticate'].includes(mode) ||
       (mode==='logout' ? !lease || !uuid.test(lease) : lease!==undefined)) throw Error('INVALID_ONLINE_REQUEST');
   const engine=new ThreeWaySyncEngine(workspace);
   const beat=engine.transport.getHeartbeat(3000);
@@ -270,7 +270,7 @@ export async function onlineSession(workspace:string, mode:OnlineOperation, leas
     throw new OnlineAccessError('PROJECT_MISMATCH');
   checkQueue(workspace);
   const call=async(params:Record<string,string>)=>{
-    const res=await engine.transport.sendRequest<AccessReply>('online_access',params,params.mode==='login'?60000:10000);
+    const res=await engine.transport.sendRequest<AccessReply>('online_access',params,params.mode==='authenticate'?120000:params.mode==='login'?60000:10000);
     if(!res.ok || !res.data) throw new OnlineAccessError(res.code || 'ONLINE_ACCESS_FAILED');
     const a=res.data;
     if(!['simulation','device'].includes(a.target) || !['offline','online','run','stop','unknown'].includes(a.state) ||
@@ -286,7 +286,7 @@ export async function onlineSession(workspace:string, mode:OnlineOperation, leas
   if(mode!=='status') {
     if(initial.state==='unknown' && mode!=='revoke') throw new OnlineAccessError(initial.issue!);
     if(!initial.ticket || !uuid.test(initial.ticket)) throw Error('ONLINE_REQUEST_EXPIRED');
-    if(mode==='login' && !initial.approved) throw Error('LOCAL_APPROVAL_REQUIRED: use online-request first');
+    if((mode==='login' || mode==='authenticate') && !initial.approved) throw Error('LOCAL_APPROVAL_REQUIRED: use online-request first');
     result=await call({mode,ticket:initial.ticket,...(lease ? {lease} : {})});
     if(result.target!==initial.target) throw new OnlineAccessError('ONLINE_TARGET_CHANGED');
   }
@@ -338,6 +338,9 @@ async function connectWatch(workspace: string) {
   const beat = daemon.getHeartbeat();
   if (!beat) throw new WatchConnectionError('BRIDGE_OFFLINE',
     'No interactive Bridge in this workspace. Start the Bridge in the IDE with the saved project.');
+  if (beat.onlineIssue && Object.prototype.hasOwnProperty.call(onlineHints,beat.onlineIssue) &&
+      !beat.capabilities?.some(c=>c==='simulation_watch_v1'||c==='online_watch_v1'))
+    throw new WatchConnectionError(beat.onlineIssue,onlineIssueHint(beat.onlineIssue));
   if (!evaluateHeartbeatProtocol(beat).protocolCompatible ||
       !beat.capabilities?.some(c=>c==='simulation_watch_v1'||c==='online_watch_v1') || !beat.watchTicket)
     throw new WatchConnectionError('WATCH_UNSUPPORTED',

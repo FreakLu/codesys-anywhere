@@ -41,6 +41,7 @@ BRIDGE_CAPABILITIES = (
     "library_details",
     "plc_probe",
     "communication_info_v1",
+    "device_editor_v1",
     "write_guard",
 )
 
@@ -364,6 +365,7 @@ class CodesysBridge(object):
         self.online_access = None
         self._last_online_beat = None
         self.online_issue = None
+        self.device_selection = None
         self.opening_project = False
         self.watch_launcher = None
         self.watch_ticket = None
@@ -677,6 +679,9 @@ class CodesysBridge(object):
             "save_project": self._handle_save_project,
         }
 
+        if action == "device_editor":
+            from .device_editor import device_editor
+            handlers[action] = lambda payload: device_editor(self, payload)
         if self.online_access:
             handlers["online_access"] = self.online_access.request
         if self.watch_launcher:

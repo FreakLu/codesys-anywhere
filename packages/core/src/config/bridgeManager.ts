@@ -182,7 +182,7 @@ function requiredBridgeFiles(version?: string): string[] {
   // Keep older, independently usable deployments on their original file contract.
   const required: string[] = [...REQUIRED_BRIDGE_FILES];
   if (version === '0.9.0') {
-    for (const module of ['communication', 'online_access', 'simulation_session', 'sp15_reader', 'resident', 'read_grant',
+    for (const module of ['communication', 'device_editor', 'online_access', 'simulation_session', 'sp15_reader', 'resident', 'read_grant',
       'simulation', 'watch_symbols', 'watch_picker', 'capture']) {
       required.push('codesys_anywhere_bridge/' + module + '.py');
     }
@@ -394,7 +394,7 @@ export function inspectBridgeStatus(
     nextStep =
       'Workspace Bridge files are missing or incomplete on disk. Deploy Bridge to restore workspace scripts.';
   } else if (deployed.version === '0.9.0' && runningVersion === deployed.version &&
-      (!hb.capabilities?.includes('communication_info_v1') ||
+      (!hb.capabilities?.includes('communication_info_v1') || !hb.capabilities.includes('device_editor_v1') ||
        (hb.capabilities.includes('simulation_session_v1') && !('onlineAccess' in hb)))) {
     // Same-version previews can still be resident after deploying new files.
     state = 'restart_required';
