@@ -167,7 +167,12 @@ it('keeps switch, build, login and debug controls next to read-only communicatio
   expect(report).not.toContain('<img');
   for(const key of ['Gateway port','1217','Last device scan','192.0.2.1:11740','Cached devices','1.2'])
     expect(report).toContain(key);
-  expect(communicationPage('nonce')).toContain('do not confirm a live connection');
+  const page=communicationPage('nonce');
+  expect(page).toContain('do not confirm a live connection');
+  expect(page).toContain("send('refresh')");
+  expect(page).not.toContain("send('scan')");
+  const script=page.match(/<script nonce="nonce">([\s\S]*?)<\/script>/)![1];
+  expect(()=>new Function(script)).not.toThrow();
 });
 
 it('lights only live endpoints and respects reduced motion',()=>{

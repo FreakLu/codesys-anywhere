@@ -15,7 +15,7 @@ export function communicationDetails(data:CommunicationInfo) {
   if(data.target==='simulation') return html+'<p>'+tr('Simulation has no physical route.')+'</p>';
   const g=data.gateway, scan=data.lastScan;
   html+=group('Configured route',{'Device name':data.configuredName,'CODESYS address':data.address,
-    'Tracking mode':data.tracking,'Gateway GUID':data.gatewayGuid});
+    'Tracking mode':data.tracking==='Dummy'?tr('Untracked (Dummy)'):data.tracking,'Gateway GUID':data.gatewayGuid});
   if(g.status==='configured'){
     html+=group('Gateway',{'Gateway name':g.name,'Driver':g.driver,'Gateway host':g.host,'Gateway port':g.port});
   } else {
@@ -47,30 +47,47 @@ export function communicationPage(nonce:string) {
     dt,p{color:var(--vscode-descriptionForeground)}dd{margin:0;user-select:text}
     button{font:inherit;color:var(--vscode-button-foreground);background:var(--vscode-button-background);
       border:1px solid var(--vscode-contrastBorder,transparent);padding:4px 12px;border-radius:4px;cursor:pointer}
-    button:hover{background:var(--vscode-button-hoverBackground)}
+    .actions{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:10px 0}
+    select{flex:1;min-width:120px;max-width:100%;padding:5px;color:var(--vscode-dropdown-foreground);background:var(--vscode-dropdown-background);border:1px solid var(--vscode-dropdown-border)}
+    .device{display:block;width:100%;text-align:left;margin:3px 0;padding:9px 12px;color:var(--vscode-foreground);background:var(--vscode-list-inactiveSelectionBackground)}
+    .device small{display:block}.device code{float:right}.device:enabled:hover{background:var(--vscode-list-hoverBackground)}
+    button:disabled{opacity:.52;cursor:default}
+    button:enabled:not(.device):hover{background:var(--vscode-button-hoverBackground)}
     button:focus-visible{outline:1px solid var(--vscode-focusBorder);outline-offset:2px}
     table{width:100%;table-layout:fixed;border-collapse:collapse}td,th{text-align:left;padding:5px;border-bottom:1px solid var(--vscode-panel-border)}
     @media(max-width:340px){dl{display:block}dd{margin-bottom:6px}}
     </style></head><body>
-    <header><h1>${tr('Communication details')}</h1><button>${tr('Refresh')}</button></header>
-    <p>${tr('Read-only IDE snapshot. Scan records may be stale and do not confirm a live connection.')}</p>
+    <header><h1>${tr('Communication details')}</h1><button data-action="refresh">${tr('Refresh')}</button></header>
+    <p>${tr('Refresh reads IDE settings. Scan records may be stale and do not confirm a live connection.')}</p>
     <p role="status"></p><main></main>
     <script nonce="${nonce}">
     const api=acquireVsCodeApi(), button=document.querySelector('button'), main=document.querySelector('main');
-    function refresh(){
-      if(button.getAttribute('aria-disabled')==='true')return;
-      button.setAttribute('aria-disabled','true');
-      main.replaceChildren();
-      document.querySelector('[role=status]').textContent=${JSON.stringify(tr('Reading communication settings…'))};
-      api.postMessage('refresh');
+    const statusLine=document.querySelector('[role=status]');
+    function send(action,index){
+      if(main.inert)return;
+      main.inert=true;
+      button.disabled=true;
+      api.postMessage({action,index,gateway:document.getElementById('gateway')?.value});
     }
-    window.addEventListener('message',({data})=>{
-      if(data.refresh){refresh();return;}
-      button.removeAttribute('aria-disabled');
-      document.querySelector('[role=status]').textContent=data.status;
-      main.innerHTML=data.html;
+    document.addEventListener('click',e=>{
+      const b=e.target.closest('button[data-action]');
+      if(b && !b.disabled)send(b.dataset.action,Number(b.dataset.index));
     });
-    button.onclick=refresh;
-    refresh();
+    document.addEventListener('change',e=>{
+      if(e.target.id!=='gateway')return;
+      const scan=main.querySelector('[data-action="scan"]');
+      if(scan)scan.disabled=!e.target.value || scan.dataset.locked==='true';
+      main.querySelectorAll('[data-action="apply"]').forEach(b=>b.disabled=true);
+    });
+    window.addEventListener('message',({data})=>{
+      statusLine.textContent=data.status;
+      if(data.busy)return;
+      main.inert=false;
+      button.disabled=false;
+      main.innerHTML=data.html;
+      const scan=main.querySelector('[data-action="scan"]');
+      if(scan?.disabled && document.getElementById('gateway')?.value)scan.dataset.locked='true';
+    });
+    send('refresh');
     </script></body></html>`;
 }

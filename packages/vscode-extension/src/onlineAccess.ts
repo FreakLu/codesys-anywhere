@@ -14,7 +14,7 @@ export class OnlineAccess {
   private busy=false;
   constructor(private context:vscode.ExtensionContext, private refresh:()=>void) {}
 
-  async manage(root:string|null) {
+  async manage(root:string|null,current:()=>boolean=()=>true) {
     if(!root || !vscode.workspace.isTrusted || this.busy) return;
     this.busy=true;
     try {
@@ -35,7 +35,7 @@ export class OnlineAccess {
       const title=target+' · '+(info.pending?tr('Check CODESYS for approval'):info.approved?tr('Read access enabled'):tr('Read access disabled'));
       const choice=await vscode.window.showQuickPick(options,{title,placeHolder:info.issue ? tr(onlineIssueHint(info.issue)) : tr('No download, start or variable writes.')});
       if(!choice) return;
-      if(vscode.workspace.workspaceFolders?.[0]?.uri.fsPath!==root || !vscode.workspace.isTrusted) return;
+      if(!current() || vscode.workspace.workspaceFolders?.[0]?.uri.fsPath!==root || !vscode.workspace.isTrusted) return;
       const op=choice===request?'request':choice===login?'login':choice===logout?'logout':'revoke';
       if(op==='revoke' && await vscode.window.showWarningMessage(tr('Revoke read access and end monitoring?'),
         {modal:true}, revoke)!==revoke) return;
@@ -46,9 +46,12 @@ export class OnlineAccess {
         void vscode.window.showInformationMessage(target+' · '+tr('Read access disabled'));
       else if(result.issue) void vscode.window.showWarningMessage(target+' · '+tr(onlineIssueHint(result.issue)));
       else if(result.pending) void vscode.window.showInformationMessage(tr('Check CODESYS for approval'));
+      return result.issue ? tr(onlineIssueHint(result.issue)) : result.pending ? tr('Check CODESYS for approval')
+        : target+' · '+(result.state==='offline'?tr('Logged out'):result.state.toUpperCase());
     } catch(err) {
       const detail=err instanceof OnlineAccessError ? tr(onlineIssueHint(err.code)) : String(err);
       void vscode.window.showErrorMessage(tr('Online access unavailable')+' · '+detail);
+      return detail;
     } finally {
       this.busy=false;
       this.refresh();

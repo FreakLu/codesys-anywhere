@@ -19,6 +19,13 @@ function row(node:ObjectTreeNode,icon:(key:string)=>string):string {
   const children=node.children.length>0;
   const attr=esc(JSON.stringify(node.inspect?{preventDefaultContextMenuItems:true}:{webviewSection:node.contextValue,objectKey:node.id,preventDefaultContextMenuItems:true}));
   const label=`<img src="${esc(icon(node.iconKey))}" alt=""><span>${esc(node.label)}</span>`;
+  if(node.inspect==='inspectDevices') {
+    const guid=node.id.split(':')[2];
+    const expand=children?`<button class="toggle" aria-label="${esc(node.label)}" aria-expanded="true" aria-controls="${esc(node.id)}">${arrow}</button>`:'';
+    return `<div class="line" data-vscode-context="${attr}">${expand}<button class="file ${children?'':'leaf'}"
+      data-command="communicationInfo" data-arg="${esc(guid)}" title="${esc(tr('Communication details'))}">${label}</button></div>
+      ${children?`<div class="branch" id="${esc(node.id)}">${node.children.map(n=>row(n,icon)).join('')}</div>`:''}`;
+  }
   if(node.inspect && !children) {
     const glyph=node.inspect==='inspectLibraries'?'M2 2h4v12H2zM9 3l3-1 3 11-3 1z':
       node.inspect==='inspectTasks'?'M8 2a6 6 0 1 0 .1 0M8 5v3l2 1':'M3 2h10v12H3zM6 6h4M6 10h4';
