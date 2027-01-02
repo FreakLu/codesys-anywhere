@@ -81,7 +81,7 @@ def _gateway(online, guid):
 
 def _read(agent):
     app, key, device = _target(agent, allow_device=True)
-    route = _route(device)
+    route = _route(device, inspect_name_only=True)
     result = dict(target=route[0], device=_label(device.get_name()), application=_label(app.get_name()),
                   ideVersion=_label(agent._ide_version()), verifiedOnline=False)
     if route[0] == "device":
@@ -90,7 +90,7 @@ def _read(agent):
         endpoint = _label(_get(settings, "scanned_ip_address_and_port"))
         if endpoint and not re.match(r"^[0-9a-fA-F.:\[\]]+:[0-9]{1,5}$", endpoint):
             endpoint = None
-        result.update(gatewayGuid=route[1], address=route[2],
+        result.update(gatewayGuid=route[1], address=route[2] or None,
                       tracking=route[3] if len(route) > 3 else None,
                       configuredName=_label(_get(settings, "device_name")),
                       gateway=_gateway(agent.online, route[1]),
@@ -100,7 +100,7 @@ def _read(agent):
                                     version=_label(_get(settings, "scanned_target_version")),
                                     targetId=_label(_get(settings, "scanned_target_id"))))
     _, current, selected = _target(agent, allow_device=True, bound_device=device)
-    _require(key == current and route == _route(selected), "ONLINE_TARGET_CHANGED")
+    _require(key == current and route == _route(selected, inspect_name_only=True), "ONLINE_TARGET_CHANGED")
     return result
 
 

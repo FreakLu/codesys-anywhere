@@ -11,7 +11,7 @@ type Gateway = {status:'unavailable'|'missing'|'ambiguous'} | {
 export type CommunicationInfo = {
   application:Label; device:Label; ideVersion:Label; verifiedOnline:false;
 } & ({target:'simulation'} | {
-  target:'device'; gatewayGuid:string; address:string; tracking:Label; configuredName:Label;
+  target:'device'; gatewayGuid:string; address:Label; tracking:Label; configuredName:Label;
   gateway:Gateway;
   lastScan:{name:Label; endpoint:Label; model:Label; vendor:Label; version:Label; targetId:Label};
 });
@@ -32,7 +32,8 @@ function decode(data:CommunicationInfo):CommunicationInfo {
   if (data.target==='simulation') return {...base,target:'simulation'};
   requireField(data.target==='device' && typeof data.gatewayGuid==='string' &&
     /^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(data.gatewayGuid) &&
-    data.gatewayGuid!=='00000000-0000-0000-0000-000000000000' && label(data.address));
+    data.gatewayGuid!=='00000000-0000-0000-0000-000000000000' &&
+    (label(data.address) || (data.tracking==='Name' && label(data.configuredName))));
   const g=data.gateway, scan=data.lastScan;
   requireField(g && scan);
   let gateway:Gateway;

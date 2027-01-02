@@ -44,7 +44,7 @@ def _monitor_contract(application):
                      "MONITOR_API_UNAVAILABLE")
 
 
-def _route(device):
+def _route(device, inspect_name_only=False):
     simulation = device.get_simulation_mode()
     _require(type(simulation) is bool, "TARGET_MODE_UNKNOWN")
     if simulation:
@@ -58,7 +58,11 @@ def _route(device):
     direct = callable(get_gateway) and callable(get_address)
     configured_gateway = getattr(settings, "gateway_guid", None)
     configured_address = getattr(settings, "device_address", None)
-    configured = configured_gateway is not None and configured_address is not None
+    # Only a passive report may describe name tracking before an address is known.
+    # Approval, login and monitoring always require the complete route.
+    mode = getattr(settings, "TrackingMode", None)
+    named = inspect_name_only and mode is not None and int(mode) == 0
+    configured = configured_gateway is not None and (configured_address is not None or named)
     _require(direct or configured, "DEVICE_ROUTE_UNVERIFIED")
     gateway = normalize_guid(get_gateway() if callable(get_gateway) else configured_gateway)
     address = text((get_address() if callable(get_address) else configured_address) or "").strip()
@@ -67,9 +71,8 @@ def _route(device):
     if configured_address is not None:
         _require(text(configured_address).strip() == address, "DEVICE_ROUTE_UNVERIFIED")
     _require(gateway != ZERO_GUID and re.match(r"^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$", gateway, re.I) and
-             address and len(address) <= 256 and not any(ord(c) < 32 for c in address),
+             (address or named) and len(address) <= 256 and not any(ord(c) < 32 for c in address),
              "DEVICE_ROUTE_UNVERIFIED")
-    mode = getattr(settings, "TrackingMode", None)
     if mode is None:
         return ("device", gateway, address)
     # Only actual PLC routes qualify. No network scan or changes to communication settings.

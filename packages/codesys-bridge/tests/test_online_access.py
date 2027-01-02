@@ -80,6 +80,15 @@ class AccessTest(unittest.TestCase):
         self.assertEqual(self.info()["data"]["gateway"], dict(status="ambiguous"))
         self.assertEqual(self.info(address="new")["code"], "INVALID_REQUEST")
 
+    def test_name_only_is_inspectable_but_not_an_approved_route(self):
+        self.device.get_device_communication_settings = lambda: NS(
+            gateway_guid=self.device.get_gateway(), TrackingMode=0, device_name="Drive")
+        self.device.get_address = lambda: ""
+        data = self.info()["data"]
+        self.assertEqual((data["tracking"], data["configuredName"], data["address"]), ("Name", "Drive", None))
+        with self.assertRaisesRegex(AgentError, "DEVICE_ROUTE_UNVERIFIED"):
+            self.service.check_read()
+
     def test_route_changes_and_optional_api_absence(self):
         self.assertEqual(self.info()["data"]["gateway"]["status"], "unavailable")
         self.device.get_address = Mock(side_effect=["00AF", "00BF"])
