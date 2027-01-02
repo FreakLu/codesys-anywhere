@@ -27,3 +27,6 @@ Thumbs.db
 *.swp
 *.swo
 .vscode-test/
+
+# Private development documents
+/docs/internal/

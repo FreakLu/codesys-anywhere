@@ -25,8 +25,6 @@
 - Run `npm test` to execute both the Python `unittest` suite (`packages/codesys-bridge/tests`) and the TypeScript `vitest` unit + cross-process E2E suites (`packages/*/test/**/*.test.ts`).
 - Clearly distinguish **offline/MockCodesysRuntime verification** on macOS/Linux CI from **live Windows CODESYS IDE verification**.
 
-## 3. Git 提交
+## 3. 内部开发协作
 
-提交标题和正文均使用中文。保留 API、命令和项目名的原始拼写。
-
-按功能分批本地提交，新增功能用 feat(scope)，测试后修复用 fix(scope)，说明中文。未经要求不推送。保持配置只读，清晰区分离线 mock 与 Windows 实机验证范围。
+提交、升版、打包或发布前，如本地存在 [内部开发协作规范](docs/internal/DEVELOPMENT.md)，先阅读并遵循相应章节。
