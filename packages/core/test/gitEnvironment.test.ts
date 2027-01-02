@@ -69,9 +69,9 @@ describe('Git environment detection and onboarding guidance (P0-1)', () => {
           ? enoent()
           : { status: 0, stdout: 'git version 2.47.1.windows.1\n', stderr: '' },
     });
-    expect(winReport.status).toBe('path_not_refreshed');
-    expect(winReport.available).toBe(false);
-    expect(winReport.detectedUnrefreshedPath).toBe(winCandidate);
+    expect(winReport.status).toBe('ok');
+    expect(winReport.available).toBe(true);
+    expect(winReport.executablePath).toBe(winCandidate);
     expect(winReport.version).toBe('2.47.1.windows.1');
 
     const macCandidate = '/opt/homebrew/bin/git';
@@ -85,6 +85,32 @@ describe('Git environment detection and onboarding guidance (P0-1)', () => {
     });
     expect(macReport.status).toBe('path_not_refreshed');
     expect(macReport.detectedUnrefreshedPath).toBe(macCandidate);
+  });
+
+  it('uses the verified per-user Git for Windows repo checks without changing PATH', async () => {
+    const local = 'C:\\Users\\Demo User\\AppData\\Local';
+    const candidate = local + '\\Programs\\Git\\cmd\\git.exe';
+    const workspaceRoot = 'F:\\Demo Project';
+    const before = process.env.PATH;
+    const calls: string[] = [];
+    const options = {
+      platform: 'win32' as const, workspaceRoot, env: { LOCALAPPDATA: local },
+      fileExists: (p: string) => p === candidate,
+      runGit: (exe: string, args: string[], cwd?: string) => {
+        if (exe === 'git') return enoent();
+        expect(exe).toBe(candidate);
+        if (args[0] === '--version') return { status: 0, stdout: 'git version 2.56.1.windows.2', stderr: '' };
+        expect(cwd).toBe(workspaceRoot);
+        calls.push(exe);
+        return { status: 0, stdout: '.git', stderr: '' };
+      },
+      isDirWritable: () => true,
+    };
+    expect(checkGitEnvironment(options)).toMatchObject({available: true, executablePath: candidate});
+    expect(await checkGitEnvironmentAsync(options)).toMatchObject({available: true, executablePath: candidate});
+    expect(checkGitEnvironment({...options, isDirWritable: () => false}).status).toBe('permission_error');
+    expect(calls).toEqual([candidate, candidate, candidate]);
+    expect(process.env.PATH).toBe(before);
   });
 
   it('detects shared-folder dubious ownership and only emits a validated single-repo safe.directory command', () => {

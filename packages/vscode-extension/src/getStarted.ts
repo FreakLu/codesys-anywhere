@@ -34,9 +34,9 @@ async function ensureGitReady(workspaceRoot?: string): Promise<boolean> {
       detailLines.push(report.safeDirectoryCommand);
     }
     if (report.installGuide) {
-      detailLines.push(...report.installGuide.steps);
+      detailLines.push(...report.installGuide.steps.map(tr));
     } else if (report.nextStep) {
-      detailLines.push(report.nextStep);
+      detailLines.push(tr(report.nextStep));
     }
 
     const actions: string[] = [tr('Recheck Git')];

@@ -1,3 +1,4 @@
+import { gitExecutable } from './gitEnvironment';
 import fs from 'node:fs';
 import path from 'node:path';
 import {execFileSync,spawnSync} from 'node:child_process';
@@ -54,11 +55,11 @@ export function worktreeIdentity(root:string, statusOnly=false):string {
     if(fs.existsSync(path.join(dir,'index.lock')))throw new GitPaused('busy');
     // Avoid scanning unrelated tracked files on slow shared folders.
     const opts={cwd:root,encoding:'utf8' as const,timeout:5000,maxBuffer:16*1024*1024};
-    const conflicts=execFileSync('git',['--no-optional-locks','ls-files','--unmerged','-z'],{...opts,stdio:'pipe'});
+    const conflicts=execFileSync(gitExecutable(),['--no-optional-locks','ls-files','--unmerged','-z'],{...opts,stdio:'pipe'});
     if(conflicts)throw new GitPaused('conflict');
     if(statusOnly) { checkLocks(dir); return ''; }
     const ref=fs.readFileSync(path.join(dir,'HEAD'),'utf8').trim();
-    const head=spawnSync('git',['rev-parse','--verify','--quiet','HEAD'],opts);
+    const head=spawnSync(gitExecutable(),['rev-parse','--verify','--quiet','HEAD'],opts);
     checkLocks(dir);
     if(head.error || (head.status!==0 && !(head.status===1 && ref.startsWith('ref: ') && !head.stderr)))
       throw new GitPaused('unavailable');

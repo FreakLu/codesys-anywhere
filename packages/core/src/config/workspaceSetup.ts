@@ -1,3 +1,4 @@
+import { gitExecutable } from '../git/gitEnvironment';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -72,10 +73,10 @@ export function checkDestination(root: string) {
   if (ignore && (!ignore.isFile() || ignore.nlink !== 1)) throw new Error('Unsafe Git ignore file.');
   const git = fs.lstatSync(path.join(root,'.git'), {throwIfNoEntry:false});
   if (git) {
-    if (!git.isDirectory() || execFileSync('git',['rev-parse','--show-prefix'],{cwd:root,encoding:'utf8'}).trim())
+    if (!git.isDirectory() || execFileSync(gitExecutable(),['rev-parse','--show-prefix'],{cwd:root,encoding:'utf8'}).trim())
       throw new Error('Expected a local workspace repository.');
     if (new GitBaselineStore(root).hasBaseline() ||
-        execFileSync('git',['ls-files','--','src','project',METADATA_DIR_NAME],{cwd:root}).length)
+        execFileSync(gitExecutable(),['ls-files','--','src','project',METADATA_DIR_NAME],{cwd:root}).length)
       throw new Error('Choose a separate workspace. Git already manages workspace data.');
   }
 }

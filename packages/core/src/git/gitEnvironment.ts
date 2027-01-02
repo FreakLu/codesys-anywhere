@@ -11,7 +11,21 @@ interface CachedGitEnvEntry {
 
 const gitEnvCache = new Map<string, CachedGitEnvEntry>();
 
+// Share the verified command across workspace checks, sync and history. Never change
+// the PATH of the extension host, which is shared with unrelated extensions.
+let windowsGit: { command: string; at: number } | undefined;
+
+export function gitExecutable(): string {
+  if (process.platform !== 'win32') return 'git';
+  if (windowsGit && Date.now() - windowsGit.at < DEFAULT_GIT_ENV_CACHE_TTL_MS) {
+    return windowsGit.command;
+  }
+  // A standalone CLI command may run before the onboarding checks.
+  return checkGitEnvironment({ forceRefresh: true }).executablePath ?? 'git';
+}
+
 export function clearGitEnvironmentCache(): void {
+  windowsGit = undefined;
   gitEnvCache.clear();
 }
 
@@ -144,7 +158,7 @@ export function getGitInstallGuide(platformInput: NodeJS.Platform = process.plat
       steps: [
         'Download Git for Windows from https://git-scm.com/download/win (or run: winget install --id Git.Git -e --source winget).',
         'During setup, keep "Git from the command line and also from 3rd-party software" selected.',
-        'Fully quit and reopen VS Code (or open a new terminal), then click Recheck.',
+        'After installation, click Recheck Git.',
       ],
       downloadUrl: 'https://git-scm.com/download/win',
     };
@@ -208,7 +222,10 @@ function candidateGitExecutables(platform: HostPlatform, env: NodeJS.ProcessEnv)
   } else {
     candidates.push('/usr/bin/git', '/usr/local/bin/git', '/snap/bin/git');
   }
-  return Array.from(new Set(candidates));
+  // Never resolve a relative Windows environment value against a project directory.
+  return Array.from(new Set(candidates)).filter(candidate =>
+    platform !== 'win32' || /^[a-z]:\\/i.test(candidate)
+  );
 }
 
 // Strictly validate a single concrete repository path from Git's dubious ownership message.
@@ -309,14 +326,19 @@ async function findUnrefreshedGitAsync(
 }
 
 function canUseCache(options?: GitEnvironmentOptions): boolean {
-  return Boolean(
-    !options?.forceRefresh &&
-      !options?.runGit &&
-      !options?.runGitAsync &&
-      !options?.fileExists &&
-      !options?.isDirWritable &&
-      !options?.env
-  );
+  return !options?.runGit && !options?.runGitAsync && !options?.fileExists &&
+    !options?.isDirWritable && !options?.env;
+}
+
+function storeGitReport(key: string, report: GitEnvironmentReport, options?: GitEnvironmentOptions) {
+  if (canUseCache(options)) {
+    const at = Date.now();
+    gitEnvCache.set(key, { report, at });
+    if (report.platform === 'win32' && process.platform === 'win32') {
+      windowsGit = report.executablePath ? { command: report.executablePath, at } : undefined;
+    }
+  }
+  return report;
 }
 
 function cacheKeyFor(platform: HostPlatform, workspaceRoot?: string): string {
@@ -413,7 +435,8 @@ function evaluateRepoResult(
   version: string,
   workspaceRoot: string,
   repoCheck: GitCommandResult,
-  writable: boolean
+  writable: boolean,
+  executablePath: string
 ): GitEnvironmentReport {
   const combinedErr = `${repoCheck.stderr}\n${repoCheck.error?.message || ''}`.trim();
 
@@ -423,7 +446,7 @@ function evaluateRepoResult(
       status: 'dubious_ownership',
       available: false,
       version,
-      executablePath: 'git',
+      executablePath,
       platform,
       workspaceRoot,
       repositoryPath: extracted.repositoryPath,
@@ -442,7 +465,7 @@ function evaluateRepoResult(
       status: 'permission_error',
       available: false,
       version,
-      executablePath: 'git',
+      executablePath,
       platform,
       workspaceRoot,
       rawError: combinedErr,
@@ -459,7 +482,7 @@ function evaluateRepoResult(
         status: 'permission_error',
         available: false,
         version,
-        executablePath: 'git',
+        executablePath,
         platform,
         workspaceRoot,
         repositoryPath: workspaceRoot,
@@ -472,7 +495,7 @@ function evaluateRepoResult(
       status: 'ok',
       available: true,
       version,
-      executablePath: 'git',
+      executablePath,
       platform,
       workspaceRoot,
       repositoryPath: workspaceRoot,
@@ -487,7 +510,7 @@ function evaluateRepoResult(
         status: 'permission_error',
         available: false,
         version,
-        executablePath: 'git',
+        executablePath,
         platform,
         workspaceRoot,
         rawError: `No read/write permission for ${workspaceRoot}`,
@@ -499,7 +522,7 @@ function evaluateRepoResult(
       status: 'ok',
       available: true,
       version,
-      executablePath: 'git',
+      executablePath,
       platform,
       workspaceRoot,
       message: `Git ${version} is ready.`,
@@ -511,7 +534,7 @@ function evaluateRepoResult(
     status: 'error',
     available: false,
     version,
-    executablePath: 'git',
+    executablePath,
     platform,
     workspaceRoot,
     rawError: combinedErr || `exit ${repoCheck.status}`,
@@ -523,11 +546,10 @@ function evaluateRepoResult(
 export function checkGitEnvironment(options?: GitEnvironmentOptions): GitEnvironmentReport {
   const platform = normalizePlatform(options?.platform);
   const workspaceRoot = options?.workspaceRoot;
-  const cacheable = canUseCache(options);
   const key = cacheKeyFor(platform, workspaceRoot);
   const ttl = options?.cacheTtlMs ?? DEFAULT_GIT_ENV_CACHE_TTL_MS;
 
-  if (cacheable && ttl > 0) {
+  if (!options?.forceRefresh && canUseCache(options) && ttl > 0) {
     const cached = gitEnvCache.get(key);
     if (cached && Date.now() - cached.at < ttl) {
       return cached.report;
@@ -540,37 +562,32 @@ export function checkGitEnvironment(options?: GitEnvironmentOptions): GitEnviron
   const isDirWritable = options?.isDirWritable ?? defaultIsDirWritable;
   const guide = getGitInstallGuide(platform);
 
-  const store = (report: GitEnvironmentReport): GitEnvironmentReport => {
-    if (cacheable || (options?.forceRefresh && !options.runGit && !options.fileExists && !options.isDirWritable && !options.env)) {
-      gitEnvCache.set(key, { report, at: Date.now() });
-    }
-    return report;
-  };
+  const store = (report: GitEnvironmentReport) => storeGitReport(key, report, options);
 
   const versionRes = runGit('git', ['--version']);
   const verCheck = evaluateVersionResult(platform, versionRes, workspaceRoot, guide);
-  if (!verCheck.ok) {
-    if (verCheck.missingFromPath) {
-      const found = findUnrefreshedGit(platform, env, runGit, fileExists);
-      return store(buildMissingFromPathReport(platform, versionRes, workspaceRoot, guide, found));
-    }
-    return store(verCheck.report!);
+  const found = !verCheck.ok && verCheck.missingFromPath
+    ? findUnrefreshedGit(platform, env, runGit, fileExists)
+    : null;
+  if (!verCheck.ok && (!found || platform !== 'win32')) {
+    return store(verCheck.report ?? buildMissingFromPathReport(platform, versionRes, workspaceRoot, guide, found));
   }
 
-  const version = verCheck.version;
+  const executablePath = found?.path ?? 'git';
+  const version = verCheck.ok ? verCheck.version : found!.version;
   if (!workspaceRoot) {
     return store({
       status: 'ok',
       available: true,
       version,
-      executablePath: 'git',
+      executablePath,
       platform,
       message: `Git ${version} is ready.`,
       nextStep: 'No action required.',
     });
   }
 
-  const repoCheck = runGit('git', ['rev-parse', '--git-dir'], workspaceRoot);
+  const repoCheck = runGit(executablePath, ['rev-parse', '--git-dir'], workspaceRoot);
   let writable = true;
   if (repoCheck.status === 0) {
     const rawGitDir = repoCheck.stdout.trim();
@@ -584,7 +601,7 @@ export function checkGitEnvironment(options?: GitEnvironmentOptions): GitEnviron
     }
   }
 
-  return store(evaluateRepoResult(platform, version, workspaceRoot, repoCheck, writable));
+  return store(evaluateRepoResult(platform, version, workspaceRoot, repoCheck, writable, executablePath));
 }
 
 export async function checkGitEnvironmentAsync(
@@ -592,11 +609,10 @@ export async function checkGitEnvironmentAsync(
 ): Promise<GitEnvironmentReport> {
   const platform = normalizePlatform(options?.platform);
   const workspaceRoot = options?.workspaceRoot;
-  const cacheable = canUseCache(options);
   const key = cacheKeyFor(platform, workspaceRoot);
   const ttl = options?.cacheTtlMs ?? DEFAULT_GIT_ENV_CACHE_TTL_MS;
 
-  if (cacheable && ttl > 0) {
+  if (!options?.forceRefresh && canUseCache(options) && ttl > 0) {
     const cached = gitEnvCache.get(key);
     if (cached && Date.now() - cached.at < ttl) {
       return cached.report;
@@ -609,37 +625,32 @@ export async function checkGitEnvironmentAsync(
     (options?.runGit ? async (exe: string, args: string[], cwd?: string) => options.runGit!(exe, args, cwd) : defaultRunGitAsync);
   const guide = getGitInstallGuide(platform);
 
-  const store = (report: GitEnvironmentReport): GitEnvironmentReport => {
-    if (cacheable || (options?.forceRefresh && !options.runGit && !options.runGitAsync && !options.fileExists && !options.isDirWritable && !options.env)) {
-      gitEnvCache.set(key, { report, at: Date.now() });
-    }
-    return report;
-  };
+  const store = (report: GitEnvironmentReport) => storeGitReport(key, report, options);
 
   const versionRes = await runGitAsync('git', ['--version']);
   const verCheck = evaluateVersionResult(platform, versionRes, workspaceRoot, guide);
-  if (!verCheck.ok) {
-    if (verCheck.missingFromPath) {
-      const found = await findUnrefreshedGitAsync(platform, env, runGitAsync, options?.fileExists);
-      return store(buildMissingFromPathReport(platform, versionRes, workspaceRoot, guide, found));
-    }
-    return store(verCheck.report!);
+  const found = !verCheck.ok && verCheck.missingFromPath
+    ? await findUnrefreshedGitAsync(platform, env, runGitAsync, options?.fileExists)
+    : null;
+  if (!verCheck.ok && (!found || platform !== 'win32')) {
+    return store(verCheck.report ?? buildMissingFromPathReport(platform, versionRes, workspaceRoot, guide, found));
   }
 
-  const version = verCheck.version;
+  const executablePath = found?.path ?? 'git';
+  const version = verCheck.ok ? verCheck.version : found!.version;
   if (!workspaceRoot) {
     return store({
       status: 'ok',
       available: true,
       version,
-      executablePath: 'git',
+      executablePath,
       platform,
       message: `Git ${version} is ready.`,
       nextStep: 'No action required.',
     });
   }
 
-  const repoCheck = await runGitAsync('git', ['rev-parse', '--git-dir'], workspaceRoot);
+  const repoCheck = await runGitAsync(executablePath, ['rev-parse', '--git-dir'], workspaceRoot);
   let writable = true;
   const checkWritableAsync = async (targetDir: string): Promise<boolean> => {
     if (options?.isDirWritable) {
@@ -664,7 +675,7 @@ export async function checkGitEnvironmentAsync(
     writable = await checkWritableAsync(workspaceRoot);
   }
 
-  return store(evaluateRepoResult(platform, version, workspaceRoot, repoCheck, writable));
+  return store(evaluateRepoResult(platform, version, workspaceRoot, repoCheck, writable, executablePath));
 }
 
 export function classifyGitError(

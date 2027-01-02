@@ -170,7 +170,7 @@ function renderCapabilitiesHtml(report: Record<string, unknown>, dirtyCount: num
     if (git.repositoryPath) {
       gitFields.repositoryPath = git.repositoryPath;
     }
-    gitFields.nextStep = git.nextStep;
+    gitFields.nextStep = tr(git.nextStep);
     html += fields(gitFields);
 
     if (git.safeDirectoryCommand) {
@@ -181,7 +181,7 @@ function renderCapabilitiesHtml(report: Record<string, unknown>, dirtyCount: num
         '<h3>' +
         esc(tr('Install guide')) +
         ` (${esc(git.installGuide.platform)})</h3><ol>` +
-        git.installGuide.steps.map((s) => '<li>' + esc(s) + '</li>').join('') +
+        git.installGuide.steps.map((s) => '<li>' + esc(tr(s)) + '</li>').join('') +
         '</ol>';
     }
     const gitButtons: string[] = [];

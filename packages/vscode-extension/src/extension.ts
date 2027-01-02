@@ -498,9 +498,9 @@ export function activate(context: vscode.ExtensionContext): void {
       lines.push(report.safeDirectoryCommand);
     }
     if (report.installGuide) {
-      lines.push(...report.installGuide.steps);
+      lines.push(...report.installGuide.steps.map(tr));
     } else if (report.nextStep) {
-      lines.push(report.nextStep);
+      lines.push(tr(report.nextStep));
     }
     return lines.join('\n');
   }

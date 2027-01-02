@@ -1,6 +1,6 @@
 import {execFile} from 'node:child_process';
 import {promisify} from 'node:util';
-import {BASELINE_REF} from '@codesys-anywhere/core';
+import {BASELINE_REF,gitExecutable} from '@codesys-anywhere/core';
 
 export interface Change {file:string; before:string; after:string; added:number; removed:number}
 export interface RecordEntry {
@@ -22,7 +22,7 @@ function direction(note:string) {
 }
 
 export async function readHistory(root:string, source:string) {
-  const {stdout} = await promisify(execFile)('git', [
+  const {stdout} = await promisify(execFile)(gitExecutable(), [
     '--literal-pathspecs','log','--first-parent','--no-renames','--no-ext-diff','--no-textconv',
     '-60','-z','--raw','--no-abbrev','--numstat','--format=%x00%H%x00%aI%x00%s',BASELINE_REF,
     '--',source.replace(/\\/g,'/')
@@ -53,6 +53,6 @@ export async function readHistory(root:string, source:string) {
 export async function readBlob(root:string, id:string) {
   if (!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(id)) throw new Error('Invalid Git blob');
   if (/^0+$/.test(id)) return '';
-  const {stdout} = await promisify(execFile)('git',['cat-file','blob',id],{cwd:root,encoding:'utf8',maxBuffer:32*1024*1024});
+  const {stdout} = await promisify(execFile)(gitExecutable(),['cat-file','blob',id],{cwd:root,encoding:'utf8',maxBuffer:32*1024*1024});
   return stdout;
 }

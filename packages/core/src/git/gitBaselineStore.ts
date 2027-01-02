@@ -1,3 +1,4 @@
+import { gitExecutable } from './gitEnvironment';
 import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -22,7 +23,7 @@ export class GitBaselineStore {
   constructor(private readonly workspaceRoot: string) {}
 
   public ensureGitRepo(): void {
-    const gitCheck = spawnSync('git', ['rev-parse', '--git-dir'], {
+    const gitCheck = spawnSync(gitExecutable(), ['rev-parse', '--git-dir'], {
       cwd: this.workspaceRoot,
       encoding: 'utf8',
     });
@@ -31,7 +32,7 @@ export class GitBaselineStore {
       throw new Error(gitCheck.stderr || 'Cannot access workspace Git repository');
     }
     if (!fs.existsSync(path.join(this.workspaceRoot, '.git'))) {
-      execFileSync('git', ['init'], {
+      execFileSync(gitExecutable(), ['init'], {
         cwd: this.workspaceRoot,
         stdio: 'pipe',
       });
@@ -40,7 +41,7 @@ export class GitBaselineStore {
 
   public getBaselineCommitSha(): string | undefined {
     if (!fs.existsSync(path.join(this.workspaceRoot, '.git'))) return undefined;
-    const res = spawnSync('git', ['rev-parse', '--verify', '--quiet', `${BASELINE_REF}^{commit}`], {
+    const res = spawnSync(gitExecutable(), ['rev-parse', '--verify', '--quiet', `${BASELINE_REF}^{commit}`], {
       cwd: this.workspaceRoot,
       encoding: 'utf8',
     });
@@ -62,7 +63,7 @@ export class GitBaselineStore {
     }
 
     const lsOut = execFileSync(
-      'git',
+      gitExecutable(),
       ['ls-tree', '-r', '-z', commitSha],
       {
         cwd: this.workspaceRoot,
@@ -81,7 +82,7 @@ export class GitBaselineStore {
     });
     for (let i=0; i<blobs.length; i+=128) {
       const group = blobs.slice(i,i+128);
-      const bytes = execFileSync('git', ['cat-file', '--batch'], {
+      const bytes = execFileSync(gitExecutable(), ['cat-file', '--batch'], {
         cwd:this.workspaceRoot, input:group.map(b=>b.sha+'\n').join(''), maxBuffer:128*1024*1024,
       });
       let start=0;
@@ -124,7 +125,7 @@ export class GitBaselineStore {
 
     try {
       // Reuse unchanged blobs in the private index. update-ref verifies the same parent below.
-      if (partial && prevSha) execFileSync('git',['read-tree',prevSha],{cwd:this.workspaceRoot,env:gitEnv});
+      if (partial && prevSha) execFileSync(gitExecutable(),['read-tree',prevSha],{cwd:this.workspaceRoot,env:gitEnv});
       const index:string[]=[];
       const sortedEntries = Array.from(files.entries()).sort(([a], [b]) =>
         a.localeCompare(b)
@@ -139,7 +140,7 @@ export class GitBaselineStore {
           index.push('0 '+ '0'.repeat(prevSha?.length ?? 40) + '\t' + gitPath + '\0');
           continue;
         }
-        const blobSha = execFileSync('git', ['hash-object', '-w', '--stdin'], {
+        const blobSha = execFileSync(gitExecutable(), ['hash-object', '-w', '--stdin'], {
           cwd: this.workspaceRoot,
           env: gitEnv,
           input: content,
@@ -149,11 +150,11 @@ export class GitBaselineStore {
 
         index.push('100644 '+blobSha+'\t'+gitPath+'\0');
       }
-      execFileSync('git',['update-index','-z','--index-info'],{
+      execFileSync(gitExecutable(),['update-index','-z','--index-info'],{
         cwd:this.workspaceRoot,env:gitEnv,input:index.join(''),
       });
 
-      const treeSha = execFileSync('git', ['write-tree'], {
+      const treeSha = execFileSync(gitExecutable(), ['write-tree'], {
         cwd: this.workspaceRoot,
         env: gitEnv,
         encoding: 'utf8',
@@ -166,13 +167,13 @@ export class GitBaselineStore {
       }
       commitArgs.push('-m', JSON.stringify(metadata));
 
-      const commitSha = execFileSync('git', commitArgs, {
+      const commitSha = execFileSync(gitExecutable(), commitArgs, {
         cwd: this.workspaceRoot,
         env: gitEnv,
         encoding: 'utf8',
       }).trim();
 
-      execFileSync('git', ['update-ref', BASELINE_REF, commitSha, prevSha ?? ''], {
+      execFileSync(gitExecutable(), ['update-ref', BASELINE_REF, commitSha, prevSha ?? ''], {
         cwd: this.workspaceRoot,
         env: gitEnv,
         stdio: 'pipe',
@@ -214,7 +215,7 @@ export class GitBaselineStore {
       fs.writeFileSync(remoteFile, remoteText, 'utf8');
 
       const res = spawnSync(
-        'git',
+        gitExecutable(),
         [
           'merge-file',
           '-p',
