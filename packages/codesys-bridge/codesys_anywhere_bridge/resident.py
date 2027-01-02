@@ -342,7 +342,7 @@ class ResidentJob(object):
 
 class ResidentBridge(SimulationBridge):
     def arm(self, clock, project_watch=False):
-        _require((self._write_compatible() or getattr(self, "approved_reader", None) is not None) and
+        _require((self._sp15_compatible() or getattr(self, "approved_reader", None) is not None) and
                  self.system.ui_present is True, "SP15_UI_REQUIRED")
         self.clock, self.next_beat = clock, 0
         reader = SimulationReader(self, resident=True)

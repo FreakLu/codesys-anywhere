@@ -81,7 +81,7 @@ class SimulationBridge(CodesysBridge):
     """No normal project actions, automatic login or project switches on this queue."""
 
     def arm(self, clock, project_watch=False):
-        _require(self._write_compatible() and self.system.ui_present is True, "SP15_UI_REQUIRED")
+        _require(self._sp15_compatible() and self.system.ui_present is True, "SP15_UI_REQUIRED")
         self.job = SimulationJob(SimulationReader(self, project_watch), clock)
         self.next_beat = 0
         self.clock = clock
