@@ -71,6 +71,8 @@ it('keeps project work independent from missing online routes and separates rebu
   const hb:AgentHeartbeat={...heartbeat,onlineIssue:'DEVICE_ROUTE_UNVERIFIED',projectKind:'project',
     protocolVersion:1,capabilities:['sync_v1','write_guard']};
   const ready=renderTelemetryHtml({...base,heartbeat:hb});
+  expect(ready).toContain('<span>Log in</span>');
+  expect(ready).not.toMatch(/data-command="simulation(Login|Download)"/);
   expect(ready.split('class="debugBar"')[0]).not.toContain('Check the gateway');
   expect(ready).toMatch(/data-command="syncNow"[^>]*><svg/);
   expect(ready).toMatch(/data-command="verifyAndSave"[^>]*><svg/);

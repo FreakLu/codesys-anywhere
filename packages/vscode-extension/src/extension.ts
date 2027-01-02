@@ -53,6 +53,7 @@ let settingUp = false;
 let verifying = false;
 let launching = false;
 let opening = false;
+let deviceActivity='';
 let sessionAction: {label:string; button:'login'|'logout'} | undefined;
 let activity: TelemetryViewSnapshot['activity'];
 let creating = false;
@@ -703,7 +704,8 @@ export function activate(context: vscode.ExtensionContext): void {
     if(!root || !active || !vscode.workspace.isTrusted) return;
     communicationPanel?.dispose();
     const panel=communicationPanel=openDevicePanel(root,active,access,()=>engine===active && root===getWorkspaceRoot(),
-      crypto.randomBytes(16).toString('hex'),typeof device==='string'?device:undefined);
+      crypto.randomBytes(16).toString('hex'),typeof device==='string'?device:undefined,
+      label=>{deviceActivity=label;refreshAllUi();});
     panel.onDidDispose(()=>{if(communicationPanel===panel)communicationPanel=undefined;});
   }),{dispose:()=>communicationPanel?.dispose()});
   context.subscriptions.push(vscode.commands.registerCommand('codesysAnywhere.onlineAccess',
@@ -1087,13 +1089,13 @@ export function activate(context: vscode.ExtensionContext): void {
       lastButton=hb.plcOnline===true && !mismatch(engine,hb) && ['run','stop','online'].includes(hb.simulationState||'') ? 'logout' : 'login';
       clearTimeout(retry);
       retry=undefined;
-    } else if (lastSeen===engine && !retry && !projectWait && !sessionAction && !connecting && !opening && !launching) {
+    } else if (lastSeen===engine && !retry && !projectWait && !sessionAction && !deviceActivity && !connecting && !opening && !launching) {
       retry=setTimeout(()=>{ retry=undefined; lastSeen=undefined; refreshAllUi(true); },650);
     }
     const checking=!hb && lastSeen===engine && !!retry;
     const waiting=!!projectWait || opening || connecting || launching;
     const button=sessionAction?.button ?? (checking ? lastButton : undefined);
-    const label = sessionAction?.label || (hb?.projectActivity === 'libraries' ? tr('Loading project libraries…')
+    const label = sessionAction?.label || deviceActivity || (hb?.projectActivity === 'libraries' ? tr('Loading project libraries…')
       : hb?.projectActivity === 'opening' ? tr('Opening project…')
       : waiting && !hb?.projectOpen ? tr('Waiting for CODESYS…')
       : projectWait?.candidate || checking ? tr('Checking connection…')
@@ -1103,7 +1105,7 @@ export function activate(context: vscode.ExtensionContext): void {
       : verifying ? tr('Checking working copy…') : '');
     if(label && label!==activity?.label) output.appendLine('[CODESYS] ' + label);
     activity=label ? {label,since:activity?.since ?? projectWait?.since ?? now,
-      pendingLink:waiting || checking || !!sessionAction,button} : undefined;
+      pendingLink:waiting || checking || !!sessionAction || !!deviceActivity,button} : undefined;
     enableEditorWatch(!activity && !!engine.getConfig().projectFile && !!hb?.projectOpen && !mismatch(engine,hb) &&
       readableTarget(hb));
     frame={engine,state,hb,checking};
@@ -1777,6 +1779,7 @@ export function activate(context: vscode.ExtensionContext): void {
         output.appendLine('[SAVE] Saved CODESYS project with rolling backup.');
         refreshAllUi();
         void vscode.window.showInformationMessage(tr('CODESYS project saved.'));
+        return true;
       } catch (err) {
         void vscode.window.showErrorMessage(tr('Save failed')+' · '+recovery(err));
       }

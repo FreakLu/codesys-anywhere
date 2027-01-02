@@ -221,12 +221,21 @@ function project(snap:TelemetryViewSnapshot) {
   const blockedAccess = !access && !snap.mismatch && h?.projectOpen && !state && !snap.activity?.button
     ? h.onlineAccess?.issue || h.onlineIssue || (h.onlineAccess ? 'ONLINE_BRIDGE_UPDATE_REQUIRED' : undefined) : undefined;
   const blockedHint = blockedAccess ? tr(onlineIssueHint(blockedAccess)) : '';
+  const externalLogin = online && !simulation && !snap.mismatch && !access?.owned;
+  const isDevice = !!(blockedHint || useAccess || externalLogin ||
+    (h?.projectOpen && h.projectKind==='project' && !supports && !state && !snap.mismatch && !snap.activity?.button));
   const readReady = access?.approved && access.readable && access.programMatches && access.state==='run' &&
     h?.plcOnline===true && h.capabilities?.includes('online_watch_v1');
   const canWatch = !working && (!!readReady || (simulation && state==='run' && !!h?.capabilities?.includes('simulation_watch_v1')));
   const accessLabel = access?.pending ? tr('Check CODESYS for approval') : access?.issue ? tr(onlineIssueHint(access.issue))
     : !access?.approved ? tr('Request read access')
     : access.state==='offline' ? tr('Log in without download') : tr('Read access enabled');
+  const deviceButton = externalLogin
+    ? control('communicationInfo','route','Online',tr('Application logged in outside VS Code.'),working)
+    : access?.owned
+      ? control('onlineAccess','leave','Log out',tr('Manage the current application session'),working)
+      : control(useAccess ? 'onlineAccess' : 'communicationInfo','next','Log in',
+        useAccess ? accessLabel : tr('Open communication settings to prepare login.'),working);
   const targetLabel = access?.target==='device' ? 'PLC' : tr('Simulation');
   const buildInfo = tr('Last build')+' · '+translateStatus(build.label);
   const checkOnly = !ideIssue && h?.writeCompatible===false && h.plcOnline===false &&
@@ -289,14 +298,14 @@ function project(snap:TelemetryViewSnapshot) {
       ${contextAction ? control(cmd,'next',buildLabel,tr(label),false,!emphasizeSession && !online)
         : pause ? buildButton : splitButton('buildOptions','Build options',buildButton,buildActions,!emphasizeSession && !online)}
     </div>
-    ${blockedHint || useAccess ? control('diagnose','next','Check project',tr('Check project'),working)
+    ${isDevice ? deviceButton
       : showLogout ? control('simulationLogout','leave','Log out',sessionIssue || tr('Log out of simulation'),!sessionEnabled)
       : splitButton('loginOptions','Login options',loginButton,loginActions,emphasizeSession)}
   </div>
   <div class="debugBar" role="group" aria-label="${tr('Online debugging')}">
     <span class="mode ${simulation || readReady?'live':''}${blockedHint || useAccess?' deviceMode':''}" data-state="${esc(useAccess ? access.state : state)}">${useAccess ?
       targetLabel+' · '+(access.state==='offline'?tr('Logged out'):esc(access.state.toUpperCase())) : simulation ?
-      (state==='run'?'RUN':state==='stop'?'STOP':tr('Online')) : loggedOut ? tr('Logged out') : tr('Debug')}</span>
+      (state==='run'?'RUN':state==='stop'?'STOP':tr('Online')) : externalLogin ? tr('Online') : loggedOut ? tr('Logged out') : tr('Debug')}</span>
     ${blockedHint ? control('communicationInfo','route','Device',blockedHint+' · '+blockedAccess,working)
       : useAccess ? control('onlineAccess','watch','Read access',accessLabel,working,!access.approved) : ''}
     ${control('liveWatch','watch','Watch',canWatch ? tr('Live Watch') : blockedHint || (useAccess ? accessLabel : sessionIssue) || tr('Run the simulation to monitor variables.'),!canWatch,!!online)}
