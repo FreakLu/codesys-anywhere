@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { FileQueueTransport, ThreeWaySyncEngine } from '@codesys-anywhere/core';
+import { editorSession, FileQueueTransport, ThreeWaySyncEngine } from '@codesys-anywhere/core';
 import { CodesysMcpServer, CodesysAgentToolService, runCli } from '../src';
 import { analyze } from '../src/analysis';
 
@@ -76,6 +76,45 @@ it('returns only IDE communication facts via MCP and CLI and rejects stale or in
   await expect(query('communication-info')).rejects.toThrow('ONLINE_TARGET_CHANGED');
   beat.capabilities.pop(); publish();
   await expect(query('communication-info')).rejects.toThrow('ONLINE_BRIDGE_UPDATE_REQUIRED');
+});
+
+it('shares an existing editor session without granting autonomous login or exposing editor operations',async()=>{
+  const transport=new FileQueueTransport(ws);
+  transport.ensureDirectories();
+  new ThreeWaySyncEngine(ws).updateConfig({projectFile:'Demo.project'});
+  const beat={timestamp:Date.now()/1000,protocolVersion:1,projectOpen:true,projectKind:'project',
+    openProjectPath:path.join(ws,'Demo.project'),capabilities:['sync_v1','write_guard','online_session_v1','online_watch_v1'],
+    safetyFirewall:'approved_online_read_only',writeCompatible:false};
+  fs.writeFileSync(transport.heartbeatFile,JSON.stringify(beat));
+  await expect(editorSession(ws,'login')).rejects.toThrow('ONLINE_BRIDGE_UPDATE_REQUIRED');
+  beat.capabilities.push('editor_session_v1');
+  fs.writeFileSync(transport.heartbeatFile,JSON.stringify(beat));
+  const ticket='10000000-0000-4000-8000-000000000001',lease='20000000-0000-4000-8000-000000000002';
+  let online=false;
+  const writes:string[]=[];
+  const timer=setInterval(()=>{
+    for(const file of fs.readdirSync(transport.requestsDir).filter(f=>f.startsWith('req-'))){
+      const request=path.join(transport.requestsDir,file);
+      const {id,action,params}=JSON.parse(fs.readFileSync(request,'utf8'));
+      fs.unlinkSync(request);
+      if(params.mode!=='status')writes.push(action+'/'+params.mode);
+      const ok=params.mode==='status' || (action==='device_editor' && params.ticket===ticket &&
+        (params.mode==='login'||(params.mode==='logout' && params.lease===lease)));
+      if(ok && params.mode!=='status')online=params.mode==='login';
+      const data={target:'device',label:'fixture',approved:false,pending:false,sessionRead:online,
+        state:online?'run':'offline',programMatches:online,owned:online,editorOwned:online,readable:online,
+        ...(params.mode==='status'?{ticket}:params.mode==='login'?{lease}:{})};
+      fs.writeFileSync(path.join(transport.responsesDir,'res-'+id+'.json'),JSON.stringify({id,ok,data}));
+    }
+  },5);
+  try{
+    expect(await editorSession(ws,'login')).toMatchObject({lease,approved:false,readable:true});
+    expect(await query('online-status')).toMatchObject({approved:false,readable:true});
+    await expect(query('online-login',{editor:'true'})).rejects.toThrow('Unknown argument');
+    expect(await editorSession(ws,'logout',lease)).toMatchObject({readable:false});
+    await expect(query('online-login')).rejects.toThrow('LOCAL_APPROVAL_REQUIRED');
+    expect(writes).toEqual(['device_editor/login','device_editor/logout']);
+  }finally{clearInterval(timer);}
 });
 
 it('uses the same approved device session from MCP and CLI without accepting targets or write flags', async()=>{

@@ -235,6 +235,7 @@ const onlineHints:Record<string,string> = {
   KEEP_UNAVAILABLE: 'The IDE cannot guarantee a login without download.',
   ONLINE_OPERATION_FAILED: 'Check authentication and session state in CODESYS before retrying.',
   AGENT_TIMEOUT: 'No final reply. Check the session status before retrying.',
+  ALREADY_LOGGED_IN: 'Application already logged in. Refresh the device page.',
   SESSION_NOT_OWNED: 'Only the client holding the original login lease can log out.',
   LOGIN_NOT_UNIQUE: 'Check that only the selected application is logged in.',
 };
@@ -260,25 +261,37 @@ type AccessReply = OnlineAccessStatus & { ticket?: string; lease?: string };
 const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 
 /** The IDE supplies the target. A short-lived ticket prevents delayed queue entries from logging in. */
-export async function onlineSession(workspace:string, mode:OnlineOperation, lease?:string) {
+export function onlineSession(workspace:string, mode:OnlineOperation, lease?:string) {
+  return runOnlineSession(workspace,mode,lease,false);
+}
+
+// Only explicit editor actions use this path. The CLI/MCP surface is limited to onlineSession.
+export function editorSession(workspace:string, mode:'login'|'logout'|'authenticate', lease?:string) {
+  return runOnlineSession(workspace,mode,lease,true);
+}
+
+async function runOnlineSession(workspace:string, mode:OnlineOperation, lease:string|undefined, editor:boolean) {
   if (!['status','request','login','logout','revoke','authenticate'].includes(mode) ||
       (mode==='logout' ? !lease || !uuid.test(lease) : lease!==undefined)) throw Error('INVALID_ONLINE_REQUEST');
   const engine=new ThreeWaySyncEngine(workspace);
   const beat=engine.transport.getHeartbeat(3000);
   if(!beat) throw Error('BRIDGE_OFFLINE');
-  if(!supportsOnlineSession(beat))
+  if(!supportsOnlineSession(beat) || (editor && !beat.capabilities?.includes('editor_session_v1')))
     throw new OnlineAccessError(beat.onlineIssue || 'ONLINE_BRIDGE_UPDATE_REQUIRED');
   if(!beat.projectOpen || beat.projectKind!=='project' || !engine.sameProject(engine.getConfig().projectFile,beat.openProjectPath))
     throw new OnlineAccessError('PROJECT_MISMATCH');
   checkQueue(workspace);
   const call=async(params:Record<string,string>)=>{
-    const res=await engine.transport.sendRequest<AccessReply>('online_access',params,params.mode==='authenticate'?120000:params.mode==='login'?60000:10000);
+    const res=await engine.transport.sendRequest<AccessReply>(editor?'device_editor':'online_access',params,
+      params.mode==='authenticate' || params.mode==='login'?120000:10000);
     if(!res.ok || !res.data) throw new OnlineAccessError(res.code || 'ONLINE_ACCESS_FAILED');
     const a=res.data;
     if(!['simulation','device'].includes(a.target) || !['offline','online','run','stop','unknown'].includes(a.state) ||
         (a.state==='unknown' && (a.readable || a.owned || a.programMatches || typeof a.issue!=='string' || !a.issue)) ||
         typeof a.label!=='string' || ![a.approved,a.pending,a.readable,a.programMatches,a.owned].every(v=>typeof v==='boolean') ||
-        (a.readable && (!a.approved || !a.programMatches || a.state!=='run')) ||
+        (a.sessionRead!==undefined && typeof a.sessionRead!=='boolean') ||
+        (a.editorOwned!==undefined && (typeof a.editorOwned!=='boolean' || (a.editorOwned && !a.owned))) ||
+        (a.readable && (!(a.approved || a.sessionRead===true) || !a.programMatches || a.state!=='run')) ||
         (a.lease!==undefined && (params.mode!=='login' || !a.owned || !uuid.test(a.lease))))
       throw Error('INVALID_SESSION_REPLY');
     return a;
@@ -288,14 +301,21 @@ export async function onlineSession(workspace:string, mode:OnlineOperation, leas
   if(mode!=='status') {
     if(initial.state==='unknown' && mode!=='revoke') throw new OnlineAccessError(initial.issue!);
     if(!initial.ticket || !uuid.test(initial.ticket)) throw Error('ONLINE_REQUEST_EXPIRED');
-    if((mode==='login' || mode==='authenticate') && !initial.approved) throw Error('LOCAL_APPROVAL_REQUIRED: use online-request first');
+    if(editor) {
+      const latest=engine.transport.getHeartbeat(5000);
+      if (!latest || latest.pid!==beat.pid || latest.openProjectPath!==beat.openProjectPath ||
+          latest.projectSaveStamp!==beat.projectSaveStamp) throw new OnlineAccessError('ONLINE_TARGET_CHANGED');
+      if (mode==='logout' && !initial.editorOwned) throw new OnlineAccessError('SESSION_NOT_OWNED');
+      if (mode!=='logout' && initial.state!=='offline') throw new OnlineAccessError('ALREADY_LOGGED_IN');
+    }
+    if(!editor && (mode==='login' || mode==='authenticate') && !initial.approved) throw Error('LOCAL_APPROVAL_REQUIRED: use online-request first');
     result=await call({mode,ticket:initial.ticket,...(lease ? {lease} : {})});
     if(result.target!==initial.target) throw new OnlineAccessError('ONLINE_TARGET_CHANGED');
   }
   // The action ticket is private to this transaction. Only the caller that created
   // a login receives the corresponding logout lease.
-  const {target,label,approved,pending,state,readable,owned,programMatches,issue}=result;
-  return {target,label,approved,pending,state,readable,owned,programMatches,issue,
+  const {target,label,approved,pending,state,readable,owned,programMatches,issue,sessionRead,editorOwned}=result;
+  return {target,label,approved,pending,state,readable,owned,programMatches,issue,sessionRead,editorOwned,
     ...(mode==='login' && result.lease ? {lease:result.lease} : {})};
 }
 
@@ -317,7 +337,7 @@ function currentWatch(workspace: string) {
     const access=daemon?.onlineAccess;
     if(target!=='device' || !daemon || !supportsOnlineSession(daemon) || daemon.watchSession!==session ||
         !daemon.projectOpen || daemon.projectKind!=='project' || daemon.plcOnline!==true ||
-        !access?.readable || access.target!=='device' || !access.approved || !access.programMatches || access.state!=='run')
+        !access?.readable || access.target!=='device' || !(access.approved || access.sessionRead===true) || !access.programMatches || access.state!=='run')
       throw new WatchConnectionError('ONLINE_TARGET_CHANGED',onlineIssueHint('ONLINE_TARGET_CHANGED'));
     const engine=new ThreeWaySyncEngine(workspace);
     if(!engine.sameProject(engine.getConfig().projectFile,daemon.openProjectPath))

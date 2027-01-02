@@ -4,4 +4,4 @@ from __future__ import print_function
 
 __version__ = "0.9.0"
 __protocol_version__ = 1
-__device_scan__ = "device_scan_v2"
+__device_scan__ = "device_scan_v3"

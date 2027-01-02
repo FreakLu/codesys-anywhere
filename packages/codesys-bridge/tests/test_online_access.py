@@ -234,7 +234,7 @@ class AccessTest(unittest.TestCase):
             with patch.object(self.target, field, value):
                 batch = self.scan()
                 self.assertEqual(self.editor(mode="apply", ticket=batch["ticket"], index=0)["code"], "SCAN_CHANGED")
-        self.agent.system.version = "3.5.15.0"
+        self.service.can_select = False
         batch = self.scan()
         self.assertEqual(self.editor(mode="apply", ticket=batch["ticket"], index=0)["code"], "SCAN_CHANGED")
         self.device.set_gateway_and_address.assert_not_called()
@@ -289,6 +289,57 @@ class AccessTest(unittest.TestCase):
         ticket = self.editor(mode="list")["data"]["ticket"]
         self.assertEqual(self.editor(mode="scan", ticket=ticket, gateway=self.gateway.guid)["code"], "SAVE_PROJECT_FIRST")
         self.device.set_gateway_and_address.assert_not_called()
+
+    def editor_session(self, mode, **params):
+        ticket = self.editor(mode="status")["data"]["ticket"]
+        return self.editor(mode=mode, ticket=ticket, **params)
+
+    def test_editor_login_and_read_use_current_session_without_granting_agent_login(self):
+        for version in ("3.5.15.0", "3.5.16.10", "3.5.18.60", "3.5.21.0"):
+            with self.subTest(version=version):
+                self.setup_gateway()
+                self.agent.system.version = version
+                self.settings.device_address, self.settings.device_name = "00F7", "Test"
+                self.gateway.get_cached_network_scan_result.return_value = []
+                self.service = self.agent.online_access = access.OnlineAccess(self.agent, {}, prepare_device=True)
+                scan = self.scan()
+                self.assertTrue(self.editor(mode="apply", ticket=scan["ticket"], index=0)["ok"])
+                self.assertFalse(self.service.heartbeat()["approved"])
+                wrong = self.service.request({"mode": "status"})["ticket"]
+                self.assertEqual(self.editor(mode="login", ticket=wrong)["code"], "ONLINE_REQUEST_EXPIRED")
+                result = self.editor_session("login")["data"]
+                self.assertTrue(result["editorOwned"] and result["sessionRead"] and result["readable"])
+                self.assertFalse(result["approved"] or os.path.exists(self.service.file))
+                self.service.check_read()
+                with self.assertRaisesRegex(AgentError, "SESSION_NOT_OWNED"):
+                    self.request("logout", lease=result["lease"])
+                self.assertFalse(self.editor_session("logout", lease=result["lease"])["data"]["readable"])
+                with self.assertRaisesRegex(AgentError, "LOCAL_APPROVAL_REQUIRED"):
+                    self.request("login")
+                self.handle.login.assert_called_with(3, False)
+                self.handle.start.assert_not_called()
+                self.device.set_gateway_and_address.assert_not_called()
+
+    def test_manual_session_needs_no_extra_prompt_and_never_becomes_editor_owned(self):
+        self.agent.use_sp15_manager = True
+        self.attach()
+        self.assertTrue(self.service.summary()["readable"])
+        self.assertFalse(self.service.approved())
+        self.service.check_read()
+        self.assertFalse(self.editor_session("login")["data"]["editorOwned"])
+        self.assertEqual(self.editor_session("logout", lease="wrong")["code"], "SESSION_NOT_OWNED")
+        self.handle.login.assert_not_called()
+        self.handle.logout.assert_not_called()
+        self.detach()
+        self.assertFalse(self.service.summary()["readable"])
+
+    def test_editor_cannot_set_approval_or_supply_login_options(self):
+        self.setup_gateway()
+        self.assertEqual(self.editor_session("login", download=True)["code"], "INVALID_REQUEST")
+        self.assertEqual(self.editor_session("login", address="00FF")["code"], "INVALID_REQUEST")
+        self.project.dirty = True
+        self.assertEqual(self.editor_session("login")["code"], "SAVE_PROJECT_FIRST")
+        self.handle.login.assert_not_called()
 
     def test_device_authentication_is_explicit_and_does_not_log_in_application(self):
         from unittest.mock import MagicMock
@@ -558,8 +609,8 @@ class AccessTest(unittest.TestCase):
     def test_stale_ticket_or_invalid_gateway_is_refused(self):
         self.approve()
         ticket = self.service.request({"mode": "status"})["ticket"]
-        issued, blocked = self.service.tickets[ticket]
-        self.service.tickets[ticket] = (issued - 9, blocked)
+        issued, blocked, source = self.service.tickets[ticket]
+        self.service.tickets[ticket] = (issued - 9, blocked, source)
         with self.assertRaisesRegex(AgentError, "EXPIRED"):
             self.service.request(dict(mode="login", ticket=ticket))
         self.device.get_gateway = lambda: "-" * 36

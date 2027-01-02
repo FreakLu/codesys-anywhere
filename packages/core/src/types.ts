@@ -137,6 +137,8 @@ export interface OnlineAccessStatus {
   target: 'simulation' | 'device';
   label: string;
   approved: boolean;
+  sessionRead?: boolean;
+  editorOwned?: boolean;
   pending: boolean;
   state: 'offline' | 'run' | 'stop' | 'online' | 'unknown';
   programMatches: boolean;

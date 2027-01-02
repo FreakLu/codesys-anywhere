@@ -31,13 +31,13 @@ import {
 const commands = [
   ['dialog-status','dialog_status','Read the independent Windows dialog heartbeat and blocking state. No text, button invocation, login or IDE request.', ''],
   ['communication-info','communication_info','Read saved project communication settings, gateway and previous scan records from the active IDE. Cache may be stale. No network scan, login, device verification or configuration changes.', ''],
-  ['online-status','online_status','Check the bound interactive IDE target, operator approval, program match and RUN state. No login or prompt.', ''],
-  ['online-request','online_request','Ask the local operator to allow read access for this workspace and target in CODESYS. Returns immediately. Check online_status for approval. Never self-approve.', ''],
+  ['online-status','online_status','Check the bound IDE target, program match and RUN state. readable permits observation of the current session. approved permits autonomous login. No login or prompt.', ''],
+  ['online-request','online_request','Ask once for autonomous agent login to this workspace and target. Skip when an existing session is readable. Returns immediately. Check online_status for approval. Never self-approve.', ''],
   ['online-login','online_login','Log in to the approved target with Keep. Never download, change or start a program. Reuse a manual session without taking ownership. Use watch_signals and watch_snapshot only if readable. Save any returned lease for online_logout.', ''],
   ['online-logout','online_logout','Release only the session created by online_login. Requires its lease. Never releases a manual session or stops the application.', 'lease!'],
   ['online-revoke','online_revoke','Revoke local read permission and end monitoring. Does not log out. Release an owned session separately.', ''],
   ['watch-signals', 'watch_signals',
-    'Search online variables by instance path, leaf, IEC type or declaration file. Returns runtime names and mapped ST locations. Requires a running simulation or approved device session. Does not log in.',
+    'Search online variables by instance path, leaf, IEC type or declaration file. Returns runtime names and mapped ST locations. Requires a running simulation or a verified readable device session. Does not log in.',
     'query'],
   ['watch-diagnose','watch_diagnose',
     'Read-only variable diagnosis. Choose ONE: query (instance or variable search), signals (1–8 comma-separated exact names), task (partial/final), or file (offline .capture.json). ' +

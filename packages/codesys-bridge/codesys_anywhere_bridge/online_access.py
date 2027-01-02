@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Interactive IDE only. A queue client can request consent but cannot grant it."""
+"""Editor sessions do not grant unattended login permission to MCP clients."""
 from __future__ import unicode_literals
 
 import hashlib
@@ -99,6 +99,8 @@ class OnlineAccess(object):
     def __init__(self, agent, state, prepare_device=False):
         self.agent, self.state = agent, state
         self.form = self.owner = self.watch = None
+        self.editor_owner = False
+        self.revoked_session = None
         self.tickets = {}
         self.pending_until = self.retry_after = 0
         self.query, self.contract = _bind_sp15_applications()
@@ -107,7 +109,8 @@ class OnlineAccess(object):
         # SP18 may only construct the application handle on the startup script
         # stack. Preparing a handle does not establish a route or grant access.
         self.staged = self.selection = None
-        prepare = prepare_device and agent._ide_version() == "3.5.18.60"
+        prepare = prepare_device and supported_version(agent._ide_version())
+        self.can_select = prepare
         app, self.key, device = _target(agent, allow_device=True, inspect_only=prepare)
         self.bound_device = device
         try:
@@ -200,6 +203,12 @@ class OnlineAccess(object):
     def _owned(self, current):
         return self._same_login(current, self.owner)
 
+    def _session_read(self, current):
+        # The native login, never a saved workspace flag, authorizes observation.
+        # Revocation invalidates this session, not a later manual reconnection.
+        return bool(current and not self._same_login(current, self.revoked_session)
+                    and (not self._owned(current) or self.editor_owner))
+
     def summary(self):
         app = self.verify()
         current = self._native()
@@ -210,6 +219,7 @@ class OnlineAccess(object):
         if self.watch and not self._same_login(current, self.watch):
             self._stop_reader()
         approved = self.approved()
+        session_read = self._session_read(current)
         status = "offline"
         if current:
             status = str(self.handle.application_state).lower()
@@ -218,8 +228,9 @@ class OnlineAccess(object):
         matched = bool(current and app.is_uptodate is True)
         result = dict(target=self.route[0], label=self.title, approved=approved,
                       pending=self.form is not None, state=status, programMatches=matched,
-                      readable=bool(approved and matched and status == "run"), owned=bool(self.owner))
-        if self.approval_error:
+                      sessionRead=session_read, editorOwned=bool(self.owner and self.editor_owner),
+                      readable=bool((approved or session_read) and matched and status == "run"), owned=bool(self.owner))
+        if self.approval_error and not current:
             result["issue"] = self.approval_error
         elif current and not matched:
             result["issue"] = "PROGRAM_MISMATCH"
@@ -239,8 +250,8 @@ class OnlineAccess(object):
 
     def check_read(self):
         app = self.verify()
-        _require(self.approved(), "LOCAL_APPROVAL_REQUIRED")
         current = self._native()
+        _require(self._session_read(current) or self.approved(), "LOCAL_APPROVAL_REQUIRED")
         _require(current and app.is_uptodate is True and
                  str(self.handle.application_state).lower() == "run", "PROGRAM_NOT_RUNNING_OR_STALE")
         return current
@@ -268,15 +279,15 @@ class OnlineAccess(object):
         # Modeless, with an explicit negative default. The Bridge must keep pumping heartbeats.
         from System.Windows.Forms import Form, Button, TextBox, ScrollBars, FormStartPosition
         form = Form()
-        form.Text = "CODESYS Anywhere | Read access / 只读授权"
+        form.Text = "CODESYS Anywhere | Agent login / 智能体登录"
         form.Width, form.Height = 560, 355
         form.StartPosition = FormStartPosition.CenterScreen
         body = TextBox()
         body.Multiline, body.ReadOnly, body.ScrollBars = True, True, ScrollBars.Vertical
         body.SetBounds(12, 12, 515, 235)
         body.Text = "\r\n".join([
-            "Allow VS Code and local agents to log in and read this target?",
-            "允许本工作区的插件及本地智能体登录并读取以下目标？",
+            "Allow local agents to log in to this target without operator interaction?",
+            "允许本工作区的智能体自主登录并读取以下目标？",
             "No download, start, writes or forcing. / 不下载、不启动、不写值、不强制。",
             "Experimental / 实验性功能", self.route[0], self.key[0], self.title,
             "Gateway: " + self.route[1], "Address: " + self.route[2],
@@ -327,10 +338,10 @@ class OnlineAccess(object):
         if stop:
             stop()
 
-    def _login(self):
+    def _login(self, editor=False):
         from scriptengine import OnlineChangeOption
         self.verify()
-        _require(self.approved(), "LOCAL_APPROVAL_REQUIRED")
+        _require(editor or self.approved(), "LOCAL_APPROVAL_REQUIRED")
         if self._native():
             return self.summary()  # never take ownership of a manual login
         _require(int(OnlineChangeOption.Keep) == 3, "KEEP_UNAVAILABLE")
@@ -342,6 +353,7 @@ class OnlineAccess(object):
         _require(current is not None, "ONLINE_LOGIN_FAILED")
         token = str(uuid.uuid4())
         self.owner = (current[0], current[1], token)
+        self.editor_owner = editor
         result = self.summary()
         _require(result["owned"], "IDENTITY_CHANGED")
         result["lease"] = token
@@ -357,9 +369,9 @@ class OnlineAccess(object):
         _require(self._native() is None, "LOGOUT_UNVERIFIED")
         return self.summary()
 
-    def request(self, params):
+    def request(self, params, editor=False):
         try:
-            return self._request_checked(params)
+            return self._request_checked(params, editor)
         except AgentError:
             raise
         except Exception:
@@ -374,9 +386,11 @@ class OnlineAccess(object):
                           pending=self.form is not None, state="unknown", programMatches=False, owned=False)
         return result
 
-    def _request_checked(self, params):
+    def _request_checked(self, params, editor):
         _require(isinstance(params, dict), "INVALID_REQUEST")
         mode = params.get("mode")
+        if editor:
+            _require(mode in ("status", "login", "logout", "authenticate"), "INVALID_REQUEST")
         if params == {"mode": "status"}:
             result = self._access_status()
             # Status polling by another MCP client must not invalidate a VS Code action.
@@ -386,10 +400,10 @@ class OnlineAccess(object):
                 del self.tickets[min(self.tickets, key=lambda k: self.tickets[k][0])]
             result["ticket"] = str(uuid.uuid4())
             blocked = result["issue"] if result["state"] == "unknown" else None
-            self.tickets[result["ticket"]] = (now, blocked)
+            self.tickets[result["ticket"]] = (now, blocked, editor)
             return result
-        issued, blocked = self.tickets.pop(params.get("ticket"), (None, None))
-        _require(issued is not None and 0 <= time.time() - issued <= 8, "ONLINE_REQUEST_EXPIRED")
+        issued, blocked, source = self.tickets.pop(params.get("ticket"), (None, None, None))
+        _require(source == editor and issued is not None and 0 <= time.time() - issued <= 8, "ONLINE_REQUEST_EXPIRED")
         keys = {"mode", "ticket", "lease"} if mode == "logout" else {"mode", "ticket"}
         _require(set(params) == keys, "INVALID_REQUEST")
         if mode == "revoke":
@@ -399,6 +413,11 @@ class OnlineAccess(object):
             # A profile read failure is not evidence that a grant was removed.
             if os.path.isfile(self.file) and read_json_file(self.file) == self.binding:
                 os.remove(self.file)
+            try:
+                self.revoked_session = self._native()
+            except Exception:
+                # A failed probe cannot prevent withdrawing unattended access.
+                self.revoked_session = self.watch or self.owner
             self._stop_reader()
             return self._access_status()
         _require(blocked is None, blocked)
@@ -408,7 +427,7 @@ class OnlineAccess(object):
             self._request()
             return self.summary()
         if mode == "authenticate":
-            _require(self.device and self.approved(), "LOCAL_APPROVAL_REQUIRED")
+            _require(self.device and (editor or self.approved()), "LOCAL_APPROVAL_REQUIRED")
             self.agent._require_offline()
             # CODESYS owns authentication and any certificate prompts. Only
             # report a successful check after releasing this temporary handle.
@@ -418,8 +437,9 @@ class OnlineAccess(object):
                 self.verify()
             return self.summary()
         if mode == "login":
-            return self._login()
+            return self._login(editor)
         if mode == "logout":
+            _require(self.editor_owner == editor, "SESSION_NOT_OWNED")
             return self._logout(params["lease"])
         raise AgentError("INVALID_REQUEST", "Unsupported access operation")
 

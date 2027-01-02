@@ -347,7 +347,7 @@ export function inspectBridgeStatus(
   // Preview packages share a semver. Distinguish missing disk support from a
   // still-running old script using metadata already read during the check.
   const scanUpdate = bundledVersion === '0.9.0' && deployed.version === bundledVersion &&
-    bundledScan === 'device_scan_v2' && !deployed.deviceScan;
+    bundledScan === 'device_scan_v3' && (!deployed.deviceScan || deployed.deviceScan === 'device_scan_v2');
   let state: BridgeVersionState;
   let nextStep: string;
   let upgradeAvailable = false;
@@ -408,7 +408,7 @@ export function inspectBridgeStatus(
     upgradeAvailable = true;
     nextStep = 'Update the workspace Bridge for device selection, then reload it in CODESYS.';
   } else if (deployed.version === '0.9.0' && runningVersion === deployed.version &&
-      ((deployed.deviceScan === 'device_scan_v2' && !hb.capabilities?.includes(deployed.deviceScan)) ||
+      ((deployed.deviceScan === 'device_scan_v3' && !hb.capabilities?.includes(deployed.deviceScan)) ||
        !hb.capabilities?.includes('communication_info_v1') || !hb.capabilities.includes('device_editor_v1') ||
        !hb.capabilities.includes('device_status_v1') || !('dialogSession' in hb) ||
        (hb.capabilities.includes('simulation_session_v1') && !('onlineAccess' in hb)))) {

@@ -58,7 +58,7 @@ def _row(item, cached=False):
 
 
 def _check_scan(agent, gate, row, proof, continuing=False):
-    # SP18 can return a complete live scan but never populate the gateway cache.
+    # Some gateway adapters return a complete live scan but never populate the gateway cache.
     # Only the current operator scan may stand in for a consistently empty cache.
     cached = gate.get_cached_network_scan_result()
     if cached is None or len(cached) > 256:
@@ -89,6 +89,11 @@ def _checked(agent, params):
     _require(agent.use_sp15_manager and agent.online is not None, "ONLINE_BRIDGE_UPDATE_REQUIRED")
     _require(isinstance(params, dict), "INVALID_REQUEST")
     mode = params.get("mode")
+    # Editor clicks use a separate ticket namespace. MCP/CLI online-login
+    # continues to check the persistent, target-specific operator grant.
+    if mode in ("status", "login", "logout", "authenticate"):
+        _require(agent.online_access is not None, "ONLINE_API_UNAVAILABLE")
+        return agent.online_access.request(params, editor=True)
     expected = {"list": {"mode"}, "scan": {"mode", "ticket", "gateway"},
                 "apply": {"mode", "ticket", "index"}}.get(mode)
     _require(expected is not None and set(params) == expected, "INVALID_REQUEST")
@@ -124,7 +129,8 @@ def _checked(agent, params):
             if counts[(row["address"] or "").upper()] != 1:
                 row["selectable"] = False
         proof = None
-        if rows and agent._ide_version() == "3.5.18.60":
+        access = agent.online_access
+        if rows and access and access.device and access.can_select:
             # Do not use this exception to change a route. Bind the scan to
             # the existing named path and require a complete, unique identity.
             verified = [dict(r) for r in rows if r["selectable"] and r["model"] and r["vendor"]
@@ -164,7 +170,7 @@ def _checked(agent, params):
     current, check = _snapshot(agent, inspect_only=True)
     _require(current == device and target[0] == check[0] and check[1:3] == (guid, row["address"]),
              "ROUTE_READBACK_FAILED")
-    if access and access.device and agent._ide_version() == "3.5.18.60":
+    if access and access.device and access.can_select and check[3] in (1, 5):
         access.stage_selection(current, check, choices, row, proof)
     return dict(gateway=guid, address=row["address"], reload=True)
 
