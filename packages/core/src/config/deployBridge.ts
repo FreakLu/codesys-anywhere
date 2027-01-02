@@ -28,6 +28,8 @@ export interface DeployBridgeResult {
 export interface LaunchDaemonOptions {
   headless?: boolean;
   waitOnlineMs?: number;
+  /** Windows-only override, scoped to the launcher process. */
+  windowsExecutable?: string;
   explicitBridgeSourceDir?: string;
 }
 
@@ -149,6 +151,36 @@ export function resolveLauncherForOfflineStart(
   );
 }
 
+export class WindowsLauncherError extends Error {
+  constructor(readonly exitCode: number | null) {
+    super(exitCode === 12 ? 'Cannot find CODESYS.exe. Select the executable or set CODESYS_EXE.'
+      : exitCode === 13 ? 'Cannot determine the CODESYS profile. Set CODESYS_PROFILE to the exact profile name.'
+      : exitCode === 14 ? 'Missing codesys_anywhere_daemon.py. Check and update Bridge.'
+      : exitCode === 15 ? 'Windows could not start CODESYS.exe. Check the installation and permissions.'
+      : 'Windows launcher failed. Check PowerShell and the workspace Bridge scripts.');
+  }
+}
+
+async function runWindowsLauncher(launcher: string, exe?: string): Promise<void> {
+  const env: NodeJS.ProcessEnv = { ...process.env, CA_LAUNCHER: launcher };
+  if (exe) {
+    if (!path.isAbsolute(exe) || path.basename(exe).toLowerCase() !== 'codesys.exe' ||
+        !fs.statSync(exe, { throwIfNoEntry: false })?.isFile()) {
+      throw new WindowsLauncherError(12);
+    }
+    env.CODESYS_EXE = exe;
+  }
+  // /s removes the outer quotes. Expand the path once, inside quotes, even on UNC shares.
+  // Wait for the batch file to hand off to the GUI, never for CODESYS itself to exit.
+  await new Promise<void>((resolve, reject) => {
+    const child = spawn('cmd.exe', ['/d', '/v:off', '/s', '/c', '""%CA_LAUNCHER%""'], {
+      env, windowsVerbatimArguments: true, windowsHide: true, stdio: 'ignore',
+    });
+    child.once('error', reject);
+    child.once('exit', code => code === 0 ? resolve() : reject(new WindowsLauncherError(code)));
+  });
+}
+
 export async function launchWindowsCodesysDaemon(
   workspaceRoot: string,
   options?: LaunchDaemonOptions
@@ -179,11 +211,7 @@ export async function launchWindowsCodesysDaemon(
   let vmAppPath: string | undefined;
 
   if (process.platform === 'win32') {
-    const child = spawn('cmd.exe', ['/c', launcherBatPath], {
-      detached: true,
-      stdio: 'ignore',
-    });
-    child.unref();
+    await runWindowsLauncher(launcherBatPath, options?.windowsExecutable);
     method = 'win32-cmd';
   } else if (process.platform === 'darwin') {
     const foundVmApp = findParallelsWindowsVmApp();

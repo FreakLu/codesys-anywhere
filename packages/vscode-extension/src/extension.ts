@@ -40,7 +40,7 @@ import {
   ThreeWaySyncEngine,
   createDefaultWorkspaceConfig,
   createInitialRuntimeState,
-  launchWindowsCodesysDaemon,
+  launchWindowsCodesysDaemon, WindowsLauncherError,
   upgradeCodesysBridge,
 } from '@codesys-anywhere/core';
 import { formatStatusBarPills } from './ui/statusFormatter';
@@ -581,7 +581,7 @@ export function activate(context: vscode.ExtensionContext): void {
   function recovery(err:unknown) {
     const message = err instanceof Error ? err.message : String(err);
     output.appendLine('[CODESYS] '+message);
-    if (err instanceof BridgeUpgradeError) return tr(err.message);
+    if (err instanceof BridgeUpgradeError || err instanceof WindowsLauncherError) return tr(err.message);
     const help=gitHelp(err,process.platform==='win32');
     if (help) { gitNotice(err); return tr(help.message); }
     if (err instanceof GitPaused) {
@@ -1991,20 +1991,37 @@ export function activate(context: vscode.ExtensionContext): void {
       refreshAllUi();
       const bundledBridgeDir = path.join(context.extensionPath, 'dist', 'bridge-bundle');
       try {
-        const res = await vscode.window.withProgress(
+        const launch = (windowsExecutable?: string) => vscode.window.withProgress(
           {
             location: vscode.ProgressLocation.Notification,
             title: tr('Launching Windows CODESYS Bridge…'),
           },
-          () =>
-            launchWindowsCodesysDaemon(ws, {
-              headless: modePick.headless,
-              waitOnlineMs: 180000,
-              explicitBridgeSourceDir: fs.existsSync(bundledBridgeDir)
-                ? bundledBridgeDir
-                : undefined,
-            })
+          () => launchWindowsCodesysDaemon(ws, {
+            headless: modePick.headless,
+            waitOnlineMs: 180000,
+            windowsExecutable,
+            explicitBridgeSourceDir: fs.existsSync(bundledBridgeDir) ? bundledBridgeDir : undefined,
+          })
         );
+        const exeKey = 'bridge.windowsExecutable';
+        const preferred = process.platform === 'win32' ? context.workspaceState.get<string>(exeKey) : undefined;
+        let res;
+        try {
+          res = await launch(preferred);
+        } catch (err) {
+          if (!(err instanceof WindowsLauncherError) || err.exitCode !== 12) throw err;
+          output.appendLine('[LAUNCH] ' + err.message);
+          const pick = tr('Locate CODESYS.exe');
+          if (await vscode.window.showErrorMessage(tr(err.message), pick) !== pick) return;
+          const selected = await vscode.window.showOpenDialog({
+            title: pick, canSelectFiles: true, canSelectFolders: false, canSelectMany: false,
+            filters: { 'CODESYS.exe': ['exe'] },
+          });
+          if (!selected?.length || getWorkspaceRoot() !== ws) return;
+          const exe = selected[0].fsPath;
+          res = await launch(exe);
+          if (res.online && res.launched) await context.workspaceState.update(exeKey, exe);
+        }
         output.appendLine(
           `[LAUNCH] method=${res.method} online=${res.online} launcher=${res.launcherBatPath}`
         );
@@ -2015,9 +2032,15 @@ export function activate(context: vscode.ExtensionContext): void {
             'Bridge · '+tr('ONLINE')+' · '+res.heartbeat?.codesysVersion
           );
         } else {
+          const script = path.join(path.dirname(res.launcherBatPath), 'codesys_anywhere_daemon.py');
+          output.appendLine('[LAUNCH] ' + script);
+          const copy = tr('Copy Bridge script path');
           void vscode.window.showWarningMessage(
-            tr('Bridge did not respond within 3 minutes. Check Windows dialogs, then choose Connect Workspace again.')
-          );
+            tr('No Bridge heartbeat. Check Windows dialogs. If CODESYS is already open, run the workspace Bridge via Tools → Scripting → Execute Script File, then reconnect.'),
+            copy
+          ).then(choice => {
+            if (choice === copy) return vscode.env.clipboard.writeText(script);
+          });
         }
       } catch (err) {
         void vscode.window.showErrorMessage(

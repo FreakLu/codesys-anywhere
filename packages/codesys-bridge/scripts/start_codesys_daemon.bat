@@ -1,86 +1,50 @@
 @echo off
-REM ============================================================================
-REM CODESYS Anywhere — Windows One-Click Daemon Launcher (GUI & Headless Modes)
-REM Auto-detects CODESYS.exe, installed CODESYS V3.5 Profile, and Parallels Z:\
-REM Usage:
-REM   start_codesys_daemon.bat              (Interactive CODESYS GUI + UI daemon)
-REM   start_codesys_daemon.bat --headless   (Background --noUI compiler/sync daemon)
-REM ============================================================================
-setlocal EnableDelayedExpansion
-
-set "RAW_DIR=%~dp0"
-set "SCRIPT_DIR=%RAW_DIR%"
-
-REM Normalize Parallels UNC share \\Mac\Home\... -> Z:\... when Z:\ is mapped
-if /I "%RAW_DIR:~0,11%"=="\\Mac\Home\" (
+setlocal DisableDelayedExpansion
+REM Keep file paths out of the command text, including spaces, & and !.
+set "SCRIPT_DIR=%~dp0"
+if /I "%SCRIPT_DIR:~0,11%"=="\\Mac\Home\" (
     if exist "Z:\" (
-        set "SCRIPT_DIR=Z:\%RAW_DIR:~11%"
+        set "SCRIPT_DIR=Z:\%SCRIPT_DIR:~11%"
     ) else if exist "C:\Mac\Home\" (
-        set "SCRIPT_DIR=C:\Mac\Home\%RAW_DIR:~11%"
+        set "SCRIPT_DIR=C:\Mac\Home\%SCRIPT_DIR:~11%"
     )
 )
-
 set "DAEMON_PY=%SCRIPT_DIR%codesys_anywhere_daemon.py"
-set "HEADLESS_FLAG="
-if /I "%~1"=="--headless" set "HEADLESS_FLAG=--noUI"
-if "%CODESYS_HEADLESS%"=="1" set "HEADLESS_FLAG=--noUI"
+if /I "%~1"=="--headless" set "CODESYS_HEADLESS=1"
+set "CA_PROBE_ONLY="
+if /I "%~1"=="--probe" set "CA_PROBE_ONLY=1"
+if not exist "%DAEMON_PY%" exit /b 14
 
-if defined CODESYS_EXE (
-    if exist "%CODESYS_EXE%" goto :detect_profile
-)
-
-for %%P in (
-    "C:\Program Files\CODESYS 3.5.15.40\CODESYS\Common\CODESYS.exe"
-    "C:\Program Files\CODESYS 3.5.15.0\CODESYS\Common\CODESYS.exe"
-    "C:\Program Files (x86)\CODESYS 3.5.15.40\CODESYS\Common\CODESYS.exe"
-    "C:\Program Files (x86)\CODESYS 3.5.15.0\CODESYS\Common\CODESYS.exe"
-    "C:\Program Files\CODESYS\CODESYS\Common\CODESYS.exe"
-    "C:\Program Files (x86)\3S CODESYS\CODESYS\Common\CODESYS.exe"
-) do (
-    if exist "%%~P" (
-        set "CODESYS_EXE=%%~P"
-        goto :detect_profile
-    )
-)
-
-for /d %%D in ("C:\Program Files\CODESYS*" "C:\Program Files (x86)\CODESYS*" "C:\Program Files (x86)\3S CODESYS*") do (
-    if exist "%%~D\CODESYS\Common\CODESYS.exe" (
-        set "CODESYS_EXE=%%~D\CODESYS\Common\CODESYS.exe"
-        goto :detect_profile
-    )
-)
-
-echo [ERROR] Could not auto-detect CODESYS.exe. Set CODESYS_EXE environment variable first.
-exit /b 1
-
-:detect_profile
-if not defined CODESYS_PROFILE (
-    for %%E in ("%CODESYS_EXE%") do set "COMMON_DIR=%%~dpE"
-    for %%C in ("!COMMON_DIR!..\Profiles\*.profile" "C:\ProgramData\CODESYS\Profiles\*.profile") do (
-        if exist "%%~fC" (
-            set "CODESYS_PROFILE=%%~nC"
-        )
-    )
-)
-
-:launch
-echo [CODESYS Anywhere] Launching CODESYS V3.5 Daemon...
-echo   Executable : "%CODESYS_EXE%"
-echo   Profile    : "%CODESYS_PROFILE%"
-echo   Mode       : %HEADLESS_FLAG%
-echo   Daemon     : "%DAEMON_PY%"
-
-if defined CODESYS_PROFILE (
-    if defined HEADLESS_FLAG (
-        start "CODESYS Anywhere Headless Daemon" /MIN "%CODESYS_EXE%" --profile="%CODESYS_PROFILE%" --noUI --runscript="%DAEMON_PY%"
-    ) else (
-        start "" "%CODESYS_EXE%" --profile="%CODESYS_PROFILE%" --runscript="%DAEMON_PY%"
-    )
-) else (
-    if defined HEADLESS_FLAG (
-        start "CODESYS Anywhere Headless Daemon" /MIN "%CODESYS_EXE%" --noUI --runscript="%DAEMON_PY%"
-    ) else (
-        start "" "%CODESYS_EXE%" --runscript="%DAEMON_PY%"
-    )
-)
-endlocal
+REM One Windows PowerShell command so default Restricted policies need no change.
+REM Explicit override, registered executable, then legacy SP15 installation folders.
+"%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe" -NoLogo -NoProfile -NonInteractive -Command ^
+  "$ErrorActionPreference='Stop'; $q=[char]34; $exe=$env:CODESYS_EXE; $name=$env:CODESYS_PROFILE;" ^
+  "function ValidExe($p) { return ($p -and [IO.Path]::IsPathRooted($p) -and [IO.Path]::GetFileName($p) -eq 'CODESYS.exe' -and (Test-Path -LiteralPath $p -PathType Leaf)) };" ^
+  "if (!$exe) { foreach ($root in 'HKLM:\SOFTWARE','HKLM:\SOFTWARE\WOW6432Node') {" ^
+  "  $key=Get-Item -LiteralPath ($root+'\Microsoft\Windows\CurrentVersion\App Paths\CODESYS.exe') -ErrorAction SilentlyContinue;" ^
+  "  if ($key) { $p=([string]$key.GetValue('')).Trim($q); if (ValidExe $p) { $exe=$p; break } }" ^
+  "} };" ^
+  "if (!$exe) { $roots=@($env:ProgramW6432,$env:ProgramFiles,[Environment]::GetEnvironmentVariable('ProgramFiles(x86)')) | Where-Object { $_ } | Select-Object -Unique;" ^
+  "  :legacy foreach ($dir in 'CODESYS 3.5.15.40','CODESYS 3.5.15.0','CODESYS','3S CODESYS','CODESYS*','3S CODESYS*') { foreach ($root in $roots) {" ^
+  "    $hit=Get-Item -Path ($root+'\'+$dir+'\CODESYS\Common\CODESYS.exe') -ErrorAction SilentlyContinue | Where-Object { !$_.PSIsContainer } | Select-Object -First 1;" ^
+  "    if ($hit) { $exe=$hit.FullName; break legacy }" ^
+  "  } }" ^
+  "}; if (!(ValidExe $exe)) { Write-Output 'CODESYS_EXE_NOT_FOUND'; exit 12 };" ^
+  "if (!$name) { $names=@(); try {" ^
+  "  $shell=New-Object -ComObject WScript.Shell; $pattern='(?:^|\s)--profile\s*=\s*'+$q+'([^'+$q+']+)'+$q;" ^
+  "  foreach ($folder in 'CommonPrograms','Programs') { $base=[Environment]::GetFolderPath($folder); if (!$base) { continue };" ^
+  "    $links=Get-ChildItem -Path ($base+'\CODESYS*\*CODESYS*.lnk'),($base+'\CODESYS*\*\*CODESYS*.lnk') -ErrorAction SilentlyContinue;" ^
+  "    foreach ($link in $links) { $sc=$shell.CreateShortcut($link.FullName); if ($sc.TargetPath -eq $exe -and $sc.Arguments -match $pattern) { $names+=$Matches[1] } }" ^
+  "  }" ^
+  "} catch { Write-Warning 'Cannot inspect Start menu profiles' };" ^
+  "  if (!$names.Count) { foreach ($dir in ((Split-Path $exe)+'\..\Profiles'),($env:ProgramData+'\CODESYS\Profiles')) {" ^
+  "    $names=@(Get-ChildItem -LiteralPath $dir -File -Filter '*.profile' -ErrorAction SilentlyContinue | Select-Object -ExpandProperty BaseName); if ($names.Count) { break }" ^
+  "  } };" ^
+  "  $names=@($names | Sort-Object -Unique); if ($names.Count -gt 1) { Write-Output 'CODESYS_PROFILE_AMBIGUOUS'; exit 13 }; if ($names.Count) { $name=$names[0] }" ^
+  "}; if ($name -and ($name.Contains($q) -or $name.EndsWith('\'))) { exit 13 };" ^
+  "$params=@(); if ($name) { $params+='--profile='+$q+$name+$q }; $style='Normal';" ^
+  "if ($env:CODESYS_HEADLESS -eq '1') { $params+='--noUI'; $style='Minimized' };" ^
+  "$params+='--runscript='+$q+$env:DAEMON_PY+$q; Write-Output $exe; Write-Output $params;" ^
+  "if ($env:CA_PROBE_ONLY) { exit 0 };" ^
+  "try { Start-Process -FilePath $exe -ArgumentList $params -WindowStyle $style -ErrorAction Stop } catch { Write-Output $_.Exception.Message; exit 15 }"
+exit /b %errorlevel%
