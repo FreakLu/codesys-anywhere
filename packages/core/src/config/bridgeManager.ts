@@ -394,8 +394,9 @@ export function inspectBridgeStatus(
     nextStep =
       'Workspace Bridge files are missing or incomplete on disk. Deploy Bridge to restore workspace scripts.';
   } else if (deployed.version === '0.9.0' && runningVersion === deployed.version &&
-      hb.capabilities?.includes('simulation_session_v1') && !('onlineAccess' in hb)) {
-    // Current builds always publish onlineAccess, including null for an unsupported target.
+      (!hb.capabilities?.includes('communication_info_v1') ||
+       (hb.capabilities.includes('simulation_session_v1') && !('onlineAccess' in hb)))) {
+    // Same-version previews can still be resident after deploying new files.
     state = 'restart_required';
     reloadRequired = true;
     nextStep = 'The IDE is still using a preview Bridge. Reload the deployed Bridge script in CODESYS.';

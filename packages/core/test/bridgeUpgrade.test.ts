@@ -120,7 +120,9 @@ describe('Bridge version detection, atomic upgrade, rollback, and legacy workspa
     expect(inspectBridgeStatus(ws).deployedComplete).toBe(false);
     expect(upgradeCodesysBridge(ws, {heartbeat:legacy}).reloadRequired).toBe(true);
     expect(inspectBridgeStatus(ws).state).toBe('restart_required');
-    expect(inspectBridgeStatus(ws, {heartbeat:{...legacy, onlineAccess:null}}).state).toBe('up_to_date');
+    expect(inspectBridgeStatus(ws, {heartbeat:{...legacy, onlineAccess:null}}).state).toBe('restart_required');
+    const current={...legacy,onlineAccess:null,capabilities:[...legacy.capabilities!,'communication_info_v1']};
+    expect(inspectBridgeStatus(ws, {heartbeat:current}).state).toBe('up_to_date');
   });
 
   it('first-time Bridge deployment transitions from not_deployed -> deployed_offline and verifies files', () => {
@@ -224,6 +226,7 @@ describe('Bridge version detection, atomic upgrade, rollback, and legacy workspa
     // Once CODESYS reloads and reports the matching version -> up_to_date
     const reloadedHb = writeHeartbeat(ws, {
       agentVersion: upgradeRes.deployedVersion,
+      capabilities:['sync_v1','write_guard','communication_info_v1'],
       protocolVersion: 1,
       writeCompatible: true,
       plcOnline: false,
