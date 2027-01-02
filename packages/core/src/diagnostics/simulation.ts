@@ -386,7 +386,7 @@ async function connectWatch(workspace: string) {
       SELECTION_CANCELLED: 'Watch access declined in CODESYS.',
       PROJECT_CHANGED: 'The current project has changed. Check the saved project.',
       SIMULATION_REQUIRED: 'Use the interactive Bridge for this target and verify its capabilities.',
-      LOCAL_APPROVAL_REQUIRED: 'Request read access and confirm the target in CODESYS.',
+      LOCAL_APPROVAL_REQUIRED: 'Check the application login and reload the updated Bridge.',
       ONLINE_TARGET_CHANGED: 'The target changed. Reload the Bridge and check the active device.',
       LOGIN_NOT_UNIQUE: 'Live Watch needs exactly one logged-in application.',
       PROGRAM_NOT_RUNNING_OR_STALE: 'The target must be in RUN and match the saved application.',
