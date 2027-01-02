@@ -14,7 +14,7 @@ import {
 async function chooseFolder(label: string): Promise<string | undefined> {
   const picked = await vscode.window.showOpenDialog({
     canSelectFolders: true, canSelectFiles: false, canSelectMany: false,
-    defaultUri: vscode.Uri.file(os.homedir()), openLabel: label,
+    defaultUri: vscode.Uri.file(os.homedir()), title: label, openLabel: label,
   });
   return picked?.[0]?.fsPath;
 }
@@ -126,6 +126,15 @@ export async function getStarted(context: vscode.ExtensionContext, mode?: StartM
   const source = picked[0].fsPath;
   let root = current;
   if (!root) {
+    const next = tr('Choose parent folder');
+    const proceed = await vscode.window.showInformationMessage(
+      tr('Create a separate workspace?'),
+      { modal: true, detail: [
+        path.basename(source),
+        tr('The original stays unchanged. You will edit a copy in a new workspace.'),
+        tr('Next, choose a parent folder accessible from Windows. You can name the workspace before it is created.'),
+      ].join('\n\n') }, next);
+    if (proceed !== next) return;
     const parent = await chooseFolder(tr('Choose parent folder visible to Windows'));
     if (!parent) return;
     const stem = path.parse(source).name + '-workspace';
@@ -155,8 +164,13 @@ export async function getStarted(context: vscode.ExtensionContext, mode?: StartM
     windowsRoot = input.trim();
   }
   const accepted = await vscode.window.showInformationMessage(
-    tr('Create an independent copy in ') + root + '?',
-    { modal: true, detail: tr('Save and close the original first. Copies only the selected file, not external devices, dependencies or libraries. All future saves target the working copy.') },
+    tr('Create working copy?'),
+    { modal: true, detail: [
+      tr('Workspace to reopen in VS Code') + '\n' + root,
+      tr('Working copy in CODESYS') + '\n' + path.win32.join(windowsRoot, 'project', path.basename(source)),
+      tr('Save and close the original first. Copies only the selected file, not external devices, dependencies or libraries. All future saves target the working copy.'),
+      current ? '' : tr('If VS Code asks, trust this folder only if you trust its contents. Restricted Mode pauses the extension. You can review Workspace Trust later.'),
+    ].filter(Boolean).join('\n\n') },
     tr('Create and open in CODESYS'),tr('Create Workspace'));
   if (!accepted) return;
   const destination = root;

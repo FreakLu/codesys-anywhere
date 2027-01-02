@@ -2082,7 +2082,15 @@ export function activate(context: vscode.ExtensionContext): void {
   const requested = context.globalState.get<number>(once);
   if (requested && isWorkspaceConfigured()) {
     void context.globalState.update(once,undefined).then(() => {
+      // Trust review can outlast automatic startup. Leave a deliberate way to resume.
       if (Date.now() - requested < 120000) return vscode.commands.executeCommand('codesysAnywhere.connect');
+      const open = tr('Open CODESYS project');
+      void vscode.window.showInformationMessage(
+        tr('Workspace ready. Open the working copy in CODESYS to load ST files.'), open
+      ).then(choice => {
+        if (choice === open && vscode.workspace.isTrusted && once === 'openOnce:' + getWorkspaceRoot())
+          void vscode.commands.executeCommand('codesysAnywhere.connect');
+      });
     });
   }
 }

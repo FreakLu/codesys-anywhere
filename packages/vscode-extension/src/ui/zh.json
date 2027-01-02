@@ -1,4 +1,13 @@
 {
+  "Workspace ready. Open the working copy in CODESYS to load ST files.": "工作区已就绪。打开 CODESYS 工程副本即可加载 ST 文件。",
+  "Choose parent folder": "选择父文件夹",
+  "Create a separate workspace?": "要为工程创建独立工作区吗？",
+  "The original stays unchanged. You will edit a copy in a new workspace.": "新工作区将使用工程副本，原文件保持不变。",
+  "Next, choose a parent folder accessible from Windows. You can name the workspace before it is created.": "下一步请选择 Windows 可访问的父文件夹。随后会在里面新建工作区，你可以先修改工作区名称。",
+  "Create working copy?": "确认创建工程副本？",
+  "Workspace to reopen in VS Code": "以后在 VS Code 中打开这个工作区文件夹",
+  "Working copy in CODESYS": "在 CODESYS 中打开这个工程副本",
+  "If VS Code asks, trust this folder only if you trust its contents. Restricted Mode pauses the extension. You can review Workspace Trust later.": "如果 VS Code 询问是否信任，请先确认文件夹内容可信。受限模式下插件会暂停，之后可通过「管理工作区信任」调整。",
   "Communication details": "通信详情",
   "Communication": "通信",
   "Read-only IDE snapshot. Scan records may be stale and do not confirm a live connection.": "仅显示 IDE 只读快照。扫描记录可能过期，不能据此判断设备在线。",
