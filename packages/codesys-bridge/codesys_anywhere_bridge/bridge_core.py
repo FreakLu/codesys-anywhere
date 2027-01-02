@@ -40,6 +40,7 @@ BRIDGE_CAPABILITIES = (
     "project_tree_v1",
     "library_details",
     "plc_probe",
+    "communication_info_v1",
     "write_guard",
 )
 
@@ -638,6 +639,10 @@ class CodesysBridge(object):
             self.write_heartbeat()
         return processed
 
+    def _communication_info(self, params):
+        from .communication import communication_info
+        return communication_info(self, params)
+
     def dispatch_request(self, req):
         req_id = req.get("id", "unknown")
         action = str(req.get("action", "")).strip()
@@ -653,6 +658,7 @@ class CodesysBridge(object):
             }
 
         handlers = {
+            "communication_info": self._communication_info,
             "ping": self._handle_ping,
             "get_status": self._handle_get_status,
             "open_project": self._handle_open_project,

@@ -182,7 +182,7 @@ function requiredBridgeFiles(version?: string): string[] {
   // Keep older, independently usable deployments on their original file contract.
   const required: string[] = [...REQUIRED_BRIDGE_FILES];
   if (version === '0.9.0') {
-    for (const module of ['online_access', 'simulation_session', 'sp15_reader', 'resident', 'read_grant',
+    for (const module of ['communication', 'online_access', 'simulation_session', 'sp15_reader', 'resident', 'read_grant',
       'simulation', 'watch_symbols', 'watch_picker', 'capture']) {
       required.push('codesys_anywhere_bridge/' + module + '.py');
     }

@@ -52,6 +52,43 @@ class AccessTest(unittest.TestCase):
         self.service = access.OnlineAccess(self.agent, {})
         self.agent.online_access = self.service
 
+    def info(self, **params):
+        return self.agent.dispatch_request(dict(action="communication_info", params=params))
+
+    def test_read_ide_route_and_cache_without_session_or_network(self):
+        self.agent.online_access = None
+        self.agent.online.create_online_application.reset_mock()  # exclude fixture setup
+        self.device.get_device_communication_settings = lambda: NS(
+            device_name="PLC-A", TrackingMode=0, scanned_ip_address_and_port="192.0.2.1:11740")
+        gateway = NS(guid=self.device.get_gateway(), name="Same name",
+                     gateway_driver=NS(name="TCP/IP", gateway_parameters=[
+                         NS(id=7, name="IP-Address"), NS(id=9, name="Port"), NS(id=10, name="Password")]),
+                     config_params={7:"localhost", 9:1217, 10:"private-secret"},
+                     perform_network_scan=Mock(), get_cached_network_scan_result=lambda: [
+                         NS(address=[1, 2], device_name="PLC-A"), NS(address=[1, 3], device_name="PLC-A")])
+        self.agent.online.gateways = [NS(name=gateway.name, guid="other"), gateway]
+        report = self.info()["data"]
+        self.assertFalse(report["verifiedOnline"])
+        self.assertEqual(report["gateway"]["port"], 1217)
+        self.assertEqual(report["gateway"]["host"], "localhost")
+        self.assertEqual(report["lastScan"]["endpoint"], "192.0.2.1:11740")
+        self.assertEqual([r["address"] for r in report["gateway"]["cache"]["devices"]], ["1.2", "1.3"])
+        self.assertNotIn("private-secret", str(report))
+        gateway.perform_network_scan.assert_not_called()
+        self.agent.online.create_online_application.assert_not_called()
+        self.agent.online.gateways.append(gateway)
+        self.assertEqual(self.info()["data"]["gateway"], dict(status="ambiguous"))
+        self.assertEqual(self.info(address="new")["code"], "INVALID_REQUEST")
+
+    def test_route_changes_and_optional_api_absence(self):
+        self.assertEqual(self.info()["data"]["gateway"]["status"], "unavailable")
+        self.device.get_address = Mock(side_effect=["00AF", "00BF"])
+        self.assertEqual(self.info()["code"], "ONLINE_TARGET_CHANGED")
+        self.device.get_simulation_mode = lambda: True
+        self.assertNotIn("gateway", self.info()["data"])
+        self.project.dirty = True
+        self.assertEqual(self.info()["code"], "SAVE_PROJECT_FIRST")
+
     def attach(self):
         self.apps.append(NS(IsLoggedIn=True, ApplicationGuid="app", ApplicationSessionId=7))
         self.handle.is_logged_in = True
