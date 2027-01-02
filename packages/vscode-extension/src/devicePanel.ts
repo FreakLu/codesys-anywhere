@@ -18,7 +18,9 @@ const issues:Record<string,string>={
   GATEWAY_CHANGED:'Gateway changed. Refresh and scan again.',
   SCAN_TOO_LARGE:'Too many devices. Use the CODESYS device editor.',
   ROUTE_READBACK_FAILED:'Path could not be verified. Check the working copy before saving.',
-  DEVICE_EDITOR_FAILED:'CODESYS could not complete the operation. Check the gateway and any open IDE dialogs.',
+  SCAN_CHECK_FAILED:'Could not read the gateway cache. Refresh and scan again.',
+  DEVICE_PATH_SET_FAILED:'CODESYS rejected the path. Refresh and check the working copy.',
+  DEVICE_EDITOR_FAILED:'The Bridge device operation failed. Update Bridge and refresh. See the output log for the operation and code.',
   DEVICE_AUTH_FAILED:'Device authentication failed. Check the CODESYS login window.',
   DEVICE_NOT_ACTIVE:'This device does not own the active application. Select its application in CODESYS first.',
 };
@@ -33,7 +35,10 @@ export function openDevicePanel(root:string,engine:ThreeWaySyncEngine,access:Onl
   const panel=vscode.window.createWebviewPanel('codesysAnywhere.communication',tr('Communication details'),
     vscode.ViewColumn.Active,{enableScripts:true,localResourceRoots:[]});
   let closed=false,busy=false,listing:DeviceListing|undefined,scan:DeviceDiscovery|undefined;
-  let listedAt=0, scannedAt=0;
+  let listedAt=0, scannedAt=0, pathFailed=false;
+  // A gateway reply is short-lived evidence, never inferred from saved settings.
+  let response:{gateway:string;pid:number;address?:string}|undefined;
+  const freshReply=()=>!!response && Date.now()>=scannedAt && Date.now()-scannedAt<115000;
   // Leave a small margin before the Bridge consumes its 120 s ticket.
   const recent=()=>!!scan?.devices.length && Date.now()>=scannedAt && Date.now()-scannedAt<115000;
   let report:CommunicationInfo|undefined, gateway='',details='',result='',notice='';
@@ -50,10 +55,11 @@ export function openDevicePanel(root:string,engine:ThreeWaySyncEngine,access:Onl
     const dirty=hb.projectDirty!==false;
     const compatible=hb.capabilities?.includes('editor_session_v1');
     const ready=compatible && !dirty && a?.target==='device' && a.state==='offline' && hb.plcOnline===false
-      && raw?.issue!=='CREDENTIAL_CLEAR_FAILED' && raw?.issue!=='DEVICE_PATH_INACTIVE';
-    const state=applicationState(a?.state || (hb.plcOnline===true?'online':hb.plcOnline===false?'offline':undefined));
+      && !pathFailed && (!raw?.issue || raw.issue==='APPROVAL_NOT_SAVED') && !hb.onlineIssue;
+    const state=applicationState(a?.state || (hb.plcOnline===true?'online':
+      hb.plcOnline===false && raw?.issue!=='ONLINE_STATE_UNKNOWN'?'offline':undefined));
     const issue=raw?.issue || hb.onlineIssue;
-    const hint=dirty ? 'Save the working copy first. If CODESYS asks to upgrade the file format, review the prompt there.'
+    const hint=pathFailed ? issues.ROUTE_READBACK_FAILED : dirty ? 'Save the working copy first. If CODESYS asks to upgrade the file format, review the prompt there.'
       : !compatible ? onlineIssueHint('ONLINE_BRIDGE_UPDATE_REQUIRED')
       : issue==='DEVICE_ROUTE_UNVERIFIED' && hb.plcOnline===true ? 'The IDE has an application login. Its route is unverified. Log out in CODESYS before selecting a controller.'
       : issue==='DEVICE_ROUTE_UNVERIFIED' && hb.plcOnline===false ? 'Scan the gateway and confirm the controller, even if the address is already shown.'
@@ -80,7 +86,21 @@ export function openDevicePanel(root:string,engine:ThreeWaySyncEngine,access:Onl
         ' data-host="'+esc(g.host??'—')+'" data-port="'+esc(g.port??'—')+'" data-driver="'+esc(g.driver??'—')+'">'+
         esc(g.name||g.guid)+'</option>').join('');
       const offline=beat?.plcOnline===false && beat.projectDirty===false;
-      const tracked=activeRoute && activeRoute.tracking!=='Dummy' && !!activeRoute.address;
+      const matched=!pathFailed && !!beat?.projectOpen && engine.sameProject(engine.getConfig().projectFile,beat.openProjectPath)
+        && activeRoute?.gatewayGuid===listing.current && !!activeRoute?.address;
+      const online=matched && beat?.plcOnline===true && beat.onlineAccess && 'target' in beat.onlineAccess
+        && beat.onlineAccess.target==='device' && ['run','stop','online'].includes(beat.onlineAccess.state);
+      const confirmed=!!(matched && beat?.onlineAccess && 'target' in beat.onlineAccess
+        && beat.onlineAccess.target==='device' && beat.onlineAccess.state==='offline' && !beat.onlineAccess.issue);
+      const replied=beat && freshReply() && response?.pid===beat.pid ? response : undefined;
+      const selected=!!(matched && replied?.address && replied.gateway===listing.current &&
+        replied.address===activeRoute?.address && !beat?.onlineAccess?.issue);
+      const bound=activeRoute?.tracking==='Dummy' && (confirmed || selected);
+      const verified=!!online || selected || bound;
+      const liveGateway=online || bound ? listing.current : replied?.gateway;
+      const pathLabel=online?'Application online':bound?'Selected by scan · IDE not tracking':
+        selected?'Path verified':activeRoute?.tracking==='Dummy'?'Saved address · Scan to confirm':
+        !activeRoute?.address?'No active path':beat?.plcOnline===false?'Path configured · Application offline':'Unavailable';
       const controller=activeRoute?.configuredName || activeRoute?.device || listing.label;
       const node=(kind:string,path:string,title:string,body:string,lit=false)=>
         '<div class="node '+kind+'"><svg viewBox="0 0 48 40" aria-hidden="true"><path d="'+path+'"/></svg>'+
@@ -98,13 +118,11 @@ export function openDevicePanel(root:string,engine:ThreeWaySyncEngine,access:Onl
         '<div class="route">'+node('pc','M6 29V5H42V29ZM2 34H46M18 29V34M30 29V34','VS Code',
           '<span>'+esc('CODESYS '+(beat?.codesysVersion||''))+'</span>',!!beat)+
         node('hub','M10 4H38V36H10ZM15 10H33V18H15ZM15 24H20M15 29H20M28 24V30M32 24V30',tr('Gateway'),
-          '<select id="gateway" data-current="' +esc(listing.current)+'" aria-label="'+tr('Gateway')+'"><option value="">'+tr('Choose a gateway')+'</option>'+opts+
-          '</select><span id="endpoint"></span>')+
+          '<select id="gateway" data-replied="'+esc(liveGateway||'')+'" data-current="' +esc(listing.current)+'" aria-label="'+tr('Gateway')+'"><option value="">'+tr('Choose a gateway')+'</option>'+opts+
+          '</select><span id="endpoint"></span>',!!liveGateway && liveGateway===gateway)+
         node('plc','M3 6H45V34H3ZM23 6V34M30 6V34M37 6V34M8 12H18V20H8ZM8 26H12M16 26H19',
-          controller||tr('Device'),'<code>'+esc(activeRoute?.address||tr('No active path'))+'</code><span>'+
-          tr(beat?.plcOnline===true?'Application online':!tracked?'No active path':
-            beat?.plcOnline===false?'Path configured · Application offline':'Unavailable')+'</span>',
-          beat?.plcOnline===true)+'</div>'+
+          controller||tr('Device'),(activeRoute?.address?'<code>'+esc(activeRoute.address)+'</code>':'')+
+          '<span>'+tr(pathLabel)+'</span>',verified)+'</div>'+
         '<aside id="addGateway" hidden tabindex="-1"><h2>'+tr('Add new gateway')+' · CODESYS</h2><p>'+
         tr('In CODESYS choose Gateway → Add new gateway, enter the gateway host and port, then refresh this list. For a local gateway select localhost.')+'</p></aside>'+
         '<aside id="gateways" hidden tabindex="-1"><h2>'+tr('Manage gateways')+'</h2>'+
@@ -121,7 +139,8 @@ export function openDevicePanel(root:string,engine:ThreeWaySyncEngine,access:Onl
   async function load(){
     listing=undefined; scan=undefined; report=undefined; details=result=notice=gateway='';
     const beat=engine.transport.getHeartbeat(5000);
-    if(beat?.capabilities?.includes('device_editor_v1')){
+    if(!beat)throw new OnlineAccessError('BRIDGE_OFFLINE');
+    if(beat.capabilities?.includes('device_editor_v1')){
       try{
         const next=await deviceGateways(root);
         if(device && device!==next.device)throw new OnlineAccessError('DEVICE_NOT_ACTIVE');
@@ -160,6 +179,7 @@ export function openDevicePanel(root:string,engine:ThreeWaySyncEngine,access:Onl
       if(msg.action==='refresh'){
         progress('Reading communication settings…');
         await load();
+        pathFailed=false;
         status=tr('Read at')+' · '+new Date().toLocaleString();
       }else if(listing && msg.action==='save'){
         const ok=tr('Save working copy');
@@ -182,7 +202,7 @@ export function openDevicePanel(root:string,engine:ThreeWaySyncEngine,access:Onl
       }else if(listing && msg.action==='scan'){
         const id=msg.gateway;
         if(!id || !listing.gateways.some(g=>g.guid===id))throw new OnlineAccessError('GATEWAY_CHANGED');
-        gateway=id;scan=undefined;result='';
+        gateway=id;scan=undefined;result='';response=undefined;
         progress('Scanning the selected gateway…');
         // Consume the listing ticket once. The Bridge revalidates it before scanning.
         const fresh=Date.now()-listedAt<90000 ? listing : await deviceGateways(root);
@@ -192,6 +212,8 @@ export function openDevicePanel(root:string,engine:ThreeWaySyncEngine,access:Onl
         ensure();
         scan=await scanDevices(root,fresh,id);
         scannedAt=Date.now();
+        const beat=engine.transport.getHeartbeat(5000);
+        if(beat)response={gateway:id,pid:beat.pid};
         const timing=(scan.scanMs===undefined?'':tr('Gateway scan')+' '+scan.scanMs+' ms · ')+
           tr('Total wait')+' '+Math.max(0,scannedAt-started)+' ms';
         openScan=!!scan.devices.length;
@@ -215,18 +237,25 @@ export function openDevicePanel(root:string,engine:ThreeWaySyncEngine,access:Onl
         if(!selected?.selectable || !Number.isInteger(index))throw new OnlineAccessError('SCAN_CHANGED');
         ensure();
         progress('Checking the selected path…');
-        await setDevicePath(root,gateway,scan,index);
-        scan=undefined;result='';
+        const expectedGateway=gateway, expectedDevice=listing.device;
+        const applied=await setDevicePath(root,expectedGateway,scan,index);
         await load();
-        if(report?.target==='device' && (report.tracking==='Dummy' || report.address!==selected.address ||
-          report.gatewayGuid!==gateway))throw new OnlineAccessError('DEVICE_PATH_INACTIVE');
+        if(listing?.device!==expectedDevice || listing.current!==expectedGateway || report?.target!=='device'
+          || report.address!==selected.address || report.gatewayGuid!==expectedGateway)
+          throw new OnlineAccessError('ROUTE_READBACK_FAILED');
+        if(report.tracking==='Dummy' && (!applied?.scanBound || !selected.name || report.configuredName!==selected.name))
+          throw new OnlineAccessError('DEVICE_PATH_INACTIVE');
+        pathFailed=false;
+        if(response?.gateway===expectedGateway && selected.address)response.address=selected.address;
         record('apply · ROUTE_READBACK_OK');
         status=engine.transport.getHeartbeat(5000)?.projectDirty
-          ?tr('Device selected. Save the working copy before login.'):tr('Path verified. Log in to open the application session.');
+          ?tr('Device selected. Save the working copy before login.')
+          :applied?.scanBound?tr('Controller confirmed by scan. Log in within two minutes.'):tr('Path verified. Log in to open the application session.');
       }else if(listing && msg.action==='watch'){
         await vscode.commands.executeCommand('codesysAnywhere.liveWatch');
       }else if(listing && (msg.action==='login'||msg.action==='logout'||msg.action==='authenticate'||msg.action==='native')){
         progress('Reading communication settings…');
+        if(pathFailed && msg.action!=='logout')throw new OnlineAccessError('ROUTE_READBACK_FAILED');
         if(msg.gateway!==listing.current)throw new OnlineAccessError('GATEWAY_CHANGED');
         listedAt=0;scan=undefined;result='';
         const fresh=await deviceGateways(root);
@@ -240,12 +269,14 @@ export function openDevicePanel(root:string,engine:ThreeWaySyncEngine,access:Onl
       status=errorHint(err);
       const code=err instanceof OnlineAccessError && /^[A-Z0-9_]{1,64}$/.test(err.code)?err.code:'COMMUNICATION_UNAVAILABLE';
       record(msg.action+' · '+code);
+      if(msg.action==='apply')pathFailed=true;
       if(msg.action==='apply' || msg.action==='reselect'){result='';scan=undefined;}
     }finally{
       busy=false;
       if(!closed && msg.action!=='refresh')activity('');
       if(current()){
         render(status,openScan);
+        bridgeLost=!engine.transport.getHeartbeat(5000);
         lastSession=sessionKey();
       }
     }
@@ -256,12 +287,21 @@ export function openDevicePanel(root:string,engine:ThreeWaySyncEngine,access:Onl
     const raw=hb?.onlineAccess;
     const a=raw && 'target' in raw ? raw : undefined;
     return JSON.stringify([!!hb,hb?.pid,hb?.projectSaveStamp,hb?.projectDirty,hb?.onlineIssue,hb?.plcOnline,
-      a?.editorOwned,a?.state,a?.readable,raw?.issue]);
+      a?.editorOwned,a?.state,a?.readable,raw?.issue,freshReply()]);
   }
-  let lastSession='';
+  let lastSession='',bridgeLost=false;
   const poll=setInterval(()=>{
-    if(!current() || !listing || busy || !panel.visible)return;
+    if(!current() || busy || !panel.visible)return;
     const hb=engine.transport.getHeartbeat(5000);
+    if(!hb){
+      bridgeLost=true;
+      response=undefined;
+    }else if(bridgeLost && hb.projectOpen){
+      bridgeLost=false;
+      void handle({action:'refresh'}); // passive only, never replay a user action
+      return;
+    }
+    if(!listing)return;
     if(scan && (!recent() || !hb || hb.projectDirty!==false || hb.plcOnline!==false)){
       scan=undefined;result='';
       render(tr('Selection expired. Refresh and scan again.'));

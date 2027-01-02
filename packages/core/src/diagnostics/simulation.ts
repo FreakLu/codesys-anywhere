@@ -220,6 +220,7 @@ const onlineHints:Record<string,string> = {
   PROMPT_UNAVAILABLE: 'Device sign-in is unavailable. Use the CODESYS login window.',
   PROMPT_CANCELLED: 'Device sign-in cancelled.',
   PROMPT_EXPIRED: 'Device sign-in expired. Log in again.',
+  ONLINE_STATE_UNKNOWN: 'Application status is unknown. Update Bridge and refresh the device page.',
   DEVICE_PATH_INACTIVE: 'The IDE still reports an untracked path. Activate the device in CODESYS and refresh.',
   DEVICE_LOGIN_FAILED: 'Device login failed. Check the credentials, device permissions and application in CODESYS.',
   ONLINE_LOGIN_FAILED: 'CODESYS did not establish an application session. Check the device login and installed program.',

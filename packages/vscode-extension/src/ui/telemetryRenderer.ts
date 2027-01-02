@@ -234,13 +234,14 @@ function project(snap:TelemetryViewSnapshot) {
     : !interactive ? tr(onlineIssueHint('ONLINE_BRIDGE_UPDATE_REQUIRED'))
     : h?.projectDirty!==false ? tr('Save the working copy first.')
     : access?.state==='offline' ? tr('Log in without download') : tr('Manage the current application session');
+  const canSignIn = useAccess && interactive && access?.issue!=='SELECTION_EXPIRED';
   const deviceButton = externalLogin
     ? control('communicationInfo','route','Online',tr('Application logged in outside VS Code.'),working)
     : access?.editorOwned
       ? control('onlineAccess','leave','Log out',tr('Log out'),working || h?.projectDirty!==false,false,'logout')
-      : control(useAccess && interactive ? 'onlineAccess' : 'communicationInfo','next','Log in',
+      : control(canSignIn ? 'onlineAccess' : 'communicationInfo','next','Log in',
         useAccess ? accessLabel : tr('Open communication settings to prepare login.'),
-        working || !!(useAccess && interactive && (h?.projectDirty!==false || h.plcOnline!==false)),false,useAccess && interactive?'login':'');
+        working || !!(useAccess && interactive && (h?.projectDirty!==false || h.plcOnline!==false)),false,canSignIn?'login':'');
   const targetLabel = access?.target==='device' ? 'PLC' : tr('Simulation');
   const buildInfo = tr('Last build')+' · '+translateStatus(build.label);
   const checkOnly = !ideIssue && h?.writeCompatible===false && h.plcOnline===false &&

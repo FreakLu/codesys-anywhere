@@ -95,7 +95,7 @@ it('MCP prompts on the IDE desktop and exchanges only opaque IDs, never credenti
       params:{name:'codesys_online_login_prompt',arguments:args}});
     return JSON.parse(res.result.content[0].text);
   };
-  let ready=false;
+  let ready=false,editor=false;
   const timer=setInterval(()=>{
     for(const file of fs.readdirSync(transport.requestsDir).filter(f=>f.startsWith('req-'))){
       const request=path.join(transport.requestsDir,file);
@@ -105,7 +105,7 @@ it('MCP prompts on the IDE desktop and exchanges only opaque IDs, never credenti
       const status={target:'device',label:'fixture',approved:true,pending:false,programMatches:false,
         editorOwned:false,owned:false,readable:false,state:'offline'};
       const data=params.mode==='status'?{...status,ticket}:params.mode==='cancel'?{cancelled:true}:
-        ready?{...status,state:'run',lease,owned:true,readable:true,programMatches:true,extra:'private'}:
+        ready && params.mode==='finish'?{...status,state:'run',lease,owned:true,editorOwned:editor,readable:true,programMatches:true,extra:'private'}:
         {waiting:true,prompt,label:'fixture',pipe:'f'.repeat(32)};
       fs.writeFileSync(path.join(transport.responsesDir,'res-'+id+'.json'),JSON.stringify({id,ok:true,data}));
     }
@@ -125,6 +125,11 @@ it('MCP prompts on the IDE desktop and exchanges only opaque IDs, never credenti
     await expect(promptEditorSession(ws,'login',()=>true,async()=>{throw Error('private');}))
       .rejects.toThrow('PROMPT_UNAVAILABLE');
     expect(sent.at(-1)).toEqual({mode:'cancel',prompt});
+    // A Mac client must use the Windows IDE terminal, never an editor pipe over a share.
+    ready=editor=true;
+    await expect(promptEditorSession(ws,'login',()=>true)).resolves.toMatchObject({waiting:false,editorOwned:true,lease});
+    expect(sent.slice(-3)).toEqual([{mode:'status'},{mode:'prompt',operation:'login',ticket,channel:'terminal'},
+      {mode:'finish',prompt}]);
     expect(JSON.stringify(sent)).not.toContain('private');
   }finally{ clearInterval(timer); }
 });

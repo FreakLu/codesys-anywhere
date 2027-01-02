@@ -193,7 +193,10 @@ it('keeps switch, build, login and debug controls next to read-only communicatio
 });
 
 it('reopens the same unconsumed device scan after cancellation without scanning or applying again',async()=>{
-  const post=vi.fn(), apply=vi.fn(), manage=vi.fn(), prompt=vi.fn();
+  const post=vi.fn(), apply=vi.fn(async()=>({scanBound:true})), manage=vi.fn(), prompt=vi.fn();
+  let connected=false, issue='DEVICE_ROUTE_UNVERIFIED', address='00F7';
+  const routes=vi.fn(async()=>({target:'device',device:'Device',gatewayGuid:'gw',address,
+    configuredName:'PLC',tracking:'Dummy',gateway:{status:'configured'},lastScan:{}}));
   const scan=vi.fn(async()=>({ticket:'scan',scanMs:4321,devices:[{name:'PLC',address:'00F7',selectable:true}]}));
   let receive!:(msg:unknown)=>Promise<void>, dispose:(()=>void)|undefined;
   const panel={visible:true,onDidDispose:(fn:()=>void)=>{dispose=fn;},
@@ -204,17 +207,25 @@ it('reopens the same unconsumed device scan after cancellation without scanning 
   vi.doMock('@codesys-anywhere/core',async()=>({
     ...await vi.importActual<typeof import('@codesys-anywhere/core')>('@codesys-anywhere/core'),
     deviceGateways:async()=>({device:'device',current:'gw',gateways:[{guid:'gw',name:'Gateway'}]}),
-    communicationInfo:async()=>({target:'simulation'}),scanDevices:scan,setDevicePath:apply,
+    communicationInfo:routes,scanDevices:scan,setDevicePath:apply,
   }));
   try{
     const {openDevicePanel}=await import('../src/devicePanel');
-    const engine={transport:{getHeartbeat:()=>({...heartbeat,capabilities:['device_editor_v1','editor_session_v1'],
-        onlineAccess:{target:'device',state:'offline',approved:false,owned:false,readable:false}})},
+    const engine={transport:{getHeartbeat:()=>connected?{...heartbeat,pid:7,capabilities:['device_editor_v1','editor_session_v1'],
+        onlineAccess:issue?{issue,readable:false}:{target:'device',state:'offline',approved:false,owned:false,readable:false}}:null},
       sameProject:()=>true,getConfig:()=>config};
     openDevicePanel('/workspace',engine as never,{manage} as never,()=>true,'nonce',undefined,()=>{});
     await receive({action:'refresh'});
+    expect(post.mock.lastCall?.[0].status).toContain('BRIDGE_OFFLINE');
+    connected=true;
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(routes).toHaveBeenCalledTimes(1);
+    expect(post.mock.lastCall?.[0].html).toContain('00F7');
+    expect(post.mock.lastCall?.[0].html).not.toContain('No active path');
+    expect(post.mock.lastCall?.[0].html.match(/class="live"/g)).toHaveLength(1);
     expect(scan).not.toHaveBeenCalled();
     await receive({action:'scan',gateway:'gw'});
+    expect(post.mock.lastCall?.[0].html.match(/class="live"/g)).toHaveLength(2);
     expect(post.mock.lastCall?.[0].html).toContain('4321 ms');
     // Closing the native HTML picker sends no message. Reopen without rescanning.
     await receive({action:'reselect',gateway:'gw'});
@@ -225,11 +236,15 @@ it('reopens the same unconsumed device scan after cancellation without scanning 
     expect(scan).toHaveBeenCalledTimes(1);
     expect(apply).not.toHaveBeenCalled();
     await receive({action:'scan',gateway:'gw'});
+    issue='';
     await receive({action:'apply',gateway:'gw',index:0});
     expect(apply).toHaveBeenCalledTimes(1);
     expect(prompt).not.toHaveBeenCalled();
     expect(manage).not.toHaveBeenCalled();
     const html=post.mock.lastCall?.[0].html;
+    expect(html.match(/class="live"/g)).toHaveLength(3);
+    expect(html).toContain('Selected by scan');
+    expect(html).not.toContain('Application online');
     expect(html).toContain('data-action="login"');
     expect(html).not.toMatch(/data-action="login"[^>]*disabled|Read access|Request read access/);
     await receive({action:'login',gateway:'gw'});
@@ -238,6 +253,16 @@ it('reopens the same unconsumed device scan after cancellation without scanning 
     expect(post.mock.lastCall?.[0].html).not.toMatch(/data-action="login"[^>]*disabled/);
     expect(post.mock.lastCall?.[0].html).toMatch(/data-action="watch"[^>]*disabled/);
     expect(scan).toHaveBeenCalledTimes(2);
+    issue='SELECTION_EXPIRED';
+    await vi.advanceTimersByTimeAsync(121000);
+    expect(post.mock.lastCall?.[0].html.match(/class="live"/g)).toHaveLength(1);
+    expect(post.mock.lastCall?.[0].html).toMatch(/data-action="login"[^>]*disabled/);
+    await receive({action:'scan',gateway:'gw'});
+    address='00FF';
+    await receive({action:'apply',gateway:'gw',index:0});
+    expect(post.mock.lastCall?.[0].status).toContain('ROUTE_READBACK_FAILED');
+    expect(post.mock.lastCall?.[0].html).toMatch(/data-action="login"[^>]*disabled/);
+    expect(manage).toHaveBeenCalledTimes(1);
   }finally{
     dispose?.();
     vi.useRealTimers();

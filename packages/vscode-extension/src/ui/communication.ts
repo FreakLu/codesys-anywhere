@@ -137,7 +137,13 @@ export function communicationPage(nonce:string) {
         b.disabled=different || b.dataset.original==='true';
       });
       const target=main.querySelector('.plc');
-      if(target)target.classList.toggle('inactive',different);
+      if(target){
+        target.classList.toggle('inactive',different);
+        const lamp=target.querySelector('strong');
+        if(!lamp.dataset.live)lamp.dataset.live=String(lamp.classList.contains('live'));
+        lamp.classList.toggle('live',!different && lamp.dataset.live==='true');
+      }
+      main.querySelector('.hub strong').classList.toggle('live',!!gateway().value && gateway().value===gateway().dataset.replied);
       document.getElementById('endpoint').textContent=[g.driver,g.host,g.port].filter(Boolean).join(' · ');
     }
     document.addEventListener('click',e=>{

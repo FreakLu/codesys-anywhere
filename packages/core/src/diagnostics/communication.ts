@@ -131,7 +131,9 @@ export async function scanDevices(workspace:string, listing:DeviceListing, gatew
 
 export async function setDevicePath(workspace:string,gateway:string, scan:DeviceDiscovery,index:number) {
   requireField(Number.isInteger(index) && scan.devices[index]?.selectable);
-  const d=await editorCall<{address:string;gateway:string;reload:boolean}>(workspace,
+  const d=await editorCall<{address:string;gateway:string;reload:boolean;scanBound?:boolean}>(workspace,
     {mode:'apply',ticket:scan.ticket,index});
   requireField(d.gateway===gateway && d.address===scan.devices[index].address && d.reload===true);
+  requireField(d.scanBound===undefined || typeof d.scanBound==='boolean');
+  return {scanBound:d.scanBound===true};
 }
