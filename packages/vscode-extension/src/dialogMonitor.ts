@@ -1,12 +1,13 @@
+import {readDialog,requestDialogChoice,subscribeDialogs,type DialogChoice,type DialogBinding,type DialogView} from '@codesys-anywhere/core';
 import {spawn, type ChildProcessWithoutNullStreams} from 'node:child_process';
 import {readFileSync} from 'node:fs';
 import {release} from 'node:os';
 import {join} from 'node:path';
 import {createInterface} from 'node:readline';
 
-export type DialogKind='about'|'version'|'blocked';
-export type DialogAction='open'|'back'|'dismiss';
-export type DialogSnapshot={kind:DialogKind; key:string};
+export type DialogKind='about'|'version'|'blocked'|'simple';
+export type DialogAction=DialogChoice;
+export type DialogSnapshot={kind:DialogKind; key:string; view?:DialogView};
 
 export function parseDialog(line:string):DialogSnapshot|undefined {
   if(line==='none') return;
@@ -17,7 +18,8 @@ export function parseDialog(line:string):DialogSnapshot|undefined {
 
 export function allowed(current:DialogSnapshot|undefined,original:DialogSnapshot,action:DialogAction) {
   return current===original && (current.kind==='about' ? action==='open'||action==='dismiss'
-    : current.kind==='version' && action==='back');
+    : current.kind==='version' ? action==='back'
+    : current.kind==='simple' && /^pick[0-5]$/.test(action) && !!current.view?.buttons[Number(action.slice(4))]);
 }
 
 type Target={pid:number;project:string};
@@ -27,6 +29,10 @@ type Pending={timer:ReturnType<typeof setTimeout>;action?:DialogAction;done?:(ok
 // The worker is bound to one trusted local IDE. A missed heartbeat never
 // selects a new process. Only a new matched Bridge sample can do that.
 export class DialogMonitor {
+  private binding?:DialogBinding;
+  private sending=false;
+  private lastLease=0;
+  private lastSeen=0;
   private child?:ChildProcessWithoutNullStreams;
   private pending?:Pending;
   private target?:Target;
@@ -47,7 +53,7 @@ export class DialogMonitor {
 
   get current(){return this.snapshot;}
   get report(){
-    return ['CODESYS Anywhere '+this.version+' / Windows '+release()+' / CODESYS '+(this.ideVersion||'?'),
+    return ['CODESYS Anywhere '+this.version+' / client '+process.platform+' '+release()+' / CODESYS '+(this.ideVersion||'?'),
       ...this.events].join('\n');
   }
   private record(event:string) {
@@ -58,9 +64,15 @@ export class DialogMonitor {
   // This log is deliberately limited to timestamps, known categories and
   // transitions. No window strings, handles, project paths or exception text.
   update(project:string|undefined,pid:number|undefined,beat:number|undefined,operation:Operation,
-         failed:boolean,ideVersion?:string,error?:string) {
+         failed:boolean,ideVersion?:string,error?:string,shared?:DialogBinding,observeOnly=false) {
     if(!project || (this.target && (this.target.project!==project || (pid && this.target.pid!==pid)))) this.dispose();
     if(!project) return;
+    if(shared && this.binding?.session!==shared.session) {
+      this.stop();
+      this.target={project,pid:shared.pid};
+      this.binding=shared;
+      this.lastLease=this.lastSeen=0;
+    } else if(pid && !shared && this.binding) this.stop();
     this.operation=operation;
     if(ideVersion && /^\d+(?:\.\d+){1,4}$/.test(ideVersion)) this.ideVersion=ideVersion;
     if(beat) this.lastBeat=beat;
@@ -75,11 +87,48 @@ export class DialogMonitor {
     const issue=code || (failed?'sync or build error':'');
     if(issue && issue!==this.lastError && (this.snapshot || Date.now()<this.followUntil)) this.record(issue);
     this.lastError=issue;
+    if(this.binding){
+      this.sample(this.binding,observeOnly);
+      return;
+    }
+    // Backward compatibility for a local Windows IDE running an older Bridge.
+    if(process.platform!=='win32') return;
     if(!this.child && pid && Number.isSafeInteger(pid) && pid>0 && Date.now()>=this.retryAfter) {
       this.target={project,pid};
       try {this.start(pid);} catch {this.unavailable();}
     }
     if(this.child && !this.pending && Date.now()-this.lastPoll>=1000) this.send('poll');
+  }
+
+  private sample(binding:DialogBinding,observeOnly=false) {
+    const now=Date.now();
+    if(!observeOnly && now-this.lastLease>5000 && subscribeDialogs(binding)) this.lastLease=now;
+    const state=readDialog(binding);
+    if(!state) {
+      if(this.snapshot && now-this.lastSeen>6000) {
+        this.record('dialog heartbeat lost');
+        this.snapshot=undefined;
+      }
+      return;
+    }
+    this.lastSeen=now;
+    if(observeOnly && state.kind!=='none') {
+      state.kind='blocked'; state.view=undefined;
+    }
+    if(state.kind==='none') {
+      if(this.snapshot) {
+        this.record('dialog cleared / awaiting heartbeat');
+        this.awaitingBeat=this.lastBeat;
+        this.clearedAt=now;
+        this.delayed=false;
+        this.followUntil=now+60000;
+        this.snapshot=undefined;
+      }
+    } else if(state.ticket!==this.snapshot?.key || state.kind!==this.snapshot.kind) {
+      this.snapshot={key:state.ticket,kind:state.kind,view:state.view};
+      this.awaitingBeat=undefined;
+      this.record('blocked / '+state.kind);
+    }
   }
 
   private start(pid:number) {
@@ -128,6 +177,19 @@ export class DialogMonitor {
   }
 
   async act(original:DialogSnapshot,action:DialogAction):Promise<boolean> {
+    if(this.binding) {
+      const bound=this.binding;
+      if(this.sending || !allowed(this.snapshot,original,action))return false;
+      this.sending=true;
+      try {
+        const ok=await requestDialogChoice(bound,original.key,action);
+        if(this.binding!==bound)return false;
+        this.record(action+(ok?' window changed':' unconfirmed'));
+        this.sample(bound);
+        this.changed();
+        return ok;
+      } finally {this.sending=false;}
+    }
     // Never queue a click behind another click. Let an in-flight poll settle.
     if(this.pending && !this.pending.action) await new Promise(resolve=>setTimeout(resolve,150));
     if(!this.child || this.pending || !allowed(this.snapshot,original,action)) return false;
@@ -146,6 +208,7 @@ export class DialogMonitor {
     pending?.done?.(ok);
   }
   private stop() {
+    this.binding=undefined;
     this.finish(false);
     const child=this.child;
     this.child=undefined;

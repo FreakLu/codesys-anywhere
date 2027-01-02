@@ -1,4 +1,6 @@
 {
+  "Dismiss panel only": "仅关闭此面板",
+  "Please return to CODESYS on Windows to handle this dialog manually.": "请回到 Windows 上的 CODESYS 手动处理此弹窗。",
   "About CODESYS": "关于 CODESYS",
   "CODESYS is waiting for input": "CODESYS 等待处理弹窗",
   "Waiting for input": "等待处理弹窗",

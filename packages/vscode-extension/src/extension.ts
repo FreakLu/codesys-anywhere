@@ -716,7 +716,7 @@ export function activate(context: vscode.ExtensionContext): void {
   const resolveNode = (arg?:ObjectTreeNode & {objectKey?:string}) =>
     arg?.objectKey ? findNode(treeProvider.getChildren(),arg.objectKey) : arg;
   const dialogs=new DialogMonitor(context.extensionPath,()=>refreshAllUi(),extensionVersion);
-  const monitorEnabled=()=>process.platform==='win32' && !vscode.env.remoteName && vscode.workspace.isTrusted &&
+  const monitorEnabled=()=>vscode.workspace.isTrusted &&
     vscode.workspace.getConfiguration('codesysAnywhere').get<boolean>('dialogMonitor',true);
   context.subscriptions.push(dialogs,vscode.commands.registerCommand('codesysAnywhere.dialogDetails',async()=>{
     const current=dialogs.current;
@@ -725,16 +725,22 @@ export function activate(context: vscode.ExtensionContext): void {
       actions.set(tr('Version information…'),'open');
       actions.set(tr('Close About'),'dismiss');
     } else if(current?.kind==='version') actions.set(tr('Back to About'),'back');
+    if(current?.kind==='simple') current.view?.buttons.forEach((name,i)=>actions.set(name,`pick${i}`));
     const copy=tr('Copy diagnostics');
-    const title=current?.kind==='about'?'About CODESYS':current?.kind==='version'?'Detailed version information':
-      current?'CODESYS is waiting for input':'CODESYS dialog history';
-    const detail=current?.kind==='blocked' ? tr('Handle this dialog in CODESYS. Its contents are not collected.') :
-      current ? 'CODESYS V3.5 SP18 Patch 6 + (64-bit)' : tr('No active dialog detected.');
+    const title=current?.view?.title || (current?.kind==='about'?'About CODESYS':current?.kind==='version'?'Detailed version information':
+      current?'CODESYS is waiting for input':'CODESYS dialog history');
+    const detail=current?.view?.message || (current?.kind==='blocked' ? tr('Handle this dialog in CODESYS. Its contents are not collected.') :
+      current ? 'CODESYS V3.5 SP18 Patch 6 + (64-bit)' : tr('No active dialog detected.'));
     const report=dialogs.report;
-    const choice=await vscode.window.showInformationMessage(tr(title),
-      {modal:true,detail:detail+'\n\n'+report.split('\n').slice(-4).join('\n')},...actions.keys(),copy);
-    if(choice===copy) return vscode.env.clipboard.writeText(report);
-    const action=choice && actions.get(choice);
+    // Closing the VS Code sheet must never click the IDE's Cancel button.
+    const close={title:tr('Dismiss panel only'),isCloseAffordance:true};
+    const choice=await vscode.window.showInformationMessage<vscode.MessageItem>(
+      current?.view ? 'CODESYS · '+title : tr(title),
+      {modal:true,detail:detail+'\n\n'+report.split('\n').slice(-4).join('\n')},
+      ...[...actions.keys()].map(title=>({title})),{title:copy},close);
+    if(!choice || choice.isCloseAffordance)return;
+    if(choice.title===copy) return vscode.env.clipboard.writeText(report);
+    const action=actions.get(choice.title);
     if(current && action && (!monitorEnabled() || !(await dialogs.act(current,action))))
       void vscode.window.showWarningMessage(tr('Dialog changed or action unconfirmed. Check CODESYS before retrying.'));
   }));
@@ -1121,11 +1127,18 @@ export function activate(context: vscode.ExtensionContext): void {
     const state = displayState(engine,hb);
     const now=Date.now();
     const target=engine.getConfig().projectFile;
-    const bound=target && monitorEnabled() && (!hb || (hb.projectOpen && hb.openProjectPath && !mismatch(engine,hb)));
-    dialogs.update(bound ? ws+'\0'+target : undefined,hb?.pid,hb?.timestamp,
+    // Last Bridge identity remains useful while an IDE modal is blocking its timer.
+    // Only the independently fresh worker snapshot can offer a dialog action.
+    const identity=target && monitorEnabled() ? hb ?? engine.transport.getHeartbeat(Number.MAX_SAFE_INTEGER) : null;
+    const bound=identity?.projectOpen && identity.openProjectPath && !mismatch(engine,identity);
+    // The initial project-open dialog can precede the first matching project.
+    // In that case show the interruption only, without subscribing to text.
+    const openingOnly=identity?.projectOpen===false && !!identity.dialogSession;
+    const link=(bound || openingOnly) && identity?.dialogSession ? {root:ws,pid:identity.pid,session:identity.dialogSession} : undefined;
+    dialogs.update((bound || openingOnly || (!identity && !hb && target && monitorEnabled())) ? ws+'\0'+target : undefined,hb?.pid,hb?.timestamp,
       sessionAction?.button ?? (deviceActivity?'device':engine.building?'build':state.syncState==='syncing'?'sync':
       connecting || opening || launching?'connect':verifying?'verify':'idle'),
-      state.syncState==='error'||state.buildState==='failed',hb?.codesysVersion,state.lastError);
+      state.syncState==='error'||state.buildState==='failed',identity?.codesysVersion,state.lastError,link,openingOnly);
     const previousWait=projectWait;
     projectWait=nextProjectWait(projectWait,hb,now);
     if(projectWait?.candidate && !previousWait?.candidate) {

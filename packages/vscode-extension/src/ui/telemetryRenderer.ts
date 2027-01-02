@@ -199,7 +199,7 @@ function project(snap:TelemetryViewSnapshot) {
   // Only the disabled button keeps its layout. All permissions use the live sample.
   const showLogout = snap.activity?.button ? snap.activity.button==='logout' : simulation;
   const online = !snap.activity?.button && h?.plcOnline === true;
-  const ideIssue = working ? snap.activity?.label || tr('Wait for the current operation to finish.')
+  const ideIssue = snap.dialog ? tr('CODESYS is waiting for input') : working ? snap.activity?.label || tr('Wait for the current operation to finish.')
     : !config.projectFile || !h?.projectOpen ? tr('Connect the workspace first.')
     : snap.mismatch ? tr('Check the open project in Windows.')
     : !evaluateHeartbeatProtocol(h).protocolCompatible ? tr('Read-only connection. Check Bridge compatibility.') : '';
@@ -292,7 +292,7 @@ function project(snap:TelemetryViewSnapshot) {
     <span class="endpoint">${bridgeMark(remoteTone,!snap.dialog && (pendingLink || syncing || !!stage))}CODESYS</span>
   </div>
   ${snap.dialog ? `<div class="dialogNotice" role="alert"><span>${esc(tr(dialogTitle))}</span>
-    ${button('dialogDetails','View dialog')}</div>` : stage ? `<div class="progress" role="status" title="${esc(stage.label)}"><span>${esc(stage.label)}</span><time data-start="${stage.since}"></time>
+    ${button('dialogDetails','View dialog')}</div>${snap.dialog==='blocked' ? `<div class="hint">${esc(tr('Please return to CODESYS on Windows to handle this dialog manually.'))}</div>` : ''}` : stage ? `<div class="progress" role="status" title="${esc(stage.label)}"><span>${esc(stage.label)}</span><time data-start="${stage.since}"></time>
     <button data-command="showOutput" title="${tr('View log')}" aria-label="${tr('View log')}">${mark('log')}</button></div>`
     : `<div class="status" role="status"><span class="${tone}" title="${esc(syncText)}">${statusGlyph(tone==='amber'?'PENDING':sync.label,tone)}${esc(notice)}</span> · ${tr(saved)}</div>`}
   ${visibleHint && !stage && !snap.dialog ? `<div class="hint">${esc(visibleHint)}</div>` : ''}

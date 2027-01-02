@@ -1,5 +1,5 @@
 {
-  "codesysAnywhere.dialogMonitor.description": "检测当前 Windows IDE 中阻塞操作的窗口。工作区或 IDE 关闭时，本机 PowerShell 检测进程随之退出。只允许操作已验证的信息窗口。",
+  "codesysAnywhere.dialogMonitor.description": "通过受信任的共享工作区显示 Windows IDE 弹窗。有权访问此目录的用户也能看到已识别的信息和普通按钮。敏感或不支持的弹窗需回到 CODESYS 处理。",
   "codesysAnywhere.dialogDetails": "查看 CODESYS 弹窗和近期诊断",
   "codesysAnywhere.backgroundLaunch.description": "在 Windows 上连接工作区时，尝试将交互式 CODESYS 最小化到任务栏。IDE 仍可能显示需要处理的对话框。",
   "codesysAnywhere.diagnose": "工程诊断",

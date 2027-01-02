@@ -215,7 +215,7 @@
         "command": "codesysAnywhere.dialogDetails",
         "title": "%codesysAnywhere.dialogDetails%",
         "category": "CODESYS Anywhere",
-        "enablement": "isWorkspaceTrusted && isWindows"
+        "enablement": "isWorkspaceTrusted"
       },
       {
         "command": "codesysAnywhere.communicationInfo",
