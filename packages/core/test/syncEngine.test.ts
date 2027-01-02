@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   AgentAction,
   AgentHeartbeat,
@@ -191,6 +191,39 @@ describe('ThreeWaySyncEngine & AutoSyncScheduler', () => {
     engine.gitStore.writeFullBaseline(new Map(), { timestamp: new Date().toISOString() });
     await expect(engine.sync()).rejects.toThrow(/BASELINE_MISMATCH/);
     await expect(engine.saveProject()).rejects.toThrow(/BASELINE_MISMATCH/);
+  });
+
+  it('defers both saves and reconnect polls during startup without removing another client lock',async()=>{
+    const ws=fs.mkdtempSync(path.join(os.tmpdir(),'cds-startup-'));
+    tempDirs.push(ws);
+    const engine=new ThreeWaySyncEngine(ws,{transport:new InMemoryMockAgentTransport()});
+    await engine.initializeFromIde();
+    let opening=true;
+    const scheduler=new AutoSyncScheduler(engine,{projectOpening:()=>opening});
+    const sync=vi.spyOn(engine,'sync').mockResolvedValue({status:'synced'} as Awaited<ReturnType<typeof engine.sync>>);
+    const getState=vi.spyOn(engine,'getState');
+    const lock=path.join(ws,'.codesys-anywhere','operation.lock');
+    vi.useFakeTimers();
+    try{
+      scheduler.scheduleDebounced(25);
+      await vi.advanceTimersByTimeAsync(12000);
+      expect(sync).not.toHaveBeenCalled();
+      fs.writeFileSync(lock,'other process');
+      opening=false;
+      await vi.advanceTimersByTimeAsync(12000);
+      expect(fs.readFileSync(lock,'utf8')).toBe('other process');
+      expect(sync).not.toHaveBeenCalled();
+      fs.unlinkSync(lock);
+      await vi.advanceTimersByTimeAsync(1100);
+      expect(sync).toHaveBeenCalledTimes(1);
+      opening=true;
+      getState.mockClear();
+      await scheduler.poll();
+      expect(getState).not.toHaveBeenCalled();
+    }finally{
+      scheduler.dispose();
+      vi.useRealTimers();
+    }
   });
 
   it('serializes overlapping editor and CLI cycles and releases the workspace on failure', async () => {

@@ -1278,6 +1278,7 @@ export function activate(context: vscode.ExtensionContext): void {
     } catch { /* no pending external launch */ }
     engine.onStateChanged(() => refreshAllUi());
     scheduler = new AutoSyncScheduler(engine, {
+      projectOpening: () => connecting || opening || launching,
       getDirtyBufferRelPaths,
       onSyncCompleted: (summary) => {
         output.appendLine(
@@ -1566,7 +1567,7 @@ export function activate(context: vscode.ExtensionContext): void {
       void vscode.window.showInformationMessage(tr('Local Git exclusions updated. Tracked files remain tracked.'));
     }),
     vscode.commands.registerCommand('codesysAnywhere.connect', async () => {
-      if (connecting || launching) return;
+      if (connecting || opening || launching) return;
       const current = engine;
       if (!current || !isWorkspaceConfigured() || !current.getConfig().projectFile) {
         await vscode.commands.executeCommand('codesysAnywhere.getStarted');
@@ -1576,6 +1577,8 @@ export function activate(context: vscode.ExtensionContext): void {
         if (getDirtyBufferRelPaths().size) throw new Error(tr('Save local ST buffers first.'));
         connecting = true;
         refreshAllUi();
+        await scheduler?.waitForActiveSync();
+        if (current!==engine) return;
         const target = current.getConfig().projectFile;
         if (!current.transport.isAgentOnline()) {
           if (process.platform === 'linux') {
@@ -1745,6 +1748,7 @@ export function activate(context: vscode.ExtensionContext): void {
         void vscode.window.showWarningMessage(tr('Use Get Started to import an external project. Select a working copy in this workspace.'));
         return;
       }
+      if (connecting || launching || opening || ws!==getWorkspaceRoot()) return;
       if (!engine.transport.isAgentOnline()) {
         void vscode.window.showWarningMessage(tr('Launch CODESYS Bridge before switching projects.'));
         return;
@@ -1758,7 +1762,11 @@ export function activate(context: vscode.ExtensionContext): void {
           async () => {
             opening = true;
             refreshAllUi();
-            const res = await engine!.openAndInitializeProject(uris[0].fsPath);
+            const active=engine;
+            await scheduler?.waitForActiveSync();
+            if (!active || active!==engine || ws!==getWorkspaceRoot() || getDirtyBufferRelPaths().size)
+              throw new Error(tr('Editor changed. Reconnect.'));
+            const res = await active.openAndInitializeProject(uris[0].fsPath);
             output.appendLine(
               `[OPEN] Opened ${res.openResult.openProjectPath} (${res.openResult.objectCount} ST objects)`
             );
@@ -2043,7 +2051,7 @@ export function activate(context: vscode.ExtensionContext): void {
     }),
 
     vscode.commands.registerCommand('codesysAnywhere.launchDaemon', async (mode?:string) => {
-      if (launching || (connecting && mode!=='interactive')) return;
+      if (launching || opening || (connecting && mode!=='interactive')) return;
       if (engine?.transport.isAgentOnline()) return vscode.window.showInformationMessage(tr('Bridge is already connected.'));
       launching=true;
       try {

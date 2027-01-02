@@ -8,6 +8,7 @@ import { ThreeWaySyncEngine } from './threeWaySyncEngine';
 export interface AutoSyncSchedulerOptions {
   debounceMs?: number;
   reconnectPollMs?: number;
+  projectOpening?: () => boolean;
   getDirtyBufferRelPaths?: () => Set<string>;
   onSyncCompleted?: (summary: SyncRunSummary) => void;
   onSyncError?: (error: Error) => void;
@@ -41,8 +42,20 @@ export class AutoSyncScheduler {
     }, intervalMs);
   }
 
+  // A project open can legitimately own operation.lock for up to two minutes.
+  // Don't compete with it or discard file saves received while it is opening.
+  private automaticBlocked(): boolean {
+    return !!this.options?.projectOpening?.() ||
+      fs.existsSync(path.join(this.engine.workspaceRoot,'.codesys-anywhere','operation.lock'));
+  }
+
+  public async waitForActiveSync(): Promise<void> {
+    if (this.inFlightPromise) await this.inFlightPromise;
+    if (this.disposed) throw new Error('Workspace closed.');
+  }
+
   public async poll(): Promise<void> {
-    if (this.disposed || this.inFlightPromise || this.debounceTimer) return;
+    if (this.disposed || this.inFlightPromise || this.debounceTimer || this.automaticBlocked()) return;
     const hb = this.engine.transport.getHeartbeat();
     const state = this.engine.getState();
     if (!hb?.projectOpen || !state.activeProjectPath ||
@@ -132,6 +145,10 @@ export class AutoSyncScheduler {
     const waitMs = Math.max(20, delayMs ?? this.engine.getConfig().debounceMs ?? 300);
     this.debounceTimer = setTimeout(() => {
       this.debounceTimer = null;
+      if (this.automaticBlocked()) {
+        this.scheduleDebounced(1000);
+        return;
+      }
       void this.triggerNow(false, true).catch(() => { /* onSyncError already notified */ });
     }, waitMs);
   }
