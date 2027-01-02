@@ -40,7 +40,7 @@ import {
   ThreeWaySyncEngine,
   createDefaultWorkspaceConfig,
   createInitialRuntimeState,
-  launchWindowsCodesysDaemon, WindowsLauncherError,
+  launchWindowsCodesysDaemon, WindowsLauncherError, environmentFindings,
   upgradeCodesysBridge,
 } from '@codesys-anywhere/core';
 import { formatStatusBarPills } from './ui/statusFormatter';
@@ -1535,6 +1535,25 @@ export function activate(context: vscode.ExtensionContext): void {
             throw new Error(tr('Check the open project in Windows.'));
           return undefined;
         });
+        // The message store is quick to read and can contain historical entries.
+        // Only request a full inspection when the user opens the diagnosis.
+        const checkHeartbeat = current.transport.getHeartbeat();
+        if (checkHeartbeat?.capabilities?.includes('read_messages')) {
+          void current.readIdeMessages().then(async messages => {
+            const stillCurrent = () => current === engine && current.getConfig().projectFile === target &&
+              current.transport.getHeartbeat()?.pid === checkHeartbeat.pid &&
+              current.sameProject(target, current.transport.getHeartbeat()?.openProjectPath || '');
+            const findings = environmentFindings(messages);
+            if (!findings.length || !stillCurrent()) return;
+            const review = tr('Review dependencies');
+            const hint = findings[0].code === 'DEVICE_DESCRIPTION_MISSING'
+              ? tr('CODESYS reported a missing device description. Check the model and version before rebuilding.')
+              : tr('CODESYS reported unresolved libraries. Review placeholders and compiler compatibility.');
+            if (await vscode.window.showWarningMessage(hint, review) === review && stillCurrent()) {
+              await vscode.commands.executeCommand('codesysAnywhere.diagnose');
+            }
+          }).catch(err => output.appendLine('[Dependencies] ' + String(err)));
+        }
         if (!result) {
           void vscode.window.showInformationMessage(tr('Connected in read-only mode. ST files have not been synchronized.'));
           return;

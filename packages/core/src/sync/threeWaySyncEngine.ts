@@ -2,7 +2,7 @@ import {GitPaused, snapshot, fingerprint, hasMarkers, checkMarkers, worktreeIden
 import { checkGitEnvironment, GitEnvironmentReport } from '../git/gitEnvironment';
 import { evaluateHeartbeatProtocol, inspectBridgeStatus, InspectBridgeOptions } from '../config/bridgeManager';
 import {linkInspection} from '../diagnostics/inspectionLinks';
-import { diagnose } from '../diagnostics/projectDiagnosis';
+import { diagnose, environmentFindings } from '../diagnostics/projectDiagnosis';
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
@@ -321,7 +321,9 @@ export class ThreeWaySyncEngine {
     }
     if (caps.stRead) {
       try {
-        for (const category of await this.readIdeMessages()) {
+        const messages = await this.readIdeMessages();
+        report.findings.unshift(...environmentFindings(messages, snapshot));
+        for (const category of messages) {
           if (category.issue) {
             report.findings.push({code:'LIMITED_READ',severity:'review',evidence:category.category + ' ' + category.issue,manual:'Check the IDE Messages view.'});
             continue;
@@ -343,6 +345,7 @@ export class ThreeWaySyncEngine {
           }
         }
       } catch (err) {
+        report.findings.unshift(...environmentFindings([], snapshot));
         report.findings.push({code:'LIMITED_READ',severity:'review',evidence:String(err),manual:'Check the IDE Messages view.'});
       }
     }

@@ -38,6 +38,20 @@ class InspectionTest(unittest.TestCase):
         self.assertEqual(report["items"][2]["guid"], "abc")
         self.assertNotIn("GVL.B", str(report))
 
+    def test_device_repository_distinguishes_missing_from_unknown(self):
+        from unittest.mock import patch
+        import sys
+        project, node = fixture()
+        def device():
+            return inspect_project(project, lambda o: o.name)["sections"]["devices"]["items"][0]
+        repo = Obj(get_device=lambda ident: None)
+        with patch.dict(sys.modules, {"scriptengine": Obj(device_repository=repo)}):
+            self.assertIs(device()["descriptionInstalled"], False)
+            repo.get_device = lambda ident: Obj()
+            self.assertIs(device()["descriptionInstalled"], True)
+            repo.get_device = lambda ident: 1 / 0
+            self.assertNotIn("descriptionInstalled", device())
+
     def test_sections(self):
         project, node = fixture()
         result = inspect_project(project, lambda o: o.name)["sections"]

@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { DiagnosticMapper, ObjectMapEntry, PathMapper, formatStProjection } from '../src';
+import { environmentFindings, DiagnosticMapper, ObjectMapEntry, PathMapper, formatStProjection } from '../src';
 
 describe('PathMapper & DiagnosticMapper', () => {
   const tempDirs: string[] = [];
@@ -108,5 +108,29 @@ describe('PathMapper & DiagnosticMapper', () => {
     expect(mapped[1].code).toBe('C0046');
     expect(mapped[1].line).toBe(11);
     expect(mapped[1].relPath).toBe('src/Application/FB_Drive.st');
+  });
+});
+
+describe('Imported project dependencies', () => {
+  it('groups device and library evidence without treating downstream compiler errors as dependencies', () => {
+    const result = environmentFindings([
+      {category:'Devices', messages:[{message:"缺少'Device'的设备描述"}]},
+      {category:'库管理器', messages:[{message:"不能打开库'#3SLicense'."}, {message:"不能打开库'#IoStandard'."}]},
+      {category:'Build', messages:[{message:'C0046 Unknown identifier'}]},
+    ]);
+    expect(result.map(f => f.code)).toEqual(['DEVICE_DESCRIPTION_MISSING','LIBRARY_RESOLUTION_FAILED']);
+    expect(result[1].evidence).toContain('IoStandard');
+    expect(environmentFindings([{category:'Build',messages:[{message:'C0046 Unknown identifier'}]}])).toEqual([]);
+  });
+
+  it('prefers a live repository result over a historical warning', () => {
+    const messages = [{category:'Devices', messages:[{message:'Missing device description for Device'}]}];
+    const device = {path:'Device', version:'3.5.15.0', descriptionInstalled:true};
+    const snapshot: import('../src/types').Inspection = {source:'IDE',capturedAt:'now',projectPath:'copy',
+      sections:{devices:{items:[device],status:'ok',issues:[],manual:'',writable:false}}};
+    expect(environmentFindings(messages)).toHaveLength(1);
+    expect(environmentFindings(messages,snapshot)).toHaveLength(0);
+    device.descriptionInstalled=false;
+    expect(environmentFindings([],snapshot)[0].evidence).toContain('3.5.15.0');
   });
 });

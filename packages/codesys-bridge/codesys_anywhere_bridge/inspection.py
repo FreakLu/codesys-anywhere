@@ -217,6 +217,13 @@ def read_hardware(node, path, sections):
     io = sections["io"]
     ident = devices.get(node, "get_device_identification")
     row = devices.values(ident, "type id version")
+    # Missing and unobservable are different. Older hosts may not have this API.
+    if ident is not None:
+        try:
+            from scriptengine import device_repository
+            row["descriptionInstalled"] = device_repository.get_device(ident) is not None
+        except Exception:
+            pass
     row["path"] = path
     devices.items.append(row)
 

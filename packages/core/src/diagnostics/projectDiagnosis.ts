@@ -7,6 +7,50 @@ export interface Finding {
   manual: string;
 }
 
+// IDE messages can outlive the open project. Surface them as review items,
+// and prefer a fresh repository lookup when this ScriptEngine provides one.
+export function environmentFindings(
+  categories: ReadonlyArray<{category:string; messages:ReadonlyArray<{message:string}>}>,
+  snapshot?: Inspection
+): Finding[] {
+  const devices = snapshot?.sections.devices?.items ?? [];
+  const missing = devices.filter(d => d.descriptionInstalled === false);
+  const verified = snapshot?.sections.devices?.status === 'ok' && devices.length > 0 &&
+    devices.every(d => d.descriptionInstalled === true);
+  const deviceMessages = new Set<string>();
+  const libraryMessages = new Set<string>();
+  for (const group of categories) {
+    for (const {message} of group.messages) {
+      if (/^(devices?|设备|裝置|设备管理器)$/i.test(group.category) &&
+          /缺少.{0,160}设备描述|设备描述.{0,64}(缺失|未安装|找不到)|(?:missing|cannot find|could not find).{0,160}device description|device description.{0,160}(?:missing|not (?:found|installed|available))/i.test(message)) {
+        deviceMessages.add(message);
+      }
+      if (/^(library manager|库管理器|庫管理員)$/i.test(group.category) &&
+          /不能打开库|无法打开库|占位符库.{0,120}不能被解析|(?:cannot|could not|unable to) open (?:the )?library|(?:library|placeholder).{0,160}(?:not installed|not resolved|cannot be resolved|could not be resolved|not been installed)/i.test(message)) {
+        libraryMessages.add(message);
+      }
+    }
+  }
+  const findings: Finding[] = [];
+  if (missing.length || (!verified && deviceMessages.size)) {
+    const rows = missing.length ? missing : devices;
+    const ids = rows.slice(0, 6).map(d => [d.path, d.type, d.id, d.version].filter(Boolean).join(' · '));
+    findings.push({
+      code:'DEVICE_DESCRIPTION_MISSING', severity:'review',
+      evidence:[...ids, ...Array.from(deviceMessages).slice(0, 3)].join('\n'),
+      manual:'Check Device Repository for the exact model and version. Install the matching description or use Update Device on a copy with the same model. Review the compiler and libraries, then rebuild.',
+    });
+  }
+  if (libraryMessages.size) {
+    findings.push({
+      code:'LIBRARY_RESOLUTION_FAILED', severity:'review',
+      evidence:Array.from(libraryMessages).slice(0, 8).join('\n'),
+      manual:'Check Library Manager and Placeholders after resolving device descriptions. Verify the compiler version and rebuild a copy. IDE messages may be historical.',
+    });
+  }
+  return findings;
+}
+
 export function diagnose(state: EngineRuntimeState, projectPath: string, snapshot?: Inspection, gap?: string) {
   const findings: Finding[] = [];
   const add = (code: string, evidence: string, manual: string, severity: Finding['severity'] = 'review') =>
