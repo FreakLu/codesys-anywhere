@@ -226,6 +226,41 @@ describe('ThreeWaySyncEngine & AutoSyncScheduler', () => {
     }
   });
 
+  it('releases only this sync owner and retries a temporary Windows sharing violation',async()=>{
+    const ws=fs.mkdtempSync(path.join(os.tmpdir(),'cds-release-'));
+    tempDirs.push(ws);
+    const transport=new InMemoryMockAgentTransport();
+    const engine=new ThreeWaySyncEngine(ws,{transport});
+    await engine.initializeFromIde();
+    const lock=path.join(ws,'.codesys-anywhere','operation.lock');
+    const unlink=fs.unlinkSync.bind(fs);
+    let fail=true;
+    const spy=vi.spyOn(fs,'unlinkSync').mockImplementation(file=>{
+      if(file===lock && fail) {
+        fail=false;
+        throw Object.assign(new Error('Sharing violation'),{code:'EBUSY'});
+      }
+      unlink(file);
+    });
+    try {
+      await engine.sync();
+      expect(fail).toBe(false);
+      await vi.waitFor(()=>expect(fs.existsSync(lock)).toBe(false));
+    } finally {spy.mockRestore();}
+    let other='';
+    transport.duringRequest=action=>{
+      if(action!=='read_objects')return;
+      const first=JSON.parse(fs.readFileSync(lock,'utf8'));
+      expect(first.operation).toBe('sync');
+      expect(first.host).toBeTruthy();
+      other=JSON.stringify({...first,owner:process.pid+'-'+crypto.randomUUID()});
+      fs.writeFileSync(lock,other);
+    };
+    await engine.sync();
+    expect(other).toBeTruthy();
+    expect(fs.readFileSync(lock,'utf8')).toBe(other);
+  });
+
   it('serializes overlapping editor and CLI cycles and releases the workspace on failure', async () => {
     const ws = fs.mkdtempSync(path.join(os.tmpdir(), 'cds-lock-'));
     tempDirs.push(ws);

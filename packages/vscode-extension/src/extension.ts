@@ -905,7 +905,7 @@ export function activate(context: vscode.ExtensionContext): void {
   async function performBridgeUpgrade(active: ThreeWaySyncEngine): Promise<void> {
     if (upgradingBridge || engine !== active || !vscode.workspace.isTrusted) return;
     if (sessionAction || deviceActivity || active.building || verifying || opening || connecting || launching ||
-        dialogs.current || mismatch(active) || displayState(active).syncState === 'syncing') {
+        dialogs.current || mismatch(active)) {
       void vscode.window.showWarningMessage(tr('Finish the current operation and check the open project before updating Bridge.'));
       return;
     }
@@ -917,9 +917,12 @@ export function activate(context: vscode.ExtensionContext): void {
           title: tr('Updating CODESYS Bridge…'),
         },
         async progress => {
+          progress.report({message:tr('Waiting for workspace operations…')});
+          await scheduler?.waitForActiveSync();
           const key = await bridgeSigningKey();
           if (engine !== active || !vscode.workspace.isTrusted) throw new Error(tr('Workspace changed.'));
           const messages = {
+            wait:tr('Waiting for workspace operations…'),
             prepare:tr('Waiting for Bridge to become idle…'),
             deploy:tr('Backing up and verifying Bridge files…'),
             verify:tr('Waiting for the new Bridge heartbeat…'),
@@ -927,7 +930,15 @@ export function activate(context: vscode.ExtensionContext): void {
           return updateRunningBridge(active.workspaceRoot, key, {
             clientVersion: extensionVersion,
             explicitBridgeSourceDir: getBundledBridgeDir(),
-          }, step => progress.report({message: messages[step]}));
+          }, step => progress.report({message: messages[step]}), async (pid,started) => {
+            const recover = tr('Recover and continue');
+            const choice = await vscode.window.showWarningMessage(tr('Recover a legacy workspace lock?'), {
+              modal:true, detail:[active.workspaceRoot, 'PID ' + pid + ' · ' + new Date(started).toLocaleString(),
+                tr('This process has exited locally. The old lock has no computer ID. Continue only if no other computer is using this workspace.')
+              ].join('\n'),
+            }, recover);
+            return choice === recover && engine === active && vscode.workspace.isTrusted;
+          });
         }
       );
       output.appendLine(
@@ -1315,7 +1326,7 @@ export function activate(context: vscode.ExtensionContext): void {
     } catch { /* no pending external launch */ }
     engine.onStateChanged(() => refreshAllUi());
     scheduler = new AutoSyncScheduler(engine, {
-      projectOpening: () => connecting || opening || launching,
+      projectOpening: () => connecting || opening || launching || upgradingBridge,
       getDirtyBufferRelPaths,
       onSyncCompleted: (summary) => {
         output.appendLine(

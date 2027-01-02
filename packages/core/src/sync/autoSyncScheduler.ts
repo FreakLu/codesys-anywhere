@@ -1,5 +1,5 @@
 import {GitPaused,worktreeIdentity} from '../git/worktreeGuard';
-import { evaluateHeartbeatProtocol } from '../config/bridgeProtocol';
+import { evaluateHeartbeatProtocol, workspaceOperationBusy } from '../config/bridgeManager';
 import fs from 'node:fs';
 import path from 'node:path';
 import { SyncRunSummary } from '../types';
@@ -46,7 +46,7 @@ export class AutoSyncScheduler {
   // Don't compete with it or discard file saves received while it is opening.
   private automaticBlocked(): boolean {
     return !!this.options?.projectOpening?.() ||
-      fs.existsSync(path.join(this.engine.workspaceRoot,'.codesys-anywhere','operation.lock'));
+      workspaceOperationBusy(this.engine.workspaceRoot);
   }
 
   public async waitForActiveSync(): Promise<void> {

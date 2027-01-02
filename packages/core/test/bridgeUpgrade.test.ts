@@ -24,6 +24,8 @@ import {
   saveWorkspaceConfig,
   upgradeCodesysBridge,
   updateRunningBridge,
+  acquireSyncOperation,
+  workspaceOperationBusy,
 } from '../src';
 
 function writeHeartbeat(workspaceRoot: string, patch: Partial<AgentHeartbeat>): AgentHeartbeat {
@@ -102,6 +104,82 @@ describe('Bridge version detection, atomic upgrade, rollback, and legacy workspa
     tempDirs.push(dir);
     return dir;
   }
+
+  it('recovers only confirmed local dead owners and respects a pending Bridge handoff', async () => {
+    const ws = makeTempWorkspace();
+    const file = path.join(ws,'.codesys-anywhere','operation.lock');
+    const release = await acquireSyncOperation(ws);
+    const live = JSON.parse(fs.readFileSync(file,'utf8'));
+    release();
+    const past = new Date(Date.now()-180000);
+    // Use an actual exited process, never a guessed PID.
+    const pid = Number(execFileSync(process.execPath,['-p','process.pid'],{encoding:'utf8'}));
+    const dead = {...live,pid,owner:pid+'-'+crypto.randomUUID(),started:past.toISOString()};
+    for (const lock of [{...live,started:past.toISOString()}, {...dead,host:'different-host'},
+        {...dead,operation:'bridge_upgrade',expires:Date.now()/1000+30}]) {
+      fs.writeFileSync(file,JSON.stringify(lock));
+      fs.utimesSync(file,past,past);
+      expect(workspaceOperationBusy(ws)).toBe(true);
+      expect(()=>upgradeCodesysBridge(ws)).toThrow(BridgeUpgradeError);
+      expect(JSON.parse(fs.readFileSync(file,'utf8'))).toEqual(lock);
+    }
+    fs.writeFileSync(file,JSON.stringify(dead));
+    fs.utimesSync(file,past,past);
+    expect(workspaceOperationBusy(ws)).toBe(false);
+    expect(upgradeCodesysBridge(ws).diskDeployed).toBe(true);
+    expect(fs.existsSync(file)).toBe(false);
+    expect(fs.readdirSync(path.dirname(file)).some(n=>n.startsWith('operation.lock'))).toBe(false);
+  });
+
+  it('waits for an active writer and checks the PLC again before deployment', async () => {
+    const ws = makeTempWorkspace();
+    const key = crypto.generateKeyPairSync('rsa',{modulusLength:2048}).privateKey;
+    const lock = path.join(ws,'.codesys-anywhere','operation.lock');
+    const release = await acquireSyncOperation(ws);
+    const progress:string[] = [];
+    const run = updateRunningBridge(ws,key,{},step=>{
+      progress.push(step);
+      if (step === 'wait') setTimeout(release,30);
+    });
+    expect((await run).diskDeployed).toBe(true);
+    expect(progress).toEqual(['wait','deploy']);
+    writeHeartbeat(ws,{plcOnline:false});
+    const finish = await acquireSyncOperation(ws);
+    await expect(updateRunningBridge(ws,key,{},step=>{
+      if (step === 'wait') {
+        writeHeartbeat(ws,{plcOnline:true});
+        finish();
+      }
+    })).rejects.toMatchObject({code:'OPERATION_IN_PROGRESS'});
+    expect(fs.existsSync(lock)).toBe(false);
+  });
+
+  it('requires user approval for the exact old PID-only lock and never reaps a replacement', async () => {
+    const ws = makeTempWorkspace();
+    const file = path.join(ws,'.codesys-anywhere','operation.lock');
+    const key = crypto.generateKeyPairSync('rsa',{modulusLength:2048}).privateKey;
+    const pid = Number(execFileSync(process.execPath,['-p','process.pid'],{encoding:'utf8'}));
+    const past = new Date(Date.now()-180000);
+    const raw = JSON.stringify({pid,started:past.toISOString()});
+    fs.mkdirSync(path.dirname(file));
+    fs.writeFileSync(file,raw);
+    fs.utimesSync(file,past,past);
+    const decline=vi.fn(async()=>false);
+    await expect(updateRunningBridge(ws,key,{},undefined,decline)).rejects.toMatchObject({code:'OPERATION_IN_PROGRESS'});
+    expect(decline).toHaveBeenCalledWith(pid,past.toISOString());
+    expect(fs.readFileSync(file,'utf8')).toBe(raw);
+    const replacement = JSON.stringify({pid:process.pid,started:new Date().toISOString()});
+    const stopped = new Error('stop after retry');
+    await expect(updateRunningBridge(ws,key,{},()=>{throw stopped;},async()=>{
+      fs.writeFileSync(file,replacement);
+      return true;
+    })).rejects.toBe(stopped);
+    expect(fs.readFileSync(file,'utf8')).toBe(replacement);
+    fs.writeFileSync(file,raw);
+    fs.utimesSync(file,past,past);
+    expect((await updateRunningBridge(ws,key,{},undefined,async()=>true)).diskDeployed).toBe(true);
+    expect(fs.existsSync(file)).toBe(false);
+  });
 
   it('verifies a signed same-version handover and retains the lock through the new timer beat', async () => {
     const ws = makeTempWorkspace();

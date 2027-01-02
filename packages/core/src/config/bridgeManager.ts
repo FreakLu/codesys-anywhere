@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import os from 'node:os';
 import { AgentHeartbeat } from '../types';
 import { FileQueueTransport } from '../transport/fileQueueTransport';
 import { PathMapper } from '../transport/pathMapper';
@@ -611,15 +612,78 @@ function verifyTreeManifest(rootDir: string, expected: Map<string, string>): boo
   }
 }
 
-function releaseOwnedLock(lockPath: string, lockOwner: string): void {
+// PID alone is ambiguous on a Mac/Windows share. Do not publish the account or hostname.
+const localClient = crypto.createHash('sha256')
+  .update(JSON.stringify([process.platform, os.hostname(), os.homedir()])).digest('hex');
+const lockBusy = 'Workspace busy. Wait for the current operation to finish and retry.';
+const lockUnknown = 'Workspace lock ownership is unknown. Check other clients before recovering operation.lock.';
+
+function readOperation(file: string) {
   try {
-    const raw = fs.readFileSync(lockPath, 'utf8');
-    const parsed = JSON.parse(raw) as { owner?: string };
-    if (parsed.owner === lockOwner) {
-      fs.unlinkSync(lockPath);
+    const stat = fs.lstatSync(file);
+    if (!stat.isFile() || stat.isSymbolicLink() || stat.size > 4096) return;
+    const raw = fs.readFileSync(file, 'utf8');
+    const data = JSON.parse(raw);
+    if (!data || !Number.isSafeInteger(data.pid) || data.pid <= 0 ||
+        typeof data.started !== 'string' || !Number.isFinite(Date.parse(data.started))) return;
+    return {raw, data, age:Date.now() - Math.max(stat.mtimeMs,Date.parse(data.started))};
+  } catch { return; } // Includes a writer between exclusive creation and its first write.
+}
+
+function abandoned(file: string) {
+  const lock = readOperation(file);
+  if (!lock) return;
+  const {data,age} = lock;
+  const legacy = Object.keys(data).sort().join(',') === 'pid,started';
+  if (legacy) {
+    if (age < 120000) return;
+  } else {
+    if (data.host !== localClient || !['sync','bridge_upgrade'].includes(data.operation) ||
+        typeof data.owner !== 'string' || !data.owner.startsWith(String(data.pid)+'-') ||
+        !/^[0-9]+-[a-f0-9-]{36}$/.test(data.owner) || age < 1500) return;
+    // A reload may still be executing in the IDE after the extension host exits.
+    if (data.operation === 'bridge_upgrade' &&
+        (!Number.isFinite(data.expires) || data.expires * 1000 >= Date.now())) return;
+  }
+  try {
+    process.kill(data.pid, 0); // Existence probe only. Access denied is not proof of exit.
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ESRCH') return {raw:lock.raw, legacy};
+  }
+}
+
+function recoverOperation(file: string, approvedLegacy?: string): boolean {
+  const stale = abandoned(file);
+  if (!stale || (stale.legacy && stale.raw !== approvedLegacy)) return false;
+  // Serialize competing reapers of this exact generation. A late waiter must
+  // re-read the owner after claiming it, even if the previous claim is gone.
+  const claim = file + '.recover-' + crypto.createHash('sha256').update(stale.raw).digest('hex');
+  try { fs.writeFileSync(claim, '', {flag:'wx'}); } catch { return false; }
+  try {
+    if (abandoned(file)?.raw !== stale.raw) return false;
+    fs.unlinkSync(file);
+    return true;
+  } catch { return false; }
+  finally { try { fs.unlinkSync(claim); } catch { /* scoped to the old generation */ } }
+}
+
+export function workspaceOperationBusy(root: string): boolean {
+  const file = path.join(root, METADATA_DIR_NAME, 'operation.lock');
+  return fs.existsSync(file) && abandoned(file)?.legacy !== false;
+}
+
+function releaseOwnedLock(lockPath: string, lockOwner: string, retries = 3): void {
+  try {
+    const current = readOperation(lockPath);
+    if (!current) {
+      if (fs.existsSync(lockPath) && retries) setTimeout(() => releaseOwnedLock(lockPath,lockOwner,retries-1),150).unref();
+      return;
     }
+    if (current.data.owner !== lockOwner || current.data.host !== localClient) return;
+    fs.unlinkSync(lockPath);
   } catch {
-    // Never blindly delete a lock whose ownership cannot be verified.
+    // A brief Windows sharing violation must not permanently block a live host.
+    if (retries) setTimeout(() => releaseOwnedLock(lockPath,lockOwner,retries-1), 150).unref();
   }
 }
 
@@ -652,7 +716,7 @@ function preserveBackupSafely(metaDir: string, tempBackupDir: string, preferredN
   }
 }
 
-function acquireUpgrade(workspaceRoot: string, instance?: string) {
+function acquireOperation(workspaceRoot: string, operation: 'sync'|'bridge_upgrade', instance?: string, approvedLegacy?: string) {
   const wsStat = fs.lstatSync(workspaceRoot, { throwIfNoEntry: false });
   if (!wsStat || wsStat.isSymbolicLink() || !wsStat.isDirectory()) {
     throw new BridgeUpgradeError('INVALID_WORKSPACE', `Workspace directory does not exist or is unsafe: ${workspaceRoot}`);
@@ -684,20 +748,23 @@ function acquireUpgrade(workspaceRoot: string, instance?: string) {
   const lockOwner = `${process.pid}-${crypto.randomUUID()}`;
   const expires = Math.floor(Date.now() / 1000) + 50;
   const lockPayload = JSON.stringify({
-    instance, expires,
-    pid: process.pid,
-    owner: lockOwner,
-    operation: 'bridge_upgrade',
+    instance, expires:operation === 'bridge_upgrade' ? expires : undefined,
+    pid: process.pid, host:localClient, owner:lockOwner, operation,
     started: new Date().toISOString(),
   });
   try {
-    fs.writeFileSync(opLockPath, lockPayload, { flag: 'wx' });
+    try {
+      fs.writeFileSync(opLockPath, lockPayload, {flag:'wx'});
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== 'EEXIST' || !recoverOperation(opLockPath,approvedLegacy)) throw err;
+      fs.writeFileSync(opLockPath, lockPayload, {flag:'wx'});
+    }
   } catch (err) {
     const code = (err as NodeJS.ErrnoException)?.code;
     if (code === 'EEXIST') {
       throw new BridgeUpgradeError(
         'OPERATION_IN_PROGRESS',
-        'Another CODESYS Anywhere operation is in progress (operation.lock present). Wait for it to finish before upgrading Bridge.'
+        readOperation(opLockPath)?.data.host === localClient ? lockBusy : lockUnknown
       );
     }
     if (code === 'EACCES' || code === 'EPERM' || code === 'EROFS') {
@@ -712,7 +779,41 @@ function acquireUpgrade(workspaceRoot: string, instance?: string) {
   return { metaDir, opLockPath, lockOwner, expires };
 }
 
-type UpgradeLock = ReturnType<typeof acquireUpgrade>;
+type UpgradeLock = ReturnType<typeof acquireOperation>;
+type LegacyRecovery = (pid:number, started:string) => Promise<boolean>;
+
+// The synchronous deployment API stays fail-fast. Interactive upgrades and
+// editor/CLI/MCP operations can yield to the current holder without blocking UI.
+async function waitForOperation(root:string, operation:'sync'|'bridge_upgrade', instance?:string,
+  waiting?:()=>void, confirmLegacy?:LegacyRecovery): Promise<UpgradeLock> {
+  const file = path.join(root,METADATA_DIR_NAME,'operation.lock');
+  const deadline = Date.now()+10000;
+  let notified = false;
+  let approved: string | undefined;
+  for (;;) {
+    try { return acquireOperation(root,operation,instance,approved); }
+    catch (err) {
+      if (!(err instanceof BridgeUpgradeError) || err.code !== 'OPERATION_IN_PROGRESS') throw err;
+      const old = confirmLegacy && !approved ? abandoned(file) : undefined;
+      if (old?.legacy && confirmLegacy) {
+        const {pid,started} = JSON.parse(old.raw);
+        if (!await confirmLegacy(pid,started)) throw err;
+        approved = old.raw;
+        continue;
+      }
+      if (Date.now() >= deadline) throw err;
+      if (!notified) waiting?.();
+      notified = true;
+      await new Promise(resolve => setTimeout(resolve,150));
+    }
+  }
+}
+
+export async function acquireSyncOperation(root:string): Promise<()=>void> {
+  const lock = await waitForOperation(root,'sync');
+  return () => releaseOwnedLock(lock.opLockPath,lock.lockOwner);
+}
+
 type ReloadDeployment = {
   publicKey: string;
   files: Map<string, string>;
@@ -720,7 +821,7 @@ type ReloadDeployment = {
 };
 
 export function upgradeCodesysBridge(workspaceRoot: string, options?: UpgradeBridgeOptions): UpgradeBridgeResult {
-  const lock = acquireUpgrade(workspaceRoot);
+  const lock = acquireOperation(workspaceRoot,'bridge_upgrade');
   try {
     return deployLocked(workspaceRoot, lock, options);
   } finally {
@@ -996,7 +1097,8 @@ function ownsUpgrade(lock: UpgradeLock): boolean {
 // a caller-specified module, script, import path or command to execute.
 export async function updateRunningBridge(workspaceRoot: string, privateKey: crypto.KeyObject,
   options: Pick<UpgradeBridgeOptions,'clientVersion'|'explicitBridgeSourceDir'>,
-  progress?: (step: 'prepare'|'deploy'|'verify') => void): Promise<UpgradeBridgeResult> {
+  progress?: (step: 'wait'|'prepare'|'deploy'|'verify') => void,
+  confirmLegacy?: LegacyRecovery): Promise<UpgradeBridgeResult> {
   const transport = new FileQueueTransport(workspaceRoot);
   const hb = transport.getHeartbeat();
   const jwk = crypto.createPublicKey(privateKey).export({format:'jwk'});
@@ -1011,35 +1113,42 @@ export async function updateRunningBridge(workspaceRoot: string, privateKey: cry
   const busy = () => new BridgeUpgradeError('OPERATION_IN_PROGRESS',
     'Save the project, finish pending operations and log out before updating Bridge.');
   if (hb && (hb.plcOnline !== false || hb.projectActivity || hb.watchSession || hb.projectDirty !== false)) throw busy();
-  if (hb && !instance && fs.existsSync(transport.requestsDir) &&
-      fs.readdirSync(transport.requestsDir).some(n => /^req-.*\.json$/.test(n))) throw busy();
   if (!hb && fs.existsSync(transport.heartbeatFile)) {
     // A stalled UI thread can leave an old beat during login or download.
     const last = transport.getHeartbeat(Number.MAX_SAFE_INTEGER);
     if (!last || last.plcOnline !== false || last.projectActivity || last.watchSession || last.projectDirty !== false ||
         Date.now() - last.timestamp * 1000 < 120000) throw busy();
   }
-  const lock = acquireUpgrade(workspaceRoot, instance);
+  const lock = await waitForOperation(workspaceRoot,'bridge_upgrade',instance,()=>progress?.('wait'),confirmLegacy);
   const owner = lock.lockOwner;
   const marker = path.join(transport.transportRoot, 'bridge-reload-' + owner + '.json');
   const temp = marker + '.tmp';
   try {
-    let ready = hb;
-    if (hb && instance) {
+    // Waiting for the previous writer (or a human checking a legacy lock)
+    // may have outlived the original heartbeat or changed the bound project.
+    const current = transport.getHeartbeat();
+    if (current?.pid !== hb?.pid || current?.openProjectPath !== hb?.openProjectPath ||
+        current?.bridgeReload?.instance !== hb?.bridgeReload?.instance ||
+        (current && (current.plcOnline !== false || current.projectDirty !== false ||
+          current.projectActivity || current.watchSession))) throw busy();
+    if (!instance && fs.existsSync(transport.requestsDir) &&
+        fs.readdirSync(transport.requestsDir).some(n => /^req-.*\.json$/.test(n))) throw busy();
+    let ready = current;
+    if (current && instance) {
       progress?.('prepare');
-      ready = await transport.waitForReload(hb, owner, 'ready', 8000);
+      ready = await transport.waitForReload(current, owner, 'ready', 8000);
       if (ready?.bridgeReload?.phase !== 'ready' || !ownsUpgrade(lock)) throw busy();
     }
     progress?.('deploy');
     if (!ownsUpgrade(lock)) throw busy();
     const live = transport.getHeartbeat();
     if ((live?.pid !== hb?.pid || live?.openProjectPath !== hb?.openProjectPath ||
-        live?.projectSaveStamp !== hb?.projectSaveStamp) ||
+        live?.projectSaveStamp !== current?.projectSaveStamp) ||
         (live && (live.plcOnline !== false || live.projectDirty !== false || live.watchSession || live.projectActivity)) ||
         (instance && (live?.bridgeReload?.owner !== owner || live.bridgeReload.phase !== 'ready'))) throw busy();
     const result = deployLocked(workspaceRoot, lock, {...options, heartbeat:ready}, deployment);
-    if (!hb || !instance) {
-      if (hb) {
+    if (!current || !instance) {
+      if (current) {
         result.runningUpdated = false;
         result.reloadRequired = true;
         result.nextStep = 'Reload the deployed Bridge once in CODESYS to enable hot updates.';
@@ -1057,7 +1166,7 @@ export async function updateRunningBridge(workspaceRoot: string, privateKey: cry
     } catch {
       return restoreReload(result, deployment, lock);
     }
-    const beat = await transport.waitForReload(hb, owner, 'active', 15000);
+    const beat = await transport.waitForReload(current, owner, 'active', 15000);
     if (beat?.bridgeReload?.phase === 'failed') return restoreReload(result, deployment, lock);
     if (!beat || beat.bridgeReload?.phase !== 'active' || beat.agentVersion !== result.deployedVersion ||
         !beat.capabilities?.includes('bridge_reload_v1') || !evaluateHeartbeatProtocol(beat).protocolCompatible) {

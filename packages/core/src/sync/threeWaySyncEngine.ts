@@ -1,6 +1,6 @@
 import {GitPaused, snapshot, fingerprint, hasMarkers, checkMarkers, worktreeIdentity} from '../git/worktreeGuard';
 import { checkGitEnvironment, GitEnvironmentReport } from '../git/gitEnvironment';
-import { evaluateHeartbeatProtocol, inspectBridgeStatus, InspectBridgeOptions } from '../config/bridgeManager';
+import { acquireSyncOperation, evaluateHeartbeatProtocol, inspectBridgeStatus, InspectBridgeOptions } from '../config/bridgeManager';
 import {linkInspection} from '../diagnostics/inspectionLinks';
 import { diagnose, environmentFindings } from '../diagnostics/projectDiagnosis';
 import fs from 'node:fs';
@@ -137,19 +137,7 @@ export class ThreeWaySyncEngine {
   // The editor, MCP and CLI may share a folder, but must not write concurrently.
   // Never steal a slow writer's lock. A crash leaves a visible recovery marker.
   private async exclusive<T>(operation: () => Promise<T>, checkGit=true): Promise<T> {
-    const lock = path.join(this.workspaceRoot, '.codesys-anywhere', 'operation.lock');
-    fs.mkdirSync(path.dirname(lock), { recursive: true });
-    const deadline = Date.now() + 10000;
-    for (;;) {
-      try {
-        fs.writeFileSync(lock, JSON.stringify({ pid: process.pid, started: new Date().toISOString() }), { flag: 'wx' });
-        break;
-      } catch (err) {
-        if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err;
-        if (Date.now() >= deadline) throw new Error('Workspace busy. Wait for the other client. After a crash, check operation.lock.');
-        await new Promise(resolve => setTimeout(resolve, 100));
-      }
-    }
+    const release = await acquireSyncOperation(this.workspaceRoot);
     try {
       if (checkGit) this.capture();
       return await operation();
@@ -165,7 +153,7 @@ export class ThreeWaySyncEngine {
       }
       throw error;
     } finally {
-      fs.unlinkSync(lock);
+      release();
     }
   }
 
