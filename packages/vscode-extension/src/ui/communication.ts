@@ -108,11 +108,11 @@ export function communicationPage(nonce:string) {
     const statusLine=document.querySelector('[role=status]');
     let busy=false, timer, started=0;
     const gateway=()=>document.getElementById('gateway');
-    function wait(label){
+    function wait(label,entering=false){
       clearInterval(timer);
       const tick=()=>{
         const elapsed=Math.floor((Date.now()-started)/1000);
-        statusLine.textContent=label+' · '+elapsed+' s'+(elapsed>=8?' · '+${JSON.stringify(tr('Check CODESYS for a format upgrade, certificate or sign-in prompt.'))}:'');
+        statusLine.textContent=label+' · '+elapsed+' s'+(elapsed>=8 && !entering?' · '+${JSON.stringify(tr('Check CODESYS for a format upgrade, certificate or sign-in prompt.'))}:'');
       };
       tick();timer=setInterval(tick,1000);
     }
@@ -120,7 +120,7 @@ export function communicationPage(nonce:string) {
       if(busy)return;
       busy=true;started=Date.now();
       button.disabled=true;
-      main.querySelectorAll('[data-action],select').forEach(el=>el.disabled=true);
+      main.querySelectorAll('[data-action]:not([data-action="log"]),select').forEach(el=>el.disabled=true);
       statusLine.setAttribute('aria-busy','true');
       wait(${JSON.stringify(tr('Waiting for CODESYS…'))});
       api.postMessage({action,index,gateway:gateway()?.value});
@@ -131,7 +131,7 @@ export function communicationPage(nonce:string) {
       const g=option.dataset;
       const recent=main.querySelector('[data-action="reselect"]');
       if(recent)recent.hidden=recent.dataset.gateway!==gateway().value;
-      const different=gateway().value!==gateway().dataset.current;
+      const different=gateway().value.toLowerCase()!==gateway().dataset.current.toLowerCase();
       main.querySelectorAll('#application button:not([data-action="save"])').forEach(b=>{
         if(!b.dataset.original)b.dataset.original=String(b.disabled);
         b.disabled=different || b.dataset.original==='true';
@@ -158,6 +158,7 @@ export function communicationPage(nonce:string) {
         }
         return;
       }
+      if(busy && b.dataset.action==='log'){api.postMessage({action:'log'});return}
       if(b.dataset.action==='apply'){
         const dialog=b.closest('dialog');
         dialog.onclose=null;dialog.close();
@@ -192,7 +193,7 @@ export function communicationPage(nonce:string) {
       main.querySelectorAll('[data-action="apply"]').forEach(b=>b.disabled=true);
     });
     window.addEventListener('message',({data})=>{
-      if(data.busy){wait(data.status);return}
+      if(data.busy){wait(data.status,data.entering);return}
       const previous=busy?null:gateway()?.value;
       const dialog=main.querySelector('dialog[open]');
       if(dialog && !busy){

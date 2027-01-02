@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { editorSession, FileQueueTransport, ThreeWaySyncEngine } from '@codesys-anywhere/core';
+import { promptEditorSession, editorSession, FileQueueTransport, ThreeWaySyncEngine } from '@codesys-anywhere/core';
 import { CodesysMcpServer, CodesysAgentToolService, runCli } from '../src';
 import { analyze } from '../src/analysis';
 
@@ -76,6 +76,57 @@ it('returns only IDE communication facts via MCP and CLI and rejects stale or in
   await expect(query('communication-info')).rejects.toThrow('ONLINE_TARGET_CHANGED');
   beat.capabilities.pop(); publish();
   await expect(query('communication-info')).rejects.toThrow('ONLINE_BRIDGE_UPDATE_REQUIRED');
+});
+
+it('MCP prompts on the IDE desktop and exchanges only opaque IDs, never credential fields',async()=>{
+  const transport=new FileQueueTransport(ws);
+  transport.ensureDirectories();
+  new ThreeWaySyncEngine(ws).updateConfig({projectFile:'Demo.project'});
+  const beat={timestamp:Date.now()/1000,protocolVersion:1,pid:123,projectOpen:true,projectKind:'project',
+    openProjectPath:path.join(ws,'Demo.project'),capabilities:['sync_v1','write_guard','online_session_v1','online_watch_v1','editor_session_v1','device_prompt_v1'],writeCompatible:false,
+    projectDirty:false,plcOnline:false,safetyFirewall:'approved_online_read_only'};
+  fs.writeFileSync(transport.heartbeatFile,JSON.stringify(beat));
+  const ticket='10000000-0000-4000-8000-000000000001',lease='20000000-0000-4000-8000-000000000002';
+  const prompt='30000000-0000-4000-8000-000000000003';
+  const sent:Record<string,string>[]=[];
+  const server=new CodesysMcpServer(ws);
+  const call=async(args:Record<string,string>)=>{
+    const res:any=await server.handleJsonRpcMessage({id:1,jsonrpc:'2.0',method:'tools/call',
+      params:{name:'codesys_online_login_prompt',arguments:args}});
+    return JSON.parse(res.result.content[0].text);
+  };
+  let ready=false;
+  const timer=setInterval(()=>{
+    for(const file of fs.readdirSync(transport.requestsDir).filter(f=>f.startsWith('req-'))){
+      const request=path.join(transport.requestsDir,file);
+      const {id,params}=JSON.parse(fs.readFileSync(request,'utf8'));
+      fs.unlinkSync(request);
+      sent.push(params);
+      const status={target:'device',label:'fixture',approved:true,pending:false,programMatches:false,
+        editorOwned:false,owned:false,readable:false,state:'offline'};
+      const data=params.mode==='status'?{...status,ticket}:params.mode==='cancel'?{cancelled:true}:
+        ready?{...status,state:'run',lease,owned:true,readable:true,programMatches:true,extra:'private'}:
+        {waiting:true,prompt,label:'fixture',pipe:'f'.repeat(32)};
+      fs.writeFileSync(path.join(transport.responsesDir,'res-'+id+'.json'),JSON.stringify({id,ok:true,data}));
+    }
+  },5);
+  try{
+    for(const key of ['username','password','pipe','channel'])
+      await expect(query('online-login-prompt',{[key]:'private'})).rejects.toThrow('Unknown argument');
+    expect(await call({})).toEqual({waiting:true,prompt,expiresInSeconds:90});
+    expect(await call({prompt})).toEqual({waiting:true,prompt});
+    ready=true;
+    const result=await call({prompt});
+    expect(result).toMatchObject({waiting:false,readable:true,lease});
+    expect(result.extra).toBeUndefined();
+    expect(sent).toEqual([{mode:'status'},{mode:'prompt',operation:'login',ticket,channel:'terminal'},
+      {mode:'finish',prompt},{mode:'finish',prompt}]);
+    ready=false;
+    await expect(promptEditorSession(ws,'login',()=>true,async()=>{throw Error('private');}))
+      .rejects.toThrow('PROMPT_UNAVAILABLE');
+    expect(sent.at(-1)).toEqual({mode:'cancel',prompt});
+    expect(JSON.stringify(sent)).not.toContain('private');
+  }finally{ clearInterval(timer); }
 });
 
 it('shares an existing editor session without granting autonomous login or exposing editor operations',async()=>{

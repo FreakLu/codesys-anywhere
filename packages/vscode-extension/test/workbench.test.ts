@@ -233,7 +233,10 @@ it('reopens the same unconsumed device scan after cancellation without scanning 
     expect(html).toContain('data-action="login"');
     expect(html).not.toMatch(/data-action="login"[^>]*disabled|Read access|Request read access/);
     await receive({action:'login',gateway:'gw'});
-    expect(manage).toHaveBeenCalledWith('/workspace',expect.any(Function),'login');
+    expect(manage).toHaveBeenCalledWith('/workspace',expect.any(Function),'login',expect.any(Function));
+    expect(html).toContain('data-action="native"');
+    expect(post.mock.lastCall?.[0].html).not.toMatch(/data-action="login"[^>]*disabled/);
+    expect(post.mock.lastCall?.[0].html).toMatch(/data-action="watch"[^>]*disabled/);
     expect(scan).toHaveBeenCalledTimes(2);
   }finally{
     dispose?.();

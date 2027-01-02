@@ -755,7 +755,8 @@ export function activate(context: vscode.ExtensionContext): void {
     active=>{ const conflicts=Object.values(active.getState().conflicts); return conflicts.length===1 ? statusFor(active,conflicts[0]) : undefined; }
   );
 
-  const access=new OnlineAccess(context,()=>refreshAllUi());
+  const deviceLog=(status:string)=>output.appendLine('[DEVICE] '+new Date().toISOString()+' '+status);
+  const access=new OnlineAccess(context,()=>refreshAllUi(),deviceLog);
   let communicationPanel:vscode.WebviewPanel|undefined;
   context.subscriptions.push(vscode.commands.registerCommand('codesysAnywhere.communicationInfo',(device?:string)=>{
     const root=getWorkspaceRoot(), active=engine;
@@ -763,7 +764,7 @@ export function activate(context: vscode.ExtensionContext): void {
     communicationPanel?.dispose();
     const panel=communicationPanel=openDevicePanel(root,active,access,()=>engine===active && root===getWorkspaceRoot(),
       crypto.randomBytes(16).toString('hex'),typeof device==='string'?device:undefined,
-      label=>{deviceActivity=label;refreshAllUi();});
+      label=>{deviceActivity=label;refreshAllUi();},deviceLog);
     panel.onDidDispose(()=>{if(communicationPanel===panel)communicationPanel=undefined;});
   }),{dispose:()=>communicationPanel?.dispose()});
   context.subscriptions.push(vscode.commands.registerCommand('codesysAnywhere.onlineAccess',

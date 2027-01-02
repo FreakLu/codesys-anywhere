@@ -5,7 +5,7 @@ import {
   summarizeWatchCapture,
   summarizeLiveWatch,
   liveWatchSession,
-  onlineSession,
+  onlineSession, promptDeviceLogin,
   communicationInfo, dialogStatus,
   searchWatchVariables,
   watchDiagnosis,
@@ -33,7 +33,8 @@ const commands = [
   ['communication-info','communication_info','Read saved project communication settings, gateway and previous scan records from the active IDE. Cache may be stale. No network scan, login, device verification or configuration changes.', ''],
   ['online-status','online_status','Check the bound IDE target, program match and RUN state. readable permits observation of the current session. approved permits autonomous login. No login or prompt.', ''],
   ['online-request','online_request','Ask once for autonomous agent login to this workspace and target. Skip when an existing session is readable. Returns immediately. Check online_status for approval. Never self-approve.', ''],
-  ['online-login','online_login','Log in to the approved target with Keep. Never download, change or start a program. Reuse a manual session without taking ownership. Use watch_signals and watch_snapshot only if readable. Save any returned lease for online_logout.', ''],
+  ['online-login-prompt','online_login_prompt','For an approved physical device requiring credentials, open a private 90-second terminal on the Windows IDE desktop. Never request credentials in chat. Call again with the returned prompt ID every 2 seconds until waiting=false. Keep the resulting lease for online_logout. No download or start.', 'prompt'],
+  ['online-login','online_login','Log in to the approved target with Keep. For devices needing credentials use online_login_prompt instead. Never download, change or start a program. Reuse a manual session without taking ownership. Use watch_signals and watch_snapshot only if readable. Save any returned lease for online_logout.', ''],
   ['online-logout','online_logout','Release only the session created by online_login. Requires its lease. Never releases a manual session or stops the application.', 'lease!'],
   ['online-revoke','online_revoke','Revoke local read permission and end monitoring. Does not log out. Release an owned session separately.', ''],
   ['watch-signals', 'watch_signals',
@@ -280,6 +281,7 @@ export async function analyze(command: string, workspace: string, args: Record<s
   }
   if (command==='dialog-status') return dialogStatus(workspace);
   if (command==='communication-info') return communicationInfo(workspace);
+  if (command==='online-login-prompt') return promptDeviceLogin(workspace,args.prompt as string|undefined);
   if (command.startsWith('online-')) return onlineSession(workspace,
     command.slice(7) as Parameters<typeof onlineSession>[1], args.lease as string|undefined);
   function withWriters<T extends {signals: {name: string}[]}>(report: T) {

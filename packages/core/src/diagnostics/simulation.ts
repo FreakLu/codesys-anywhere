@@ -216,6 +216,16 @@ export function checkQueue(root: string) {
 }
 
 const onlineHints:Record<string,string> = {
+  PROMPT_INVALID: 'The device sign-in channel could not be verified. Try again.',
+  PROMPT_UNAVAILABLE: 'Device sign-in is unavailable. Use the CODESYS login window.',
+  PROMPT_CANCELLED: 'Device sign-in cancelled.',
+  PROMPT_EXPIRED: 'Device sign-in expired. Log in again.',
+  DEVICE_PATH_INACTIVE: 'The IDE still reports an untracked path. Activate the device in CODESYS and refresh.',
+  DEVICE_LOGIN_FAILED: 'Device login failed. Check the credentials, device permissions and application in CODESYS.',
+  ONLINE_LOGIN_FAILED: 'CODESYS did not establish an application session. Check the device login and installed program.',
+  CREDENTIAL_CLEAR_FAILED: 'Close CODESYS to clear the script credentials before another login.',
+  DEVICE_BUSY: 'Finish the current device operation before trying again.',
+  LOCAL_APPROVAL_REQUIRED: 'Use online-request to approve this device first.',
   SCAN_CHANGED: 'The gateway cannot confirm the selected device. Check its address and scan again.',
   SELECTION_EXPIRED: 'Selection expired. Refresh and scan again.',
   ONLINE_BRIDGE_UPDATE_REQUIRED: 'Update the interactive Bridge and reload it in CODESYS.',
@@ -286,14 +296,7 @@ async function runOnlineSession(workspace:string, mode:OnlineOperation, lease:st
       params.mode==='authenticate' || params.mode==='login'?120000:10000);
     if(!res.ok || !res.data) throw new OnlineAccessError(res.code || 'ONLINE_ACCESS_FAILED');
     const a=res.data;
-    if(!['simulation','device'].includes(a.target) || !['offline','online','run','stop','unknown'].includes(a.state) ||
-        (a.state==='unknown' && (a.readable || a.owned || a.programMatches || typeof a.issue!=='string' || !a.issue)) ||
-        typeof a.label!=='string' || ![a.approved,a.pending,a.readable,a.programMatches,a.owned].every(v=>typeof v==='boolean') ||
-        (a.sessionRead!==undefined && typeof a.sessionRead!=='boolean') ||
-        (a.editorOwned!==undefined && (typeof a.editorOwned!=='boolean' || (a.editorOwned && !a.owned))) ||
-        (a.readable && (!(a.approved || a.sessionRead===true) || !a.programMatches || a.state!=='run')) ||
-        (a.lease!==undefined && (params.mode!=='login' || !a.owned || !uuid.test(a.lease))))
-      throw Error('INVALID_SESSION_REPLY');
+    validateSessionReply(a,params.mode);
     return a;
   };
   const initial=await call({mode:'status'});
@@ -312,11 +315,101 @@ async function runOnlineSession(workspace:string, mode:OnlineOperation, lease:st
     result=await call({mode,ticket:initial.ticket,...(lease ? {lease} : {})});
     if(result.target!==initial.target) throw new OnlineAccessError('ONLINE_TARGET_CHANGED');
   }
+  return publicSession(result,mode);
+}
+
+function validateSessionReply(a:AccessReply,mode:string) {
+  if(!['simulation','device'].includes(a.target) || !['offline','online','run','stop','unknown'].includes(a.state) ||
+      (a.state==='unknown' && (a.readable || a.owned || a.programMatches || typeof a.issue!=='string' || !a.issue)) ||
+      typeof a.label!=='string' || ![a.approved,a.pending,a.readable,a.programMatches,a.owned].every(v=>typeof v==='boolean') ||
+      (a.sessionRead!==undefined && typeof a.sessionRead!=='boolean') ||
+      (a.editorOwned!==undefined && (typeof a.editorOwned!=='boolean' || (a.editorOwned && !a.owned))) ||
+      (a.readable && (!(a.approved || a.sessionRead===true) || !a.programMatches || a.state!=='run')) ||
+      (a.lease!==undefined && (mode!=='login' || !a.owned || !uuid.test(a.lease))))
+    throw Error('INVALID_SESSION_REPLY');
+}
+
+function publicSession(result:AccessReply,mode:string) {
   // The action ticket is private to this transaction. Only the caller that created
   // a login receives the corresponding logout lease.
   const {target,label,approved,pending,state,readable,owned,programMatches,issue,sessionRead,editorOwned}=result;
   return {target,label,approved,pending,state,readable,owned,programMatches,issue,sessionRead,editorOwned,
     ...(mode==='login' && result.lease ? {lease:result.lease} : {})};
+}
+
+type DeviceInput = (label:string, pipe:string, pid:number)=>Promise<void>;
+type DevicePrompt = {prompt:string;waiting:true;label?:string;pipe?:string};
+
+// Only prompt IDs cross the file queue. The MCP surface cannot select the editor channel.
+export function promptDeviceLogin(workspace:string, prompt?:string) {
+  return promptedSession(workspace,false,'login',prompt);
+}
+
+export function promptEditorSession(workspace:string, mode:'login'|'authenticate',
+  current:()=>boolean, input?:DeviceInput) {
+  return promptedSession(workspace,true,mode,undefined,current,input);
+}
+
+async function promptedSession(workspace:string, editor:boolean, operation:'login'|'authenticate',
+  existing?:string, current=()=>true, input?:DeviceInput) {
+  if(existing!==undefined && !uuid.test(existing)) throw new OnlineAccessError('PROMPT_INVALID');
+  const engine=new ThreeWaySyncEngine(workspace);
+  const initial=engine.transport.getHeartbeat(5000);
+  if(!initial) throw new OnlineAccessError('BRIDGE_OFFLINE');
+  if(!supportsOnlineSession(initial) || !initial.capabilities?.includes('device_prompt_v1') ||
+    (editor && !initial.capabilities.includes('editor_session_v1')))
+    throw new OnlineAccessError('ONLINE_BRIDGE_UPDATE_REQUIRED');
+  const request=async<T>(params:Record<string,string>)=>{
+    const beat=engine.transport.getHeartbeat(5000);
+    if(!beat || !current() || beat.pid!==initial.pid || !beat.projectOpen || beat.projectKind!=='project' ||
+      !engine.sameProject(engine.getConfig().projectFile,beat.openProjectPath) ||
+      beat.openProjectPath!==initial.openProjectPath || beat.projectSaveStamp!==initial.projectSaveStamp)
+      throw new OnlineAccessError('ONLINE_TARGET_CHANGED');
+    if(beat.projectDirty!==false) throw new OnlineAccessError('SAVE_PROJECT_FIRST');
+    if(beat.plcOnline!==false) throw new OnlineAccessError('ALREADY_LOGGED_IN');
+    checkQueue(workspace);
+    const res=await engine.transport.sendRequest<T>(editor?'device_editor':'online_access',params,
+      params.mode==='finish'?120000:10000);
+    if(!res.ok || !res.data) throw new OnlineAccessError(res.code || 'DEVICE_LOGIN_FAILED');
+    return res.data;
+  };
+  let prompt=existing;
+  if(!prompt){
+    const status=await request<AccessReply>({mode:'status'});
+    if(status.target!=='device' || status.state!=='offline' || !uuid.test(status.ticket||''))
+      throw new OnlineAccessError(status.issue || 'DEVICE_ROUTE_UNVERIFIED');
+    if(!editor && !status.approved) throw new OnlineAccessError('LOCAL_APPROVAL_REQUIRED');
+    const begin=await request<DevicePrompt>({mode:'prompt',operation,ticket:status.ticket!,channel:input?'editor':'terminal'});
+    if(!begin.waiting || !uuid.test(begin.prompt) || typeof begin.label!=='string' ||
+        !begin.label || begin.label.length>1024 || /[\x00-\x1f\x7f-\x9f]/.test(begin.label))
+      throw new OnlineAccessError('PROMPT_INVALID');
+    prompt=begin.prompt;
+    if(!editor) return {waiting:true as const,prompt,expiresInSeconds:90};
+    if(input) {
+      try {
+        if(!current() || !begin.pipe || !/^[a-f0-9]{32}$/.test(begin.pipe))throw new OnlineAccessError('PROMPT_INVALID');
+        await input(begin.label,begin.pipe,initial.pid);
+      } catch(e) {
+        try { await request({mode:'cancel',prompt}); } catch { /* Bridge expires abandoned prompts. */ }
+        throw e instanceof OnlineAccessError ? e : new OnlineAccessError('PROMPT_UNAVAILABLE');
+      }
+    }
+  }
+  const deadline=Date.now()+90000;
+  do {
+    const answer:DevicePrompt|AccessReply=await request<DevicePrompt|AccessReply>({mode:'finish',prompt});
+    if('waiting' in answer) {
+      if(answer.waiting!==true || answer.prompt!==prompt) throw new OnlineAccessError('PROMPT_INVALID');
+      if(!editor) return {waiting:true as const,prompt};
+      await delay(500);
+      continue;
+    }
+    validateSessionReply(answer,operation);
+    if(answer.target!=='device' || (operation==='login' && (!answer.lease || answer.editorOwned!==editor)))
+      throw new OnlineAccessError('ONLINE_TARGET_CHANGED');
+    return {waiting:false as const,...publicSession(answer,operation)};
+  } while(Date.now()<deadline);
+  throw new OnlineAccessError('PROMPT_EXPIRED');
 }
 
 function currentWatch(workspace: string) {
