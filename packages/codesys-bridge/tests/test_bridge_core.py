@@ -107,6 +107,38 @@ class TestCodesysBridge(unittest.TestCase):
             timer.Dispose.assert_called_once()
             self.assertFalse(state["running"])
 
+    def test_sp18_manager_survives_unsaved_conversion_and_reports_reload(self):
+        from codesys_anywhere_bridge import daemon_runner as runner
+        from types import SimpleNamespace
+        from unittest.mock import Mock, patch
+        target = os.path.join(self.temp_dir, "Converted.project")
+        self.runtime.seed_project_file(target, [])
+        self.runtime.projects.open(target)
+        self.runtime.system.version = "3.5.18.60"
+        self.runtime.system.ui_present = True
+        project = self.runtime.projects.primary
+        project.dirty = True
+        online = Mock()
+        timer = Mock()
+        timer.Tick.__iadd__ = Mock(return_value=timer.Tick)
+        modules = {"clr": Mock(), "System.Windows.Forms": SimpleNamespace(Timer=lambda: timer)}
+        with patch.object(runner, "_get_anchor_dict", return_value={}), patch.dict(
+                sys.modules, modules), patch.object(sys, "platform", "cli"), patch(
+                "codesys_anywhere_bridge.online_access.OnlineAccess",
+                side_effect=runner.AgentError("SAVE_PROJECT_FIRST", "dirty")), patch(
+                "codesys_anywhere_bridge.bridge_core._bind_sp15_login_query", return_value=lambda: 0):
+            agent = runner.start_codesys_ui_daemon(self.temp_dir, self.runtime.projects, self.runtime.system, online)
+            self.assertEqual(agent.build_status_payload()["onlineIssue"], "SAVE_PROJECT_FIRST")
+            project.dirty = False
+            beat = agent.build_status_payload()
+            self.assertEqual(beat["onlineIssue"], "ONLINE_RELOAD_REQUIRED")
+            self.assertIs(beat["plcOnline"], False)
+            self.assertFalse(beat["writeCompatible"])
+            self.assertIsNone(beat["onlineAccess"])
+            agent._login_count = lambda: None
+            self.assertIsNone(agent.is_plc_online())
+            online.create_online_application.assert_not_called()
+
     def test_save_stamp_tracks_disk_without_export(self):
         target = os.path.join(self.temp_dir, "Saved.project")
         self.runtime.seed_project_file(target, [])

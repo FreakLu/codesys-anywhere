@@ -418,15 +418,15 @@ class CodesysBridge(object):
         if project is None:
             return False
         for attr in ("dirty", "is_dirty"):
-            val = getattr(project, attr, None)
-            if hasattr(val, "__call__"):
-                try:
-                    return bool(val())
-                except Exception:
-                    pass
-            elif val is not None:
-                return bool(val)
-        return False
+            try:
+                val = getattr(project, attr, None)
+                if hasattr(val, "__call__"):
+                    val = val()
+                if isinstance(val, bool):
+                    return val
+            except Exception:
+                continue
+        return None
 
     def _loading_libraries(self):
         try:
@@ -553,13 +553,19 @@ class CodesysBridge(object):
         codesys_ver = self._ide_version()
         logged_in = self.is_plc_online()
         stamp = self._save_stamp(project)
+        dirty = self._project_dirty(project)
+        issue = self.online_issue
+        # Conversion can dirty a legacy project at launch. A later save clears
+        # that reason but cannot create an online handle on the timer thread.
+        if project is not None and (issue == "NO_PROJECT_OPEN" or
+                                    (issue == "SAVE_PROJECT_FIRST" and stamp and dirty is False)):
+            issue = "ONLINE_RELOAD_REQUIRED"
         activity = "opening" if self.opening_project else "libraries" if project is not None and self._loading_libraries() else None
         access = self.online_access.heartbeat() if self.online_access else None
         watch_session = self.online_access.watch_session(logged_in, access) if self.online_access else None
         return {
             "onlineAccess": access,
-            "onlineIssue": ("ONLINE_RELOAD_REQUIRED" if project is not None and self.online_issue == "NO_PROJECT_OPEN"
-                            else self.online_issue),
+            "onlineIssue": issue,
             "pid": os.getpid(),
             "timestamp": now_ts,
             "isoTime": iso_now,
@@ -580,7 +586,7 @@ class CodesysBridge(object):
             "openProjectPath": getattr(project, "path", "") if project is not None else "",
             "projectKind": self._project_kind(project),
             "projectSaveStamp": stamp,
-            "projectDirty": self._project_dirty(project),
+            "projectDirty": dirty,
             "plcOnline": logged_in,
             "plcProbe": self.plc_probe,
             "safetyFirewall": "approved_online_read_only" if self.online_access else "offline_only_no_plc_execution",
@@ -801,7 +807,10 @@ class CodesysBridge(object):
                 }
 
             switched_from = current.path
-            if self._project_dirty(current):
+            dirty = self._project_dirty(current)
+            if dirty is None:
+                raise AgentError("SAVE_STATE_UNKNOWN", "Cannot verify unsaved changes in the current project.")
+            if dirty:
                 if params.get("saveCurrentIfDirty", False):
                     self._create_rolling_backup(current, "pre-switch")
                     current.save()

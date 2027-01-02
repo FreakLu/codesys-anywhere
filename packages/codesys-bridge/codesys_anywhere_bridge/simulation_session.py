@@ -44,7 +44,7 @@ def _target(agent, allow_device=False, bound_device=None):
     _require(bound and os.path.normcase(os.path.abspath(os.path.join(root, bound))) == path,
              mismatch)
     stamp = agent._save_stamp(project)
-    _require(stamp and project.dirty is False, "SAVE_PROJECT_FIRST" if allow_device else "SAVE_SIMULATION_FIRST")
+    _require(stamp and agent._project_dirty(project) is False, "SAVE_PROJECT_FIRST" if allow_device else "SAVE_SIMULATION_FIRST")
     app = project.active_application
     _require(app is not None, "NO_ACTIVE_APPLICATION")
     active = normalize_guid(app.guid)
@@ -130,7 +130,7 @@ class SimulationSession(object):
         self.pending = self.bound_key = self.device = None
         if handle is not None:
             dispose = getattr(handle, "Dispose", None)
-            if callable(dispose):
+            if hasattr(dispose, "__call__"):
                 dispose()
             else:
                 import System

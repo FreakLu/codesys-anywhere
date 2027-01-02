@@ -28,7 +28,7 @@ def _accept_initial_open(agent):
             agent.process_pending_requests(max_requests=1)
             if agent._primary_project() is not None:
                 return
-        if not callable(delay):
+        if not hasattr(delay, "__call__"):
             return
         delay(100)
         if agent._primary_project() is not None:
@@ -94,10 +94,12 @@ def start_codesys_ui_daemon(workspace_root, projects_api, system_api, online_api
         pou_type_enum=pou_type_enum,
     )
     gui = sys.platform == "cli" and bool(getattr(system_api, "ui_present", True))
-    agent.use_sp15_manager = gui and "3.5.15." in agent._ide_version()
     state = _get_anchor_dict()
     from .online_access import OnlineAccess, supported_version
-    if gui and online_api is not None and supported_version(agent._ide_version()):
+    # A WinForms tick has no ScriptEngine stack on SP18. Query the validated
+    # manager even when a missing route or unsaved conversion blocks monitoring.
+    agent.use_sp15_manager = gui and supported_version(agent._ide_version())
+    if agent.use_sp15_manager and online_api is not None:
         import uuid
 
         initializing = True
@@ -132,7 +134,6 @@ def start_codesys_ui_daemon(workspace_root, projects_api, system_api, online_api
             print("[CODESYS Anywhere] Simulation handle unavailable: " + type(err).__name__)
         try:
             agent.online_access = OnlineAccess(agent, state)
-            agent.use_sp15_manager = True
         except AgentError as err:
             agent.online_issue = err.code
         except Exception:

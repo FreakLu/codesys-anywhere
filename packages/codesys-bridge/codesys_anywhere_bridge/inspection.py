@@ -71,7 +71,7 @@ def inspect_tree(project, name):
     def flag(node, key):
         try:
             value = getattr(node, key, False)
-            return (value() if callable(value) else value) is True
+            return (value() if hasattr(value, "__call__") else value) is True
         except Exception:
             return False
 

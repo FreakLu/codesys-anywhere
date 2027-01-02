@@ -52,10 +52,10 @@ def _route(device, inspect_name_only=False):
     # ScriptDeviceObject exposes the configured route directly and through
     # ScriptCommunicationSettings. Never mix halves of two different routes.
     get_settings = getattr(device, "get_device_communication_settings", None)
-    settings = get_settings() if callable(get_settings) else None
+    settings = get_settings() if hasattr(get_settings, "__call__") else None
     get_gateway = getattr(device, "get_gateway", None)
     get_address = getattr(device, "get_address", None)
-    direct = callable(get_gateway) and callable(get_address)
+    direct = hasattr(get_gateway, "__call__") and hasattr(get_address, "__call__")
     configured_gateway = getattr(settings, "gateway_guid", None)
     configured_address = getattr(settings, "device_address", None)
     # Only a passive report may describe name tracking before an address is known.
@@ -64,8 +64,8 @@ def _route(device, inspect_name_only=False):
     named = inspect_name_only and mode is not None and int(mode) == 0
     configured = configured_gateway is not None and (configured_address is not None or named)
     _require(direct or configured, "DEVICE_ROUTE_UNVERIFIED")
-    gateway = normalize_guid(get_gateway() if callable(get_gateway) else configured_gateway)
-    address = text((get_address() if callable(get_address) else configured_address) or "").strip()
+    gateway = normalize_guid(get_gateway() if hasattr(get_gateway, "__call__") else configured_gateway)
+    address = text((get_address() if hasattr(get_address, "__call__") else configured_address) or "").strip()
     if configured_gateway is not None:
         _require(normalize_guid(configured_gateway) == gateway, "DEVICE_ROUTE_UNVERIFIED")
     if configured_address is not None:
@@ -114,7 +114,7 @@ class OnlineAccess(object):
         self.shared = bool(session and session.handle is not None and not self.device)
         self.handle = session.bound_handle(self.key) if self.shared else agent.online.create_online_application(app)
         self.approval_error = None
-        if not all(callable(getattr(self.handle, name, None)) for name in ("read_values", "login", "logout")):
+        if not all(hasattr(getattr(self.handle, name, None), "__call__") for name in ("read_values", "login", "logout")):
             self.close()
             raise AgentError("MONITOR_API_UNAVAILABLE", "Missing ScriptOnlineApplication operations")
 
@@ -368,7 +368,7 @@ class OnlineAccess(object):
         if not self.shared and self.handle is not None:
             handle, self.handle = self.handle, None
             dispose = getattr(handle, "Dispose", None)
-            if callable(dispose):
+            if hasattr(dispose, "__call__"):
                 dispose()
             else:
                 from System import IDisposable

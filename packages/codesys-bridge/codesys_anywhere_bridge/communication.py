@@ -86,7 +86,7 @@ def _read(agent):
                   ideVersion=_label(agent._ide_version()), verifiedOnline=False)
     if route[0] == "device":
         settings = _get(device, "get_device_communication_settings")
-        settings = settings() if callable(settings) else None
+        settings = settings() if hasattr(settings, "__call__") else None
         endpoint = _label(_get(settings, "scanned_ip_address_and_port"))
         if endpoint and not re.match(r"^[0-9a-fA-F.:\[\]]+:[0-9]{1,5}$", endpoint):
             endpoint = None
