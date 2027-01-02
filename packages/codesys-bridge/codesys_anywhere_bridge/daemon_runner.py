@@ -61,6 +61,9 @@ def _get_anchor_dict():
 def stop_codesys_ui_daemon():
     state = _get_anchor_dict()
     state["running"] = False
+    stop_dialogs = state.pop("stop_dialogs", None)
+    if stop_dialogs:
+        stop_dialogs()
     stop_watch = state.pop("stop_watch", None)
     if stop_watch:
         stop_watch()
@@ -95,6 +98,12 @@ def start_codesys_ui_daemon(workspace_root, projects_api, system_api, online_api
     )
     gui = sys.platform == "cli" and bool(getattr(system_api, "ui_present", True))
     state = _get_anchor_dict()
+    if gui:
+        try:
+            from .dialog_worker import start as start_dialogs
+            state["stop_dialogs"] = start_dialogs(agent)
+        except Exception as exc:
+            print("[CODESYS Anywhere] Dialog monitor unavailable: " + type(exc).__name__)
     from .online_access import OnlineAccess, supported_version
     # A WinForms tick has no ScriptEngine stack on SP18. Query the validated
     # manager even when a missing route or unsaved conversion blocks monitoring.

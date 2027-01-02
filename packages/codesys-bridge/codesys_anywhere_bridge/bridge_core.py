@@ -369,6 +369,7 @@ class CodesysBridge(object):
         self.device_selection = None
         self.opening_project = False
         self.watch_launcher = None
+        self.dialog_session = None
         self.watch_ticket = None
         self.watch_issue = None
         self._login_count = None
@@ -585,6 +586,7 @@ class CodesysBridge(object):
             "capabilities": list(BRIDGE_CAPABILITIES) + (["simulation_watch_v1"] if self.watch_launcher and self.simulation_session else []) + \
                             (["online_session_v1", "online_watch_v1"] if self.online_access else []) + \
                             (["simulation_session_v1"] if self.simulation_session else []),
+            "dialogSession": self.dialog_session,
             "watchTicket": self.watch_ticket,
             "watchSession": watch_session,
             "watchIssue": self.watch_issue,

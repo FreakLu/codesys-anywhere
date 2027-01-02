@@ -84,6 +84,32 @@ class TestCodesysBridge(unittest.TestCase):
         for action in ("apply_changes", "save_project", "build", "open_project"):
             self.assertEqual(self.agent.dispatch_request(dict(action=action))["code"], "PLC_STATUS_UNKNOWN")
 
+    def test_dialog_worker_is_scoped_to_the_ide_and_cleaned_up(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock, patch
+        from codesys_anywhere_bridge.dialog_worker import start
+        info = SimpleNamespace(EnvironmentVariables={})
+        child = Mock(HasExited=False)
+        api = Mock()
+        api.Start.return_value = child
+        modules = {
+            "System": SimpleNamespace(Environment=SimpleNamespace(SystemDirectory="System32")),
+            "System.Diagnostics": SimpleNamespace(Process=api, ProcessStartInfo=lambda exe: info),
+            "System.IO": SimpleNamespace(File=SimpleNamespace(GetAttributes=lambda name: 0,
+                ReadAllText=lambda name: 'test'), FileAttributes=SimpleNamespace(ReparsePoint=1024))
+        }
+        with patch.dict(sys.modules, modules):
+            stop = start(self.agent)
+            session = info.EnvironmentVariables['CA_DIALOG_SESSION']
+            self.assertEqual(self.agent.build_status_payload()['dialogSession'], session)
+            self.assertEqual(info.EnvironmentVariables['CA_DIALOG_PID'], str(os.getpid()))
+            self.assertNotIn(self.temp_dir, info.Arguments)
+            self.assertTrue(info.CreateNoWindow)
+            self.assertFalse(info.UseShellExecute)
+            stop()
+            child.Kill.assert_called_once()
+            self.assertIsNone(self.agent.dialog_session)
+
     def test_sp15_gui_returns_and_stops_timer(self):
         from codesys_anywhere_bridge import daemon_runner as runner
         from types import SimpleNamespace
