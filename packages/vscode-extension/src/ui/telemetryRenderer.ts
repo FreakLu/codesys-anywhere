@@ -108,6 +108,7 @@ function statusGlyph(label:string, tone:string) {
 }
 
 const marks = {
+  route:'M2 2h4v4H2zM10 10h4v4h-4zM4 6v6h6M6 4h6v3',
   folder:'M1.5 12.8V3h5l1.6 2h5.5v1.6M1.5 12.8l2.2-6.2h11l-2.1 6.2Z',
   sync:'M2 7a6 6 0 0 1 10-3l2 2m0-4v4h-4M14 9a6 6 0 0 1-10 3l-2-2m0 4v-4h4',
   build:'M2 5l4-3 5 4-2 2-2-1.6L4 9 1.5 7l2-2M8 7l6 6-1.5 1.5-6-6',
@@ -255,9 +256,12 @@ function project(snap:TelemetryViewSnapshot) {
   const notice = simulation && sync.label.startsWith('PLC-LOCKED')
     ? tr('Writes paused') + (s.queuedRelPaths.length ? ' · '+s.queuedRelPaths.length+' '+tr('pending') : '') : activity;
   const stage = snap.activity;
+  const routeLabel=tr('Communication details');
   return `<div class="projectRow">
-    <button class="target" data-command="openProject" aria-label="${esc(switchLabel)}"
-      title="${esc(switchLabel+' · '+target)}" ${working?'disabled':''}>${mark('folder')}<span>${esc(path.win32.basename(target))}</span></button>
+    <button class="target" data-command="openProject" aria-label="${esc(switchLabel+' · '+target)}"
+      title="${esc(switchLabel+' · '+target)}" ${working?'disabled':''}>${mark('folder')}<span class="switchLabel">${esc(switchLabel)}</span><span class="fileLabel">${esc(path.win32.basename(target))}</span></button>
+    <button class="route" data-command="communicationInfo" title="${esc(routeLabel)}" aria-label="${esc(routeLabel)}"
+      ${working?'disabled':''}>${mark('route')}<span>${tr('Communication')}</span></button>
     ${s.lastBuildAt || s.buildErrors || s.buildWarnings ? `<button class="build ${build.tone}" data-command="problems"
       title="${esc([buildInfo,s.lastBuildAt].filter(Boolean).join(' · '))}">${esc(translateStatus(build.label))}</button>` : ''}
   </div>
@@ -316,28 +320,37 @@ export function renderTelemetryHtml(snap:TelemetryViewSnapshot):string {
   .projectRow,.commandBar,.editActions,.debugBar,.progress,.channel,.endpoint,.track{display:flex;align-items:center}
   svg{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.5;flex:none}
   main button svg{stroke-linecap:round;stroke-linejoin:round;width:15px;height:15px;flex:none}
-  .projectRow{gap:6px;justify-content:space-between}
-  .projectRow button,.progress button{display:flex;align-items:center;gap:6px;min-width:0;padding:3px 2px}
-  .target{font-weight:600;text-align:left;font-size:1em}
+  .projectRow{gap:6px;justify-content:space-between;min-height:24px}
+  .projectRow button,.progress button{display:flex;align-items:center;gap:5px;min-width:24px;min-height:24px;padding:1px 3px}
+  .projectRow .target,.projectRow .route{font-size:.92em;text-align:left}
+  .projectRow .route{margin-left:auto}
+  .route span{white-space:nowrap;text-overflow:ellipsis;overflow:hidden}
+  .fileLabel{display:none}
+  @media(max-width:320px){
+    .switchLabel{display:none}.fileLabel{display:inline;font-weight:600}
+    .projectRow:has(.build) .route span{display:none}
+    .projectRow:has(.build) .route{flex:none}
+  }
+  @media(max-width:245px){.route span{display:none}.projectRow .route{flex:none}}
   .target span,.build,.progress span{white-space:nowrap;text-overflow:ellipsis;overflow:hidden}
   .target svg,.status,.mode,.progress time{color:var(--vscode-descriptionForeground)}
   .projectRow .build{font-size:.82em;display:block;max-width:40%;flex:none}
-  .target:hover:enabled,.build:hover,.progress button:hover{background:var(--vscode-toolbar-hoverBackground)}
-  .commandBar{margin:7px 0 8px;gap:10px;justify-content:space-between}
+  .route:hover:enabled,.target:hover:enabled,.build:hover,.progress button:hover{background:var(--vscode-toolbar-hoverBackground)}
+  .commandBar{margin:4px 0 6px;gap:10px;justify-content:space-between}
   .editActions,.actionSplit{display:flex;min-width:0;align-items:stretch}
   .editActions{gap:6px}
   .commandBar button,.debugBar button{border:1px solid transparent;min-width:0;display:flex;justify-content:center;
     align-items:center;gap:4px;font-size:.9em;line-height:1.25;min-height:27px;margin:0;padding:4px 7px;width:auto}
   .commandBar button{border-color:var(--vscode-contrastBorder,color-mix(in srgb,currentColor 22%,transparent));border-radius:5px}
   .actionSplit>button:first-child{border-radius:5px 0 0 5px}
-  .actionSplit>.arrow{border-radius:0 5px 5px 0;padding:0;width:22px;flex:none;border-left:0}
+  .actionSplit>.arrow{border-radius:0 5px 5px 0;padding:0;width:24px;flex:none;border-left:0}
   .actionSplit>.arrow::after{content:'';border:4px solid transparent;border-bottom:0;border-top:5px solid currentColor}
   .commandBar button:focus-visible{z-index:1}
   .commandBar :is(.primary,.accent):enabled,.debugBar .primary:enabled{background:var(--vscode-button-background);color:var(--vscode-button-foreground);border-color:var(--vscode-button-border,transparent)}
   .commandBar .accent:enabled{box-shadow:inset 1px 0 color-mix(in srgb,currentColor 26%,transparent)}
   .commandBar :is(.primary,.accent):hover:enabled,.debugBar .primary:hover:enabled{background:var(--vscode-button-hoverBackground)}
   .commandBar .action:hover:enabled,.debugBar .action:hover:enabled{background:var(--vscode-toolbar-hoverBackground)}
-  .commandBar button:disabled,.debugBar button:disabled,.target:disabled{background:transparent;color:var(--vscode-disabledForeground);cursor:default}
+  .commandBar button:disabled,.debugBar button:disabled,.route:disabled,.target:disabled{background:transparent;color:var(--vscode-disabledForeground);cursor:default}
   .choices{position:fixed;z-index:10;padding:4px;box-sizing:border-box;width:max-content;max-width:calc(100vw - 12px);
     max-height:calc(100vh - 12px);overflow:auto;border:1px solid var(--vscode-menu-border,var(--vscode-contrastBorder,transparent));
     background:var(--vscode-menu-background,var(--vscode-editorWidget-background,#292929));color:var(--vscode-menu-foreground,inherit);
@@ -345,7 +358,7 @@ export function renderTelemetryHtml(snap:TelemetryViewSnapshot):string {
   .choices button{width:100%;border:0;justify-content:space-between;gap:12px;text-align:left}
   .choices button:is(:hover,:focus):enabled{background:var(--vscode-menu-selectionBackground,var(--vscode-button-background));color:var(--vscode-menu-selectionForeground,var(--vscode-button-foreground))}
   .choices small{opacity:.8}
-  .debugBar{gap:5px;padding:6px 0;border-top:1px solid var(--vscode-contrastBorder,color-mix(in srgb,currentColor 12%,transparent))}
+  .debugBar{gap:5px;padding:3px 0;border-top:1px solid var(--vscode-contrastBorder,color-mix(in srgb,currentColor 12%,transparent))}
   .debugBar button{padding-inline:8px;min-height:26px;border-radius:4px}
   .mode{display:flex;gap:6px;align-items:center;margin-right:auto;font-size:.86em;font-weight:500}
   .mode.live::before{content:"";border:1px solid currentColor;border-radius:50%;width:5px;height:5px;background:currentColor}
@@ -361,9 +374,9 @@ export function renderTelemetryHtml(snap:TelemetryViewSnapshot):string {
   .progress button{padding:3px}
   .choices button span{white-space:normal}
   @media(max-width:290px){.commandBar,.editActions{gap:5px}.commandBar button,.debugBar button{padding-inline:4px}.debugBar{gap:3px}}
-  @media(max-width:255px){.commandBar button svg,.debugBar button svg{display:none}.actionSplit>.arrow{width:19px}}
+  @media(max-width:255px){.commandBar button svg,.debugBar button svg{display:none}.actionSplit>.arrow{width:24px}}
   @media(max-width:210px){.commandBar,.debugBar{flex-wrap:wrap}.editActions{flex-basis:100%}.commandBar>.actionSplit{margin-left:auto}}
-  .channel{gap:8px;margin:7px 0 3px;cursor:default}
+  .channel{gap:8px;margin:3px 0 1px;cursor:default}
   .endpoint{gap:5px;font-weight:500;font-size:.93em;white-space:nowrap}
   .editorMark,.ideMark,.statusGlyph{stroke-linecap:round;stroke-linejoin:round}
   .editorMark{color:var(--vscode-button-background,#385996);stroke-width:1.12}
@@ -393,7 +406,7 @@ export function renderTelemetryHtml(snap:TelemetryViewSnapshot):string {
   .status,.hint{text-align:center;font-size:.86em;line-height:1.45}
   .status .statusGlyph{height:12px;width:12px}
   .progress button svg{width:14px;height:14px}
-  .status{min-height:23px;align-content:center}
+  .status{min-height:21px;align-content:center}
   .hint{margin:2px 0;color:var(--vscode-foreground)}
   .standby{color:var(--vscode-descriptionForeground)}
   .emerald{color:var(--vscode-testing-iconPassed,#4bb787)}

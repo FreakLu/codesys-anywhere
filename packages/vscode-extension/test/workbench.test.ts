@@ -1,4 +1,5 @@
 import {expect,it} from 'vitest';
+import {communicationDetails,communicationPage} from '../src/ui/communication';
 import {createDefaultWorkspaceConfig,createInitialRuntimeState,ConflictRecord,AgentHeartbeat} from '@codesys-anywhere/core';
 import {draftStatus,digest} from '../src/draft';
 import {primaryAction,renderTelemetryHtml,TelemetryViewSnapshot} from '../src/ui/telemetryRenderer';
@@ -132,6 +133,24 @@ it('offers a direct import, alternate location and resume, escapes names and avo
     expect(offline).toContain('保存状态未知');
     expect(offline).not.toContain('工程已保存');
   } finally {configureLanguage('en');}
+});
+
+it('keeps switch, build, login and debug controls next to read-only communication details',()=>{
+  const html=renderTelemetryHtml(base);
+  for(const cmd of ['openProject','communicationInfo','syncNow','verifyAndSave','simulationLogin','liveWatch','watchReplay'])
+    expect(html).toContain('data-command="'+cmd+'"');
+  expect(html).toContain('Controller.project');
+  expect(html).toContain('class="wire"');
+  const info={target:'simulation' as const,device:'<img onerror=1>',application:'App',ideVersion:'3.5.16.0',verifiedOnline:false as const};
+  expect(communicationDetails(info)).not.toContain('Gateway port');
+  const report=communicationDetails({...info,target:'device',gatewayGuid:'abc',address:'00AF',configuredName:null,tracking:null,
+    gateway:{status:'configured',host:'localhost',port:1217,driver:'TCP/IP',name:'Gateway',cache:{truncated:false,
+      devices:[{name:'Drive',address:'1.2',model:null,vendor:null}]}},
+    lastScan:{name:'PLC',model:null,vendor:null,endpoint:'192.0.2.1:11740',version:null,targetId:null}});
+  expect(report).not.toContain('<img');
+  for(const key of ['Gateway port','1217','Last device scan','192.0.2.1:11740','Cached devices','1.2'])
+    expect(report).toContain(key);
+  expect(communicationPage('nonce')).toContain('do not confirm a live connection');
 });
 
 it('lights only live endpoints and respects reduced motion',()=>{

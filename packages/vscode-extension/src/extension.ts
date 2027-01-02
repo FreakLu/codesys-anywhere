@@ -1,5 +1,6 @@
 import {analyze} from '@codesys-anywhere/agent-tools/dist/analysis';
-import {safeFile,safeSourceRoot} from '@codesys-anywhere/core';
+import {communicationDetails,communicationPage} from './ui/communication';
+import {communicationInfo,OnlineAccessError,onlineIssueHint,safeFile,safeSourceRoot} from '@codesys-anywhere/core';
 import {analysisHtml,requestFor,Page,Query} from './ui/analysis';
 import {gitHelp} from './gitHelp';
 import {createBridgeRefreshTrackerState, evaluateBridgeRefresh, confirmsReadOnlyProject, nextProjectWait, ProjectWait} from './bridgeRefresh';
@@ -280,6 +281,7 @@ class TelemetryWebviewProvider implements vscode.WebviewViewProvider {
     const cspSource = this.view.webview.cspSource;
     let template: string;
     let heartbeatTime:number|undefined;
+    let title=tr('Project');
 
     try {
       const ws = this.getWorkspaceRoot();
@@ -298,6 +300,8 @@ class TelemetryWebviewProvider implements vscode.WebviewViewProvider {
         });
       } else {
         const isConfigured = fs.existsSync(path.join(ws, CONFIG_REL_PATH));
+        const file=isConfigured && engine.getConfig().projectFile;
+        if(file) title=path.win32.basename(file);
         const heartbeat=frame?.engine===engine ? frame.hb : engine.transport.getHeartbeat();
         heartbeatTime=heartbeat?.timestamp;
         const objectCount = Object.keys(engine.getObjectMap().objectsByGuid || {}).length;
@@ -338,6 +342,7 @@ class TelemetryWebviewProvider implements vscode.WebviewViewProvider {
       });
     }
 
+    if(this.view.title!==title) this.view.title=title;
     // Signal only a new Bridge sample. Never rerender the tree just to show a pulse.
     const advanced = heartbeatTime!==undefined && this.lastHeartbeat!==undefined && heartbeatTime>this.lastHeartbeat;
     this.lastHeartbeat=heartbeatTime;
@@ -685,6 +690,41 @@ export function activate(context: vscode.ExtensionContext): void {
     context.workspaceState,history,treeProvider,
     active=>{ const conflicts=Object.values(active.getState().conflicts); return conflicts.length===1 ? statusFor(active,conflicts[0]) : undefined; }
   );
+
+  let communicationPanel:vscode.WebviewPanel|undefined;
+  context.subscriptions.push(vscode.commands.registerCommand('codesysAnywhere.communicationInfo',()=>{
+    const root=getWorkspaceRoot();
+    if(!root || !vscode.workspace.isTrusted) return;
+    if(communicationPanel) {
+      communicationPanel.reveal();
+      void communicationPanel.webview.postMessage({refresh:true});
+      return;
+    }
+    const panel=communicationPanel=vscode.window.createWebviewPanel('codesysAnywhere.communication',
+      tr('Communication details'),vscode.ViewColumn.Active,{enableScripts:true,localResourceRoots:[]});
+    let reading=false;
+    const listener=panel.webview.onDidReceiveMessage(async msg=>{
+      if(msg!=='refresh' || reading || !vscode.workspace.isTrusted) return;
+      reading=true;
+      let html='',status='';
+      try {
+        const info=await communicationInfo(root);
+        if(root!==getWorkspaceRoot()) throw new OnlineAccessError('PROJECT_MISMATCH');
+        html=communicationDetails(info);
+        status=tr('Read at')+' · '+new Date().toLocaleString();
+      } catch(error) {
+        const code=error instanceof OnlineAccessError ? error.code : 'COMMUNICATION_UNAVAILABLE';
+        const hint=code==='BRIDGE_OFFLINE'?'Bridge is currently offline.':
+          code==='AMBIGUOUS_DEVICE'?'Select a single device for the active application.':onlineIssueHint(code);
+        status=tr(hint===code?'Could not read communication settings. Check the active device in CODESYS.':hint)+' · '+code;
+      } finally {
+        reading=false;
+      }
+      if(communicationPanel===panel) void panel.webview.postMessage({status,html});
+    });
+    panel.onDidDispose(()=>{listener.dispose();communicationPanel=undefined;});
+    panel.webview.html=communicationPage(crypto.randomBytes(16).toString('hex'));
+  }),{dispose:()=>communicationPanel?.dispose()});
 
   const access=new OnlineAccess(context,()=>refreshAllUi());
   context.subscriptions.push(vscode.commands.registerCommand('codesysAnywhere.onlineAccess',

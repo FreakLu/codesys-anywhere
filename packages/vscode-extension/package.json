@@ -212,6 +212,12 @@
         "category": "CODESYS Anywhere"
       },
       {
+        "command": "codesysAnywhere.communicationInfo",
+        "title": "%codesysAnywhere.communicationInfo%",
+        "category": "CODESYS Anywhere",
+        "enablement": "isWorkspaceTrusted"
+      },
+      {
         "command": "codesysAnywhere.onlineAccess",
         "title": "%codesysAnywhere.onlineAccess%",
         "category": "CODESYS Anywhere",
