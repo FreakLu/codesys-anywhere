@@ -46,10 +46,9 @@ export function openDevicePanel(root:string,engine:ThreeWaySyncEngine,access:Onl
   const ensure=()=>{if(!current())throw new OnlineAccessError('PROJECT_MISMATCH');};
   const button=(action:string,label:string,disabled=false)=>
     '<button data-action="'+action+'" '+(disabled?'disabled':'')+'>'+esc(tr(label))+'</button>';
-  function session() {
-    const hb=engine.transport.getHeartbeat(5000);
+  function session(hb:ReturnType<typeof engine.transport.getHeartbeat>) {
     if(!hb?.projectOpen || !engine.sameProject(engine.getConfig().projectFile,hb.openProjectPath))
-      return '<p>'+tr('Check the open project in Windows.')+'</p>';
+      return '<section id="application"><p>'+tr(hb?'Check the open project in Windows.':'Bridge is currently offline.')+'</p></section>';
     const raw=hb.onlineAccess;
     const a=raw && 'target' in raw ? raw : undefined;
     const dirty=hb.projectDirty!==false;
@@ -75,17 +74,17 @@ export function openDevicePanel(root:string,engine:ThreeWaySyncEngine,access:Onl
         hb.plcOnline===true?'':button('login','Log in',!ready))+
       button('watch','Watch',!a?.readable || hb.plcOnline!==true)+'</div>'+
       '<details><summary>'+tr('More sign-in options')+'</summary><p>'+button('native','Log in via CODESYS',!ready)+
-      button('authenticate','Check device login',!ready)+'</p><p>'+tr('For error 78 during initial setup, check uppercase, lowercase, digits and special characters.')+'</p></details></section>';
+      button('authenticate','Check device login',!ready)+'</p><p>'+tr('For first setup, scan and select the device. If prompted, choose first administrator. For unsupported setup or a required password change, use CODESYS.')+'</p></details></section>';
   }
-  function render(status:string, openScan=false) {
-    const beat=engine.transport.getHeartbeat(5000);
+  function render(status:string, openScan=false, beat=engine.transport.getHeartbeat(5000), passive=false) {
     const activeRoute=report?.target==='device'?report:undefined;
     let toolbar='';
     if(listing){
-      const opts=listing.gateways.map(g=>'<option value="'+esc(g.guid)+'" '+(g.guid===gateway?'selected':'')+
+      const opts=passive?'':listing.gateways.map(g=>'<option value="'+esc(g.guid)+'" '+(g.guid===gateway?'selected':'')+
         ' data-host="'+esc(g.host??'—')+'" data-port="'+esc(g.port??'—')+'" data-driver="'+esc(g.driver??'—')+'">'+
         esc(g.name||g.guid)+'</option>').join('');
-      const offline=beat?.plcOnline===false && beat.projectDirty===false;
+      const offline=beat?.plcOnline===false && beat.projectDirty===false && !!beat.projectOpen &&
+        engine.sameProject(engine.getConfig().projectFile,beat.openProjectPath);
       const matched=!pathFailed && !!beat?.projectOpen && engine.sameProject(engine.getConfig().projectFile,beat.openProjectPath)
         && activeRoute?.gatewayGuid===listing.current && !!activeRoute?.address;
       const online=matched && beat?.plcOnline===true && beat.onlineAccess && 'target' in beat.onlineAccess
@@ -101,6 +100,11 @@ export function openDevicePanel(root:string,engine:ThreeWaySyncEngine,access:Onl
       const pathLabel=online?'Application online':bound?'Selected by scan · IDE not tracking':
         selected?'Path verified':activeRoute?.tracking==='Dummy'?'Saved address · Scan to confirm':
         !activeRoute?.address?'No active path':beat?.plcOnline===false?'Path configured · Application offline':'Unavailable';
+      if(passive){
+        void panel.webview.postMessage({patch:true,status,application:session(beat),pc:!!beat,
+          replied:liveGateway||'',verified,pathLabel:tr(pathLabel),canScan:offline,hasScan:recent()});
+        return;
+      }
       const controller=activeRoute?.configuredName || activeRoute?.device || listing.label;
       const node=(kind:string,path:string,title:string,body:string,lit=false)=>
         '<div class="node '+kind+'"><svg viewBox="0 0 48 40" aria-hidden="true"><path d="'+path+'"/></svg>'+
@@ -134,7 +138,7 @@ export function openDevicePanel(root:string,engine:ThreeWaySyncEngine,access:Onl
     const info=details?'<details id="info"><summary>'+tr('Device information')+'</summary><p>'+
       tr('Refresh reads IDE settings. Scan records may be stale and do not confirm a live connection.')+'</p>'+details+'</details>':'';
     void panel.webview.postMessage({status,openScan,html:toolbar+(notice?'<p>'+esc(notice)+'</p>':'')+
-      (listing?session()+info+'</article>':details)+result});
+      (listing?session(beat)+info+'</article>':details)+result});
   }
   async function load(){
     listing=undefined; scan=undefined; report=undefined; details=result=notice=gateway='';
@@ -262,8 +266,11 @@ export function openDevicePanel(root:string,engine:ThreeWaySyncEngine,access:Onl
         if(fresh.device!==listing.device || fresh.current!==listing.current)throw new OnlineAccessError('ONLINE_TARGET_CHANGED');
         ensure();
         progress(msg.action==='logout'?'Logging out…':msg.action==='native'?'Waiting for CODESYS…':
-          process.platform==='win32'?'Waiting for device sign-in in VS Code…':'Enter credentials in the Windows terminal on the IDE desktop.',msg.action==='login'||msg.action==='authenticate');
-        status=await access.manage(root,current,msg.action,()=>progress('Waiting for CODESYS to confirm application login…'))||'';
+          'Checking device access…');
+        status=await access.manage(root,current,msg.action,
+          ()=>progress('Waiting for CODESYS to confirm application login…'),
+          ()=>progress(process.platform==='win32' && !vscode.env.remoteName?'Waiting for device sign-in in VS Code…':
+            'Enter credentials in the Windows terminal on the IDE desktop.',true))||'';
       }
     }catch(err){
       status=errorHint(err);
@@ -275,9 +282,11 @@ export function openDevicePanel(root:string,engine:ThreeWaySyncEngine,access:Onl
       busy=false;
       if(!closed && msg.action!=='refresh')activity('');
       if(current()){
-        render(status,openScan);
-        bridgeLost=!engine.transport.getHeartbeat(5000);
-        lastSession=sessionKey();
+        const hb=engine.transport.getHeartbeat(5000);
+        render(status,openScan,hb);
+        bridgeLost=!hb || status.endsWith('BRIDGE_OFFLINE');
+        misses=0;
+        lastSession=sessionKey(hb);
       }
     }
   }
@@ -286,14 +295,18 @@ export function openDevicePanel(root:string,engine:ThreeWaySyncEngine,access:Onl
   function sessionKey(hb=engine.transport.getHeartbeat(5000)){
     const raw=hb?.onlineAccess;
     const a=raw && 'target' in raw ? raw : undefined;
-    return JSON.stringify([!!hb,hb?.pid,hb?.projectSaveStamp,hb?.projectDirty,hb?.onlineIssue,hb?.plcOnline,
+    return JSON.stringify([!!hb,hb?.pid,hb?.projectOpen,hb?.openProjectPath,hb?.projectSaveStamp,hb?.projectDirty,hb?.onlineIssue,hb?.plcOnline,
       a?.editorOwned,a?.state,a?.readable,raw?.issue,freshReply()]);
   }
-  let lastSession='',bridgeLost=false;
+  let lastSession='',bridgeLost=false,misses=0;
   const poll=setInterval(()=>{
     if(!current() || busy || !panel.visible)return;
     const hb=engine.transport.getHeartbeat(5000);
+    // Skip one transient missing read on a shared folder. Actions still
+    // require their own fresh heartbeat and target checks in Core.
+    misses=hb?0:misses+1;
     if(!hb){
+      if(misses===1)return;
       bridgeLost=true;
       response=undefined;
     }else if(bridgeLost && hb.projectOpen){
@@ -302,17 +315,15 @@ export function openDevicePanel(root:string,engine:ThreeWaySyncEngine,access:Onl
       return;
     }
     if(!listing)return;
-    if(scan && (!recent() || !hb || hb.projectDirty!==false || hb.plcOnline!==false)){
-      scan=undefined;result='';
-      render(tr('Selection expired. Refresh and scan again.'));
-    }
+    const expired=!!scan && (!recent() || !hb || hb.projectDirty!==false || hb.plcOnline!==false);
+    if(expired){scan=undefined;result='';}
     const raw=hb?.onlineAccess;
     const a=raw && 'target' in raw ? raw : undefined;
     const key=sessionKey(hb);
-    if(key!==lastSession){
+    if(expired || key!==lastSession){
       const status=!hb ? tr('Bridge is currently offline.') : raw?.issue ? tr(onlineIssueHint(raw.issue)) :
         applicationState(a?.state || (hb.plcOnline===false?'offline':hb.plcOnline===true?'online':undefined));
-      render(status);
+      render(expired && hb?tr('Selection expired. Refresh and scan again.'):status,false,hb,true);
     }
     lastSession=key;
   },1000);

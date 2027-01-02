@@ -216,6 +216,11 @@ export function checkQueue(root: string) {
 }
 
 const onlineHints:Record<string,string> = {
+  DEVICE_UNREACHABLE: 'The device did not respond. Check the gateway and device address.',
+  SETUP_UNAVAILABLE: 'Scan and select the device first. If initial setup is unavailable, use CODESYS.',
+  SETUP_WEAK_PASSWORD: 'Choose at least 8 characters with uppercase, lowercase, a digit and a symbol. Avoid the username.',
+  SETUP_NOT_CONFIRMED: 'Creation was not confirmed. Check the device user list and password policy in CODESYS before retrying.',
+  SETUP_APPLICATION_FAILED: 'Device connected. Application login failed. Check the account before retrying. Do not repeat setup.',
   PROMPT_INVALID: 'The device sign-in channel could not be verified. Try again.',
   PROMPT_UNAVAILABLE: 'Device sign-in is unavailable. Use the CODESYS login window.',
   PROMPT_CANCELLED: 'Device sign-in cancelled.',
@@ -338,8 +343,8 @@ function publicSession(result:AccessReply,mode:string) {
     ...(mode==='login' && result.lease ? {lease:result.lease} : {})};
 }
 
-type DeviceInput = (label:string, pipe:string, pid:number)=>Promise<void>;
-type DevicePrompt = {prompt:string;waiting:true;label?:string;pipe?:string};
+type DeviceInput = (label:string, pipe:string, pid:number, canSetup:boolean)=>Promise<void>;
+type DevicePrompt = {prompt:string;waiting:true;label?:string;pipe?:string;canSetup?:boolean};
 
 // Only prompt IDs cross the file queue. The MCP surface cannot select the editor channel.
 export function promptDeviceLogin(workspace:string, prompt?:string) {
@@ -347,12 +352,12 @@ export function promptDeviceLogin(workspace:string, prompt?:string) {
 }
 
 export function promptEditorSession(workspace:string, mode:'login'|'authenticate',
-  current:()=>boolean, input?:DeviceInput) {
-  return promptedSession(workspace,true,mode,undefined,current,input);
+  current:()=>boolean, input?:DeviceInput, waiting?:()=>void) {
+  return promptedSession(workspace,true,mode,undefined,current,input,waiting);
 }
 
 async function promptedSession(workspace:string, editor:boolean, operation:'login'|'authenticate',
-  existing?:string, current=()=>true, input?:DeviceInput) {
+  existing?:string, current=()=>true, input?:DeviceInput, waiting?:()=>void) {
   if(existing!==undefined && !uuid.test(existing)) throw new OnlineAccessError('PROMPT_INVALID');
   const engine=new ThreeWaySyncEngine(workspace);
   const initial=engine.transport.getHeartbeat(5000);
@@ -370,17 +375,27 @@ async function promptedSession(workspace:string, editor:boolean, operation:'logi
     if(beat.plcOnline!==false) throw new OnlineAccessError('ALREADY_LOGGED_IN');
     checkQueue(workspace);
     const res=await engine.transport.sendRequest<T>(editor?'device_editor':'online_access',params,
-      params.mode==='finish'?120000:10000);
+      params.mode==='finish' || params.operation?.startsWith('auto_')?120000:10000);
     if(!res.ok || !res.data) throw new OnlineAccessError(res.code || 'DEVICE_LOGIN_FAILED');
     return res.data;
   };
+  function complete(answer:AccessReply) {
+    validateSessionReply(answer,operation);
+    if(answer.target!=='device' || (operation==='login' && (!answer.lease || answer.editorOwned!==editor)))
+      throw new OnlineAccessError('ONLINE_TARGET_CHANGED');
+    return {waiting:false as const,...publicSession(answer,operation)};
+  }
   let prompt=existing;
   if(!prompt){
     const status=await request<AccessReply>({mode:'status'});
     if(status.target!=='device' || status.state!=='offline' || !uuid.test(status.ticket||''))
       throw new OnlineAccessError(status.issue || 'DEVICE_ROUTE_UNVERIFIED');
     if(!editor && !status.approved) throw new OnlineAccessError('LOCAL_APPROVAL_REQUIRED');
-    const begin=await request<DevicePrompt>({mode:'prompt',operation,ticket:status.ticket!,channel:input?'editor':'terminal'});
+    const automatic=initial.capabilities?.includes('device_prompt_v2');
+    const begin=await request<DevicePrompt|AccessReply>({mode:'prompt',operation:automatic?'auto_'+operation:operation,
+      ticket:status.ticket!,channel:input?'editor':'terminal'});
+    if(!('waiting' in begin))return complete(begin);
+    waiting?.();
     if(!begin.waiting || !uuid.test(begin.prompt) || typeof begin.label!=='string' ||
         !begin.label || begin.label.length>1024 || /[\x00-\x1f\x7f-\x9f]/.test(begin.label))
       throw new OnlineAccessError('PROMPT_INVALID');
@@ -389,7 +404,7 @@ async function promptedSession(workspace:string, editor:boolean, operation:'logi
     if(input) {
       try {
         if(!current() || !begin.pipe || !/^[a-f0-9]{32}$/.test(begin.pipe))throw new OnlineAccessError('PROMPT_INVALID');
-        await input(begin.label,begin.pipe,initial.pid);
+        await input(begin.label,begin.pipe,initial.pid,automatic===true && begin.canSetup===true);
       } catch(e) {
         try { await request({mode:'cancel',prompt}); } catch { /* Bridge expires abandoned prompts. */ }
         throw e instanceof OnlineAccessError ? e : new OnlineAccessError('PROMPT_UNAVAILABLE');
@@ -405,10 +420,7 @@ async function promptedSession(workspace:string, editor:boolean, operation:'logi
       await delay(500);
       continue;
     }
-    validateSessionReply(answer,operation);
-    if(answer.target!=='device' || (operation==='login' && (!answer.lease || answer.editorOwned!==editor)))
-      throw new OnlineAccessError('ONLINE_TARGET_CHANGED');
-    return {waiting:false as const,...publicSession(answer,operation)};
+    return complete(answer);
   } while(Date.now()<deadline);
   throw new OnlineAccessError('PROMPT_EXPIRED');
 }

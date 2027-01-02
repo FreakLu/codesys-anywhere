@@ -21,7 +21,7 @@ export class OnlineAccess {
   private busy=false;
   constructor(private context:vscode.ExtensionContext, private refresh:()=>void, private record:(status:string)=>void=()=>{}) {}
 
-  async manage(root:string|null,current:()=>boolean,mode:'login'|'logout'|'authenticate'|'native', submitted?:()=>void) {
+  async manage(root:string|null,current:()=>boolean,mode:'login'|'logout'|'authenticate'|'native', submitted?:()=>void, waiting?:()=>void) {
     if(!root || !current() || !vscode.workspace.isTrusted || this.busy)return;
     this.busy=true;
     try {
@@ -30,12 +30,17 @@ export class OnlineAccess {
       if(mode==='logout' && !lease)throw new OnlineAccessError('SESSION_NOT_OWNED');
       if(!current() || vscode.workspace.workspaceFolders?.[0]?.uri.fsPath!==root || !vscode.workspace.isTrusted)return;
       const interactive=mode==='login'||mode==='authenticate';
+      const local=process.platform==='win32' && !vscode.env.remoteName;
       const result=interactive
-        ? await promptEditorSession(root,mode,current,process.platform==='win32'
-          ? async (label,pipe,pid)=>{
-              await enterDeviceCredentials(label,pipe,pid,current);
+        ? await promptEditorSession(root,mode,current,local
+          ? async (label,pipe,pid,canSetup)=>{
+              await enterDeviceCredentials(label,pipe,pid,current,canSetup);
               submitted?.();
-            } : undefined)
+            } : undefined,()=>{
+              waiting?.();
+              if(!local && !waiting)
+                void vscode.window.showInformationMessage(tr('Enter credentials in the Windows terminal on the IDE desktop.'));
+            })
         : await editorSession(root,mode==='native'?'login':mode,lease);
       if(!('state' in result))throw new OnlineAccessError('PROMPT_EXPIRED');
       const issue=result.issue && /^[A-Z0-9_]{1,64}$/.test(result.issue)?result.issue:undefined;

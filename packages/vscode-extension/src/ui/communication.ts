@@ -200,6 +200,40 @@ export function communicationPage(nonce:string) {
     });
     window.addEventListener('message',({data})=>{
       if(data.busy){wait(data.status,data.entering);return}
+      if(data.patch){
+        // Keep the gateway dropdown, menus and keyboard focus in place.
+        if(busy || !gateway())return;
+        const dialog=main.querySelector('dialog');
+        if(!data.hasScan){
+          if(dialog){dialog.onclose=null;dialog.remove()}
+          main.querySelector('[data-action="reselect"]')?.remove();
+        }
+        const old=main.querySelector('#application');
+        if(old && old.dataset.source!==data.application){
+          const template=document.createElement('template');
+          template.innerHTML=data.application;
+          const next=template.content.firstElementChild;
+          next.dataset.source=data.application;
+          if(old.querySelector('details[open]') && next.querySelector('details'))next.querySelector('details').open=true;
+          const focus=old.contains(document.activeElement)?document.activeElement:null;
+          old.replaceWith(next);
+          if(focus){
+            const item=focus.tagName==='SUMMARY'?next.querySelector('summary'):
+              [...next.querySelectorAll('button')].find(b=>b.dataset.action===focus.dataset.action);
+            item?.focus({preventScroll:true});
+          }
+        }
+        const scan=main.querySelector('[data-action="scan"]');
+        scan.dataset.locked=String(!data.canScan);
+        scan.disabled=!data.canScan || !gateway().value;
+        main.querySelector('.pc strong').classList.toggle('live',data.pc);
+        main.querySelector('.plc strong').dataset.live=String(data.verified);
+        main.querySelector('.plc span').textContent=data.pathLabel;
+        gateway().dataset.replied=data.replied;
+        endpoint();
+        if(statusLine.textContent!==data.status)statusLine.textContent=data.status;
+        return;
+      }
       const previous=busy?null:gateway()?.value;
       const dialog=main.querySelector('dialog[open]');
       if(dialog && !busy){
@@ -212,8 +246,10 @@ export function communicationPage(nonce:string) {
       statusLine.textContent=data.status;
       button.disabled=false;
       const opened=main.querySelector('#info')?.open;
+      const more=main.querySelector('#application details')?.open;
       main.innerHTML=data.html;
       main.querySelector('.rail button')?.setAttribute('aria-current','true');
+      if(more && main.querySelector('#application details'))main.querySelector('#application details').open=true;
       if(opened && main.querySelector('#info'))main.querySelector('#info').open=true;
       main.querySelectorAll('nav details').forEach(d=>{
         const menu=document.createElement('div');

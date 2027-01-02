@@ -211,6 +211,11 @@ it('reopens the same unconsumed device scan after cancellation without scanning 
   }));
   try{
     const {openDevicePanel}=await import('../src/devicePanel');
+    const {initialStrength}=await import('../src/deviceCredentials');
+    expect(initialStrength('admin','lower_only0')).toBe('weak');
+    expect(initialStrength('admin','Aa77+123')).toBe('fair');
+    expect(initialStrength('admin','Aa77+1234567')).toBe('strong');
+    expect(initialStrength('Aa77+1234567','Aa77+1234567')).toBe('weak');
     const engine={transport:{getHeartbeat:()=>connected?{...heartbeat,pid:7,capabilities:['device_editor_v1','editor_session_v1'],
         onlineAccess:issue?{issue,readable:false}:{target:'device',state:'offline',approved:false,owned:false,readable:false}}:null},
       sameProject:()=>true,getConfig:()=>config};
@@ -219,6 +224,13 @@ it('reopens the same unconsumed device scan after cancellation without scanning 
     expect(post.mock.lastCall?.[0].status).toContain('BRIDGE_OFFLINE');
     connected=true;
     await vi.advanceTimersByTimeAsync(1000);
+    expect(routes).toHaveBeenCalledTimes(1);
+    const events=post.mock.calls.length;
+    connected=false;
+    await vi.advanceTimersByTimeAsync(1000);
+    connected=true;
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(post.mock.calls).toHaveLength(events);
     expect(routes).toHaveBeenCalledTimes(1);
     expect(post.mock.lastCall?.[0].html).toContain('00F7');
     expect(post.mock.lastCall?.[0].html).not.toContain('No active path');
@@ -248,15 +260,16 @@ it('reopens the same unconsumed device scan after cancellation without scanning 
     expect(html).toContain('data-action="login"');
     expect(html).not.toMatch(/data-action="login"[^>]*disabled|Read access|Request read access/);
     await receive({action:'login',gateway:'gw'});
-    expect(manage).toHaveBeenCalledWith('/workspace',expect.any(Function),'login',expect.any(Function));
+    expect(manage).toHaveBeenCalledWith('/workspace',expect.any(Function),'login',expect.any(Function),expect.any(Function));
     expect(html).toContain('data-action="native"');
     expect(post.mock.lastCall?.[0].html).not.toMatch(/data-action="login"[^>]*disabled/);
     expect(post.mock.lastCall?.[0].html).toMatch(/data-action="watch"[^>]*disabled/);
     expect(scan).toHaveBeenCalledTimes(2);
     issue='SELECTION_EXPIRED';
     await vi.advanceTimersByTimeAsync(121000);
-    expect(post.mock.lastCall?.[0].html.match(/class="live"/g)).toHaveLength(1);
-    expect(post.mock.lastCall?.[0].html).toMatch(/data-action="login"[^>]*disabled/);
+    expect(post.mock.lastCall?.[0]).toMatchObject({patch:true,verified:false,pc:true,replied:''});
+    expect(post.mock.lastCall?.[0].html).toBeUndefined();
+    expect(post.mock.lastCall?.[0].application).toMatch(/data-action="login"[^>]*disabled/);
     await receive({action:'scan',gateway:'gw'});
     address='00FF';
     await receive({action:'apply',gateway:'gw',index:0});

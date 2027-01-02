@@ -95,7 +95,7 @@ it('MCP prompts on the IDE desktop and exchanges only opaque IDs, never credenti
       params:{name:'codesys_online_login_prompt',arguments:args}});
     return JSON.parse(res.result.content[0].text);
   };
-  let ready=false,editor=false;
+  let ready=false,editor=false,direct=false;
   const timer=setInterval(()=>{
     for(const file of fs.readdirSync(transport.requestsDir).filter(f=>f.startsWith('req-'))){
       const request=path.join(transport.requestsDir,file);
@@ -105,8 +105,8 @@ it('MCP prompts on the IDE desktop and exchanges only opaque IDs, never credenti
       const status={target:'device',label:'fixture',approved:true,pending:false,programMatches:false,
         editorOwned:false,owned:false,readable:false,state:'offline'};
       const data=params.mode==='status'?{...status,ticket}:params.mode==='cancel'?{cancelled:true}:
-        ready && params.mode==='finish'?{...status,state:'run',lease,owned:true,editorOwned:editor,readable:true,programMatches:true,extra:'private'}:
-        {waiting:true,prompt,label:'fixture',pipe:'f'.repeat(32)};
+        ready && (params.mode==='finish'||direct)?{...status,state:'run',lease,owned:true,editorOwned:editor,readable:true,programMatches:true,extra:'private'}:
+        {waiting:true,prompt,label:'fixture',pipe:'f'.repeat(32),canSetup:true};
       fs.writeFileSync(path.join(transport.responsesDir,'res-'+id+'.json'),JSON.stringify({id,ok:true,data}));
     }
   },5);
@@ -130,7 +130,21 @@ it('MCP prompts on the IDE desktop and exchanges only opaque IDs, never credenti
     await expect(promptEditorSession(ws,'login',()=>true)).resolves.toMatchObject({waiting:false,editorOwned:true,lease});
     expect(sent.slice(-3)).toEqual([{mode:'status'},{mode:'prompt',operation:'login',ticket,channel:'terminal'},
       {mode:'finish',prompt}]);
+    beat.capabilities.push('device_prompt_v2');
+    fs.writeFileSync(transport.heartbeatFile,JSON.stringify({...beat,timestamp:Date.now()/1000}));
+    direct=true;
+    const input=vi.fn();
+    await expect(promptEditorSession(ws,'login',()=>true,input)).resolves.toMatchObject({waiting:false,editorOwned:true,lease});
+    expect(input).not.toHaveBeenCalled();
+    editor=false;
+    expect(await call({})).toMatchObject({waiting:false,lease,editorOwned:false});
+    expect(sent.slice(-2)).toEqual([{mode:'status'},{mode:'prompt',operation:'auto_login',ticket,channel:'terminal'}]);
+    editor=true;
+    direct=false;
+    await expect(promptEditorSession(ws,'login',()=>true,input)).resolves.toMatchObject({waiting:false,editorOwned:true,lease});
+    expect(input).toHaveBeenCalledWith('fixture','f'.repeat(32),123,true);
     expect(JSON.stringify(sent)).not.toContain('private');
+    expect(JSON.stringify(sent)).not.toContain('initial-confirmed');
   }finally{ clearInterval(timer); }
 });
 
