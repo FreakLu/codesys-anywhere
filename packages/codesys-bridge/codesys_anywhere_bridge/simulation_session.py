@@ -31,7 +31,7 @@ def _active_device(project, app, active, bound):
     return devices[0]
 
 
-def _target(agent, allow_device=False, bound_device=None):
+def _target(agent, allow_device=False, bound_device=None, inspect_only=False):
     project = agent._require_open_project()
     path = os.path.normcase(os.path.abspath(project.path or ""))
     root = os.path.normcase(os.path.abspath(agent.workspace_root)) + os.sep
@@ -44,7 +44,7 @@ def _target(agent, allow_device=False, bound_device=None):
     _require(bound and os.path.normcase(os.path.abspath(os.path.join(root, bound))) == path,
              mismatch)
     stamp = agent._save_stamp(project)
-    _require(stamp and agent._project_dirty(project) is False, "SAVE_PROJECT_FIRST" if allow_device else "SAVE_SIMULATION_FIRST")
+    _require(stamp and ((inspect_only and allow_device) or agent._project_dirty(project) is False), "SAVE_PROJECT_FIRST" if allow_device else "SAVE_SIMULATION_FIRST")
     app = project.active_application
     _require(app is not None, "NO_ACTIVE_APPLICATION")
     active = normalize_guid(app.guid)

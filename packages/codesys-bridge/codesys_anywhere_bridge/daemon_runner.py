@@ -121,7 +121,7 @@ def start_codesys_ui_daemon(workspace_root, projects_api, system_api, online_api
             return {"session": session}
 
         from .simulation_session import SimulationSession
-        if agent._write_compatible():
+        if agent._sp15_compatible():
             agent.simulation_session = SimulationSession(agent, state)
         try:
             _accept_initial_open(agent)
@@ -133,7 +133,7 @@ def start_codesys_ui_daemon(workspace_root, projects_api, system_api, online_api
         except Exception as err:
             print("[CODESYS Anywhere] Simulation handle unavailable: " + type(err).__name__)
         try:
-            agent.online_access = OnlineAccess(agent, state)
+            agent.online_access = OnlineAccess(agent, state, prepare_device=True)
         except AgentError as err:
             agent.online_issue = err.code
         except Exception:

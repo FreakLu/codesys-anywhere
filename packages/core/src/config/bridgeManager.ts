@@ -395,6 +395,7 @@ export function inspectBridgeStatus(
       'Workspace Bridge files are missing or incomplete on disk. Deploy Bridge to restore workspace scripts.';
   } else if (deployed.version === '0.9.0' && runningVersion === deployed.version &&
       (!hb.capabilities?.includes('communication_info_v1') || !hb.capabilities.includes('device_editor_v1') ||
+       !hb.capabilities.includes('device_status_v1') ||
        (hb.capabilities.includes('simulation_session_v1') && !('onlineAccess' in hb)))) {
     // Same-version previews can still be resident after deploying new files.
     state = 'restart_required';

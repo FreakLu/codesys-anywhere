@@ -14,8 +14,8 @@ from .simulation_session import _target
 from .xml_compat import normalize_guid, ZERO_GUID
 
 
-def _snapshot(agent):
-    _, key, device = _target(agent, allow_device=True)
+def _snapshot(agent, inspect_only=False):
+    _, key, device = _target(agent, allow_device=True, inspect_only=inspect_only)
     _require(device.get_simulation_mode() is False, "DEVICE_REQUIRED")
     settings = device.get_device_communication_settings()
     gateway = normalize_guid(device.get_gateway())
@@ -70,7 +70,7 @@ def _checked(agent, params):
     expected = {"list": {"mode"}, "scan": {"mode", "ticket", "gateway"},
                 "apply": {"mode", "ticket", "index"}}.get(mode)
     _require(expected is not None and set(params) == expected, "INVALID_REQUEST")
-    device, target = _snapshot(agent)
+    device, target = _snapshot(agent, inspect_only=mode == "list")
     gateways = _gateways(agent)
     if mode == "list":
         descriptions = dict((guid, pair[1]) for guid, pair in gateways.items())
@@ -111,9 +111,14 @@ def _checked(agent, params):
     agent._require_offline()
     _require(target == _snapshot(agent)[1], "ONLINE_TARGET_CHANGED")
     # Change only the in-memory communication path. Never save other IDE changes.
-    device.set_gateway_and_address(gate, row["address"])
-    _require(normalize_guid(device.get_gateway()) == guid and text(device.get_address()) == row["address"],
+    same_path = target[1:3] == (guid, row["address"]) and target[3] in (1, 5)
+    if not same_path:
+        device.set_gateway_and_address(gate, row["address"])
+    current, check = _snapshot(agent, inspect_only=True)
+    _require(current == device and target[0] == check[0] and check[1:3] == (guid, row["address"]),
              "ROUTE_READBACK_FAILED")
+    if access and access.device and agent._ide_version() == "3.5.18.60":
+        access.stage_selection(current, check, choices, row)
     return dict(gateway=guid, address=row["address"], reload=True)
 
 

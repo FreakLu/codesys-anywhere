@@ -133,7 +133,11 @@ class TestCodesysBridge(unittest.TestCase):
             beat = agent.build_status_payload()
             self.assertEqual(beat["onlineIssue"], "ONLINE_RELOAD_REQUIRED")
             self.assertIs(beat["plcOnline"], False)
-            self.assertFalse(beat["writeCompatible"])
+            self.assertTrue(beat["writeCompatible"])
+            self.assertNotIn("simulation_session_v1", beat["capabilities"])
+            self.runtime.system.version = "3.5.18.61"
+            self.assertFalse(agent._write_compatible())
+            self.runtime.system.version = "3.5.18.60"
             self.assertIsNone(beat["onlineAccess"])
             agent._login_count = lambda: None
             self.assertIsNone(agent.is_plc_online())

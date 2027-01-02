@@ -94,7 +94,7 @@ async function editorCall<T>(workspace:string, params:Record<string,string|numbe
     throw new OnlineAccessError('ONLINE_BRIDGE_UPDATE_REQUIRED');
   if(!hb.projectOpen || hb.projectKind!=='project' || !engine.sameProject(engine.getConfig().projectFile,hb.openProjectPath))
     throw new OnlineAccessError('PROJECT_MISMATCH');
-  if(hb.projectDirty!==false) throw new OnlineAccessError('SAVE_PROJECT_FIRST');
+  if(params.mode!=='list' && hb.projectDirty!==false) throw new OnlineAccessError('SAVE_PROJECT_FIRST');
   if(params.mode!=='list' && hb.plcOnline!==false) throw new OnlineAccessError('DEVICE_BUSY');
   checkQueue(workspace);
   const result=await engine.transport.sendRequest<T>('device_editor',params,params.mode==='scan'?60000:15000);

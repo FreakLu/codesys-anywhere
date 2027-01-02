@@ -120,7 +120,7 @@ class AccessTest(unittest.TestCase):
         self.device.get_simulation_mode = lambda: True
         self.assertNotIn("gateway", self.info()["data"])
         self.project.dirty = True
-        self.assertEqual(self.info()["code"], "SAVE_PROJECT_FIRST")
+        self.assertTrue(self.info()["ok"])
 
     def attach(self):
         self.apps.append(NS(IsLoggedIn=True, ApplicationGuid="app", ApplicationSessionId=7))
@@ -175,6 +175,24 @@ class AccessTest(unittest.TestCase):
         self.device.set_gateway_and_address.assert_called_once_with(self.gateway, "00F7")
         self.handle.login.assert_not_called()
 
+    def test_sp18_confirmed_same_address_requires_selection_and_never_rewrites(self):
+        self.setup_gateway()
+        self.agent.system.version = "3.5.18.60"
+        self.settings.device_address, self.settings.device_name = "00F7", "Test"
+        service = self.agent.online_access = access.OnlineAccess(self.agent, {}, prepare_device=True)
+        self.assertEqual(service.heartbeat()["issue"], "DEVICE_ROUTE_UNVERIFIED")
+        batch = self.scan()
+        self.assertTrue(self.editor(mode="apply", ticket=batch["ticket"], index=0)["ok"])
+        self.device.set_gateway_and_address.assert_not_called()
+        self.assertFalse(service.heartbeat()["approved"])
+        self.assertEqual(service.heartbeat()["state"], "offline")
+        self.attach()
+        self.assertFalse(service.heartbeat()["owned"])
+        self.assertEqual(service.heartbeat()["state"], "run")
+        self.settings.device_address = "00AB"
+        self.assertEqual(service.heartbeat()["issue"], "ONLINE_TARGET_CHANGED")
+        self.handle.login.assert_not_called()
+
     def test_changed_cache_ambiguous_result_dirty_or_online_blocks_path(self):
         self.setup_gateway()
         batch = self.scan()
@@ -188,7 +206,8 @@ class AccessTest(unittest.TestCase):
         self.agent._login_count = lambda: 1
         self.assertEqual(self.editor(mode="apply", ticket=batch["ticket"], index=0)["code"], "PLC_ONLINE")
         self.project.dirty = True
-        self.assertEqual(self.editor(mode="list")["code"], "SAVE_PROJECT_FIRST")
+        ticket = self.editor(mode="list")["data"]["ticket"]
+        self.assertEqual(self.editor(mode="scan", ticket=ticket, gateway=self.gateway.guid)["code"], "SAVE_PROJECT_FIRST")
         self.device.set_gateway_and_address.assert_not_called()
 
     def test_device_authentication_is_explicit_and_does_not_log_in_application(self):

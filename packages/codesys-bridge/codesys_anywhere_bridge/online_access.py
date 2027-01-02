@@ -96,7 +96,7 @@ def _local_directory():
 class OnlineAccess(object):
     """One saved application and route per IDE Bridge. Never accept a caller-supplied target."""
 
-    def __init__(self, agent, state):
+    def __init__(self, agent, state, prepare_device=False):
         self.agent, self.state = agent, state
         self.form = self.owner = self.watch = None
         self.tickets = {}
@@ -104,9 +104,18 @@ class OnlineAccess(object):
         self.query, self.contract = _bind_sp15_applications()
         _monitor_contract(self.contract)
         self.query()  # resolve the manager now, on the ScriptEngine stack
-        app, self.key, device = _target(agent, allow_device=True)
+        # SP18 may only construct the application handle on the startup script
+        # stack. Preparing a handle does not establish a route or grant access.
+        self.staged = self.selection = None
+        prepare = prepare_device and agent._ide_version() == "3.5.18.60"
+        app, self.key, device = _target(agent, allow_device=True, inspect_only=prepare)
         self.bound_device = device
-        self.route = _route(device)
+        try:
+            self.route = _route(device)
+        except AgentError as err:
+            if not prepare or err.code != "DEVICE_ROUTE_UNVERIFIED" or device.get_simulation_mode() is not False:
+                raise
+            self.route = ("device", "", "")
         self.device = self.route[0] == "device"
         self.title = text(device.get_name()) + " / " + text(app.get_name())
         self.binding = dict(version=1, workspace=os.path.normcase(agent.workspace_root),
@@ -121,10 +130,47 @@ class OnlineAccess(object):
             self.close()
             raise AgentError("MONITOR_API_UNAVAILABLE", "Missing ScriptOnlineApplication operations")
 
+    def stage_selection(self, device, snapshot, gateway, row):
+        # Only called after an explicit fresh scan, unique match, operator
+        # confirmation, cache comparison and independent route readback.
+        key = snapshot[0]
+        _require(self.device and device == self.bound_device and key[0] == self.key[0]
+                 and key[2:] == self.key[2:] and not self.watch and not self.owner
+                 and not self.form, "ONLINE_TARGET_CHANGED")
+        route = _route(device, inspect_only=True)
+        _require(route[1:3] == (gateway["guid"], row["address"]) and
+                 len(route) == 5 and route[3] in ("SystemAddress", "Dummy"), "DEVICE_ROUTE_UNVERIFIED")
+        _require(row["name"] and row["model"] and row["vendor"] and
+                 (not route[4] or route[4] == row["name"]), "DEVICE_ROUTE_UNVERIFIED")
+        self.tickets.clear()
+        self.staged = (route, dict(gateway), dict(row), time.time())
+
     def verify(self):
         app, key, device = _target(self.agent, allow_device=True, bound_device=self.bound_device)
-        _require(key == self.key and _route(device) == self.route, "ONLINE_TARGET_CHANGED")
+        if self.staged:
+            route, gateway, row, issued = self.staged
+            self.staged = None
+            _require(0 <= time.time() - issued <= 120 and key[0] == self.key[0] and key[2:] == self.key[2:]
+                     and _route(device, inspect_only=True) == route, "ONLINE_TARGET_CHANGED")
+            self.tickets.clear()
+            self.key, self.route = key, route
+            self.selection = (gateway, row)
+            self.binding.update(route=list(route), gateway=gateway, selected=row)
+        if self.selection:
+            _require(key == self.key and _route(device, inspect_only=True) == self.route, "ONLINE_TARGET_CHANGED")
+        else:
+            _require(key == self.key and _route(device) == self.route, "ONLINE_TARGET_CHANGED")
         return app
+
+    def _check_selection(self):
+        if not self.selection:
+            return
+        from .device_editor import _gateways, _row
+        gateway, row = self.selection
+        actual = _gateways(self.agent).get(gateway["guid"])
+        _require(actual and actual[1] == gateway, "GATEWAY_CHANGED")
+        matches = [_row(x) for x in actual[0].get_cached_network_scan_result()]
+        _require([m for m in matches if m["address"] == row["address"]] == [row], "SCAN_CHANGED")
 
     def approved(self):
         try:
@@ -236,6 +282,7 @@ class OnlineAccess(object):
             "Experimental / 实验性功能", self.route[0], self.key[0], self.title,
             "Gateway: " + self.route[1], "Address: " + self.route[2],
             " / ".join(self.route[3:]),
+            " / ".join(self.selection[1][k] for k in ("name", "model", "vendor")) if self.selection else "",
             "Applies to this Windows user until revoked. / 当前用户有效，直到撤销。"])
         yes, no = Button(), Button()
         yes.Text, no.Text = "Allow / 允许", "Cancel / 取消"
@@ -290,6 +337,7 @@ class OnlineAccess(object):
         _require(int(OnlineChangeOption.Keep) == 3, "KEEP_UNAVAILABLE")
         self.owner = None
         self.handle.login(OnlineChangeOption.Keep, False)
+        self._check_selection()
         self.verify()
         current = self._native()
         _require(current is not None, "ONLINE_LOGIN_FAILED")
@@ -356,6 +404,7 @@ class OnlineAccess(object):
             return self._access_status()
         _require(blocked is None, blocked)
         self.verify()
+        self._check_selection()
         if mode == "request":
             self._request()
             return self.summary()

@@ -42,6 +42,7 @@ BRIDGE_CAPABILITIES = (
     "plc_probe",
     "communication_info_v1",
     "device_editor_v1",
+    "device_status_v1",
     "write_guard",
 )
 
@@ -97,12 +98,12 @@ def atomic_write_json(target_path, payload):
 
     if hasattr(os, "replace"):
         os.replace(tmp_path, target_path)
+    elif os.path.exists(target_path):
+        # IronPython 2 has no os.replace. Do not unlink a live heartbeat
+        # while the extension and MCP are reading it.
+        from System.IO import File
+        File.Replace(tmp_path, target_path, None)
     else:
-        if os.path.exists(target_path):
-            try:
-                os.remove(target_path)
-            except Exception:
-                pass
         os.rename(tmp_path, target_path)
 
 
@@ -544,6 +545,12 @@ class CodesysBridge(object):
         return "unknown"
 
     def _write_compatible(self):
+        if self._ide_version().strip() == "3.5.18.60":
+            project = self._primary_project()
+            return bool(project is not None and (project.path or "").lower().endswith(".project"))
+        return self._sp15_compatible()
+
+    def _sp15_compatible(self):
         version = self._ide_version()
         return version == "3.5.15.40 (MockRuntime)" or bool(
             re.match(r"^(?:CODESYS\s+)?V?3\.5\.15\.0$", version.strip(), re.I))
@@ -557,6 +564,8 @@ class CodesysBridge(object):
         stamp = self._save_stamp(project)
         dirty = self._project_dirty(project)
         issue = self.online_issue
+        if dirty is True and issue in ("DEVICE_ROUTE_UNVERIFIED", "ONLINE_RELOAD_REQUIRED"):
+            issue = "SAVE_PROJECT_FIRST"
         # Conversion can dirty a legacy project at launch. A later save clears
         # that reason but cannot create an online handle on the timer thread.
         if project is not None and (issue == "NO_PROJECT_OPEN" or
@@ -604,7 +613,7 @@ class CodesysBridge(object):
         # Keep the queue responsive without touching the shared project and
         # Windows profile on every 120 ms idle tick. Command replies still
         # publish a fresh state, and all reads validate the target independently.
-        if (self.online_access is None or self._last_online_beat is None or
+        if (self._last_online_beat is None or
                 not 0 <= time.time() - self._last_online_beat < 0.4):
             self.write_heartbeat()
         if not os.path.isdir(self.requests_dir):
@@ -632,7 +641,8 @@ class CodesysBridge(object):
             req_id = req.get("id", filename[4:-5])
             # Connect checks write compatibility as soon as it sees the reply.
             # A slow open can outlive the previous heartbeat by several seconds.
-            if req.get("action") in ("open_project", "simulation_execute", "online_access", "prepare_watch") and res.get("ok"):
+            if req.get("action") in ("device_editor", "save_project", "apply_changes", "open_project",
+                                     "simulation_execute", "online_access", "prepare_watch"):
                 # Publish the post-command state before the UI releases its busy
                 # button. A failed status write must not lose an executed reply.
                 try:

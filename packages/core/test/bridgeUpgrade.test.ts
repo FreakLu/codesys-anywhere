@@ -123,7 +123,7 @@ describe('Bridge version detection, atomic upgrade, rollback, and legacy workspa
     expect(inspectBridgeStatus(ws, {heartbeat:{...legacy, onlineAccess:null}}).state).toBe('restart_required');
     const preview={...legacy,onlineAccess:null,capabilities:[...legacy.capabilities!,'communication_info_v1']};
     expect(inspectBridgeStatus(ws, {heartbeat:preview}).state).toBe('restart_required');
-    const current={...preview,capabilities:[...preview.capabilities,'device_editor_v1']};
+    const current={...preview,capabilities:[...preview.capabilities,'device_editor_v1','device_status_v1']};
     expect(inspectBridgeStatus(ws, {heartbeat:current}).state).toBe('up_to_date');
   });
 
@@ -228,7 +228,7 @@ describe('Bridge version detection, atomic upgrade, rollback, and legacy workspa
     // Once CODESYS reloads and reports the matching version -> up_to_date
     const reloadedHb = writeHeartbeat(ws, {
       agentVersion: upgradeRes.deployedVersion,
-      capabilities:['sync_v1','write_guard','communication_info_v1','device_editor_v1'],
+      capabilities:['sync_v1','write_guard','communication_info_v1','device_editor_v1','device_status_v1'],
       protocolVersion: 1,
       writeCompatible: true,
       plcOnline: false,

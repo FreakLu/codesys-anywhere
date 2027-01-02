@@ -81,7 +81,7 @@ def _gateway(online, guid):
 
 
 def _read(agent):
-    app, key, device = _target(agent, allow_device=True)
+    app, key, device = _target(agent, allow_device=True, inspect_only=True)
     route = _route(device, inspect_only=True)
     result = dict(target=route[0], device=_label(device.get_name()), application=_label(app.get_name()),
                   ideVersion=_label(agent._ide_version()), verifiedOnline=False)
@@ -100,7 +100,7 @@ def _read(agent):
                                     vendor=_label(_get(settings, "scanned_target_vendor")),
                                     version=_label(_get(settings, "scanned_target_version")),
                                     targetId=_label(_get(settings, "scanned_target_id"))))
-    _, current, selected = _target(agent, allow_device=True, bound_device=device)
+    _, current, selected = _target(agent, allow_device=True, inspect_only=True, bound_device=device)
     _require(key == current and route == _route(selected, inspect_only=True), "ONLINE_TARGET_CHANGED")
     return result
 
