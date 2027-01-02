@@ -125,7 +125,14 @@ describe('Bridge version detection, atomic upgrade, rollback, and legacy workspa
     expect(inspectBridgeStatus(ws, {heartbeat:preview}).state).toBe('restart_required');
     const current={...preview,capabilities:[...preview.capabilities,'device_editor_v1','device_status_v1']};
     expect(inspectBridgeStatus(ws, {heartbeat:current}).state).toBe('restart_required');
-    expect(inspectBridgeStatus(ws, {heartbeat:{...current,dialogSession:null}}).state).toBe('up_to_date');
+    const running = {...current,dialogSession:null};
+    const metadata = path.join(path.dirname(installed.daemonScriptPath),'codesys_anywhere_bridge','__init__.py');
+    fs.writeFileSync(metadata,fs.readFileSync(metadata,'utf8').replace(/^__device_scan__.*$/m,''));
+    expect(inspectBridgeStatus(ws,{heartbeat:running}).state).toBe('update_available');
+    expect(upgradeCodesysBridge(ws,{heartbeat:running}).reloadRequired).toBe(true);
+    expect(inspectBridgeStatus(ws,{heartbeat:running}).state).toBe('restart_required');
+    const updated = {...running, capabilities:[...running.capabilities,'device_scan_v2']};
+    expect(inspectBridgeStatus(ws,{heartbeat:updated}).state).toBe('up_to_date');
     fs.unlinkSync(path.join(path.dirname(installed.daemonScriptPath),'codesys_anywhere_bridge','dialogMonitor.ps1'));
     expect(inspectBridgeStatus(ws).deployedComplete).toBe(false);
   });
@@ -231,7 +238,7 @@ describe('Bridge version detection, atomic upgrade, rollback, and legacy workspa
     // Once CODESYS reloads and reports the matching version -> up_to_date
     const reloadedHb = writeHeartbeat(ws, {
       agentVersion: upgradeRes.deployedVersion,dialogSession:null,
-      capabilities:['sync_v1','write_guard','communication_info_v1','device_editor_v1','device_status_v1'],
+      capabilities:['sync_v1','write_guard','communication_info_v1','device_editor_v1','device_status_v1','device_scan_v2'],
       protocolVersion: 1,
       writeCompatible: true,
       plcOnline: false,

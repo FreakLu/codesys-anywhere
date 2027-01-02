@@ -1,5 +1,5 @@
 import {allowed,parseDialog,DialogMonitor} from '../src/dialogMonitor';
-import {expect,it} from 'vitest';
+import {expect,it,vi} from 'vitest';
 import {communicationDetails,communicationPage} from '../src/ui/communication';
 import {createDefaultWorkspaceConfig,createInitialRuntimeState,ConflictRecord,AgentHeartbeat} from '@codesys-anywhere/core';
 import {draftStatus,digest} from '../src/draft';
@@ -176,6 +176,45 @@ it('keeps switch, build, login and debug controls next to read-only communicatio
   expect(page).not.toContain("send('scan')");
   const script=page.match(/<script nonce="nonce">([\s\S]*?)<\/script>/)![1];
   expect(()=>new Function(script)).not.toThrow();
+});
+
+it('reopens the same unconsumed device scan after cancellation without scanning or applying again',async()=>{
+  const post=vi.fn(), apply=vi.fn();
+  const scan=vi.fn(async()=>({ticket:'scan',scanMs:4321,devices:[{name:'PLC',address:'00F7',selectable:true}]}));
+  let receive!:(msg:unknown)=>Promise<void>, dispose:(()=>void)|undefined;
+  const panel={visible:true,onDidDispose:(fn:()=>void)=>{dispose=fn;},
+    webview:{postMessage:post,onDidReceiveMessage:(fn:typeof receive)=>{receive=fn;return {dispose:vi.fn()};}}};
+  vi.useFakeTimers();
+  vi.doMock('vscode',()=>({workspace:{isTrusted:true},ViewColumn:{Active:1},
+    window:{createWebviewPanel:()=>panel,showInformationMessage:async()=>undefined}}));
+  vi.doMock('@codesys-anywhere/core',async()=>({
+    ...await vi.importActual<typeof import('@codesys-anywhere/core')>('@codesys-anywhere/core'),
+    deviceGateways:async()=>({device:'device',current:'gw',gateways:[{guid:'gw',name:'Gateway'}]}),
+    communicationInfo:async()=>({target:'simulation'}),scanDevices:scan,setDevicePath:apply,
+  }));
+  try{
+    const {openDevicePanel}=await import('../src/devicePanel');
+    const engine={transport:{getHeartbeat:()=>({...heartbeat,capabilities:['device_editor_v1']})},
+      sameProject:()=>true,getConfig:()=>config};
+    openDevicePanel('/workspace',engine as never,{} as never,()=>true,'nonce',undefined,()=>{});
+    await receive({action:'refresh'});
+    expect(scan).not.toHaveBeenCalled();
+    await receive({action:'scan',gateway:'gw'});
+    expect(post.mock.lastCall?.[0].html).toContain('4321 ms');
+    await receive({action:'apply',gateway:'gw',index:0});
+    await receive({action:'reselect',gateway:'gw'});
+    expect(post.mock.lastCall?.[0].openScan).toBe(true);
+    vi.advanceTimersByTime(121000);
+    await receive({action:'apply',gateway:'gw',index:0});
+    expect(post.mock.lastCall?.[0].status).toContain('SELECTION_EXPIRED');
+    expect(scan).toHaveBeenCalledTimes(1);
+    expect(apply).not.toHaveBeenCalled();
+  }finally{
+    dispose?.();
+    vi.useRealTimers();
+    vi.doUnmock('vscode');
+    vi.doUnmock('@codesys-anywhere/core');
+  }
 });
 
 it('keeps the telemetry document stable across state and heartbeat changes',()=>{

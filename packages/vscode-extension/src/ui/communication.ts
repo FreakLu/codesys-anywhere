@@ -129,6 +129,8 @@ export function communicationPage(nonce:string) {
       const option=gateway()?.selectedOptions[0];
       if(!option)return;
       const g=option.dataset;
+      const recent=main.querySelector('[data-action="reselect"]');
+      if(recent)recent.hidden=recent.dataset.gateway!==gateway().value;
       const different=gateway().value!==gateway().dataset.current;
       main.querySelectorAll('#application button:not([data-action="save"])').forEach(b=>{
         if(!b.dataset.original)b.dataset.original=String(b.disabled);

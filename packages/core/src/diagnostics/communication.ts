@@ -83,7 +83,7 @@ export async function communicationInfo(workspace:string):Promise<CommunicationI
 export type GatewayChoice={guid:string;name:Label;driver:Label;host:Label;port:number|null};
 export type DeviceChoice=CachedDevice & {selectable:boolean};
 export type DeviceListing={device:string;label:Label;current:string;gateways:GatewayChoice[];ticket:string};
-export type DeviceDiscovery={devices:DeviceChoice[];ticket:string};
+export type DeviceDiscovery={devices:DeviceChoice[];ticket:string;scanMs?:number};
 const deviceGuid=/^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 
 async function editorCall<T>(workspace:string, params:Record<string,string|number>):Promise<T> {
@@ -125,7 +125,8 @@ export async function scanDevices(workspace:string, listing:DeviceListing, gatew
     return {address:label(item.address),name:label(item.name),model:label(item.model),
       vendor:label(item.vendor),selectable:item.selectable};
   });
-  return {devices,ticket:d.ticket};
+  requireField(d.scanMs===undefined || (Number.isSafeInteger(d.scanMs) && d.scanMs>=0));
+  return {devices,ticket:d.ticket,scanMs:d.scanMs};
 }
 
 export async function setDevicePath(workspace:string,gateway:string, scan:DeviceDiscovery,index:number) {

@@ -193,6 +193,86 @@ class AccessTest(unittest.TestCase):
         self.assertEqual(service.heartbeat()["issue"], "ONLINE_TARGET_CHANGED")
         self.handle.login.assert_not_called()
 
+    def sp18_empty_cache(self):
+        self.setup_gateway()
+        self.agent.system.version = "3.5.18.60"
+        self.settings.device_address, self.settings.device_name = "00F7", "Test"
+        self.gateway.get_cached_network_scan_result.return_value = []
+        self.service = self.agent.online_access = access.OnlineAccess(self.agent, {}, prepare_device=True)
+
+    def test_sp18_uncached_scan_covers_apply_and_login_but_not_late_relogin(self):
+        self.sp18_empty_cache()
+        batch = self.scan()
+        self.assertGreaterEqual(batch["scanMs"], 0)
+        self.assertTrue(self.editor(mode="apply", ticket=batch["ticket"], index=0)["ok"])
+        self.assertFalse(self.service.heartbeat()["approved"])
+        self.approve()
+        result = self.request("login")
+        self.assertTrue(result["readable"])
+        self.agent.device_scan["issued"] -= 121
+        self.assertFalse(self.request("logout", lease=result["lease"])["owned"])
+        with self.assertRaisesRegex(AgentError, "SELECTION_EXPIRED"):
+            self.request("login")
+        self.gateway.perform_network_scan.assert_called_once_with()
+        self.handle.login.assert_called_once_with(3, False)
+        self.device.set_gateway_and_address.assert_not_called()
+
+    def test_sp18_scan_and_followup_can_use_distinct_gateway_wrappers(self):
+        self.sp18_empty_cache()
+        fresh = NS(guid=self.gateway.guid, name=self.gateway.name,
+                   get_cached_network_scan_result=Mock(return_value=[]))
+        self.gateway.get_cached_network_scan_result.return_value = [self.target]
+        self.gateway.perform_network_scan.side_effect = lambda: setattr(self.agent.online, "gateways", [fresh]) or [self.target]
+        batch = self.scan()
+        self.assertTrue(self.editor(mode="apply", ticket=batch["ticket"], index=0)["ok"])
+        self.device.set_gateway_and_address.assert_not_called()
+        self.gateway.perform_network_scan.assert_called_once_with()
+
+    def test_uncached_scan_never_retargets_or_accepts_incomplete_identity(self):
+        self.sp18_empty_cache()
+        for field, value in (("address", "00FF"), ("device_name", "Other"), ("vendor_name", "")):
+            with patch.object(self.target, field, value):
+                batch = self.scan()
+                self.assertEqual(self.editor(mode="apply", ticket=batch["ticket"], index=0)["code"], "SCAN_CHANGED")
+        self.agent.system.version = "3.5.15.0"
+        batch = self.scan()
+        self.assertEqual(self.editor(mode="apply", ticket=batch["ticket"], index=0)["code"], "SCAN_CHANGED")
+        self.device.set_gateway_and_address.assert_not_called()
+
+    def test_scan_proof_cannot_override_conflict_new_scan_or_disappearing_cache(self):
+        self.sp18_empty_cache()
+        batch = self.scan()
+        self.assertTrue(self.editor(mode="apply", ticket=batch["ticket"], index=0)["ok"])
+        self.service.heartbeat()
+        self.approve()
+        self.gateway.get_cached_network_scan_result.return_value = [self.target, self.target]
+        with self.assertRaisesRegex(AgentError, "SCAN_CHANGED"):
+            self.request("login")
+        self.gateway.get_cached_network_scan_result.return_value = []
+        with self.assertRaisesRegex(AgentError, "SCAN_CHANGED"):
+            self.request("login")
+        batch = self.scan()
+        self.assertTrue(self.editor(mode="apply", ticket=batch["ticket"], index=0)["ok"])
+        self.service.heartbeat()
+        self.scan()
+        with self.assertRaisesRegex(AgentError, "SCAN_CHANGED"):
+            self.request("login")
+        self.gateway.get_cached_network_scan_result.return_value = [self.target]
+        batch = self.scan()
+        self.gateway.get_cached_network_scan_result.return_value = []
+        self.assertEqual(self.editor(mode="apply", ticket=batch["ticket"], index=0)["code"], "SCAN_CHANGED")
+        self.handle.login.assert_not_called()
+
+    def test_cache_lock_is_not_device_identity_but_pinned_scan_entries_are_ineligible(self):
+        self.setup_gateway()
+        batch = self.scan()
+        self.target.locked_in_cache = True
+        self.assertTrue(self.editor(mode="apply", ticket=batch["ticket"], index=0)["ok"])
+        self.assertFalse(self.scan()["devices"][0]["selectable"])
+        self.target.locked_in_cache = False
+        self.gateway.perform_network_scan.return_value = [self.target, NS(address="00f7")]
+        self.assertFalse(any(r["selectable"] for r in self.scan()["devices"]))
+
     def test_changed_cache_ambiguous_result_dirty_or_online_blocks_path(self):
         self.setup_gateway()
         batch = self.scan()

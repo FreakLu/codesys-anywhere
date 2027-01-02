@@ -16,8 +16,6 @@ const issues:Record<string,string>={
   DEVICE_REQUIRED:'Simulation has no physical route.',
   GATEWAY_AMBIGUOUS:'Check duplicate or missing gateway IDs in CODESYS.',
   GATEWAY_CHANGED:'Gateway changed. Refresh and scan again.',
-  SCAN_CHANGED:'Device list changed. Scan again.',
-  SELECTION_EXPIRED:'Selection expired. Refresh and scan again.',
   SCAN_TOO_LARGE:'Too many devices. Use the CODESYS device editor.',
   ROUTE_READBACK_FAILED:'Path could not be verified. Check the working copy before saving.',
   DEVICE_EDITOR_FAILED:'CODESYS could not complete the operation. Check the gateway and any open IDE dialogs.',
@@ -35,7 +33,9 @@ export function openDevicePanel(root:string,engine:ThreeWaySyncEngine,access:Onl
   const panel=vscode.window.createWebviewPanel('codesysAnywhere.communication',tr('Communication details'),
     vscode.ViewColumn.Active,{enableScripts:true,localResourceRoots:[]});
   let closed=false,busy=false,listing:DeviceListing|undefined,scan:DeviceDiscovery|undefined;
-  let listedAt=0;
+  let listedAt=0, scannedAt=0;
+  // Leave a small margin before the Bridge consumes its 120 s ticket.
+  const recent=()=>!!scan?.devices.length && Date.now()>=scannedAt && Date.now()-scannedAt<115000;
   let report:CommunicationInfo|undefined, gateway='',details='',result='',notice='';
   const current=()=> !closed && active() && vscode.workspace.isTrusted;
   const ensure=()=>{if(!current())throw new OnlineAccessError('PROJECT_MISMATCH');};
@@ -88,6 +88,7 @@ export function openDevicePanel(root:string,engine:ThreeWaySyncEngine,access:Onl
         button('log','View log')+button('diagnose','Check project')+(details?option('info','Device information'):'');
       toolbar='<div class="rail" aria-label="'+tr('Device')+'">'+links+'</div><article>'+
         '<nav id="communication" tabindex="-1">'+button('scan','Scan network',!gateway || !offline)+
+        (recent() && offline?'<button data-action="reselect" data-gateway="'+esc(gateway)+'">'+tr('Last scan')+'</button>':'')+
         '<details><summary>'+tr('Gateway')+'</summary>'+option('gateway','Choose a gateway')+option('addGateway','Add new gateway')+option('gateways','Manage gateways')+
         option('local','Configure local gateway')+'</details>'+
         '<details><summary>'+tr('Device')+'</summary>'+option('application','Application')+(details?option('info','Device information'):'')+
@@ -140,9 +141,10 @@ export function openDevicePanel(root:string,engine:ThreeWaySyncEngine,access:Onl
     ensure();
   }
   async function handle(msg:{action:string;gateway?:string;index?:number}){
-    if(!current() || busy || !msg || !['refresh','scan','apply','access','authenticate','watch','save','diagnose','log'].includes(msg.action))return;
+    if(!current() || busy || !msg || !['refresh','scan','reselect','apply','access','authenticate','watch','save','diagnose','log'].includes(msg.action))return;
     busy=true;
-    let status='';
+    let status='',openScan=false;
+    const started=Date.now();
     const progress=(label:string)=>{
       if(!closed && msg.action!=='refresh')activity(tr(label));
       void panel.webview.postMessage({busy:true,status:tr(label)});
@@ -166,6 +168,10 @@ export function openDevicePanel(root:string,engine:ThreeWaySyncEngine,access:Onl
         }
       }else if(listing && (msg.action==='diagnose'||msg.action==='log')){
         await vscode.commands.executeCommand(msg.action==='log'?'codesysAnywhere.showOutput':'codesysAnywhere.diagnose');
+      }else if(listing && msg.action==='reselect'){
+        if(msg.gateway!==gateway || !recent())throw new OnlineAccessError('SELECTION_EXPIRED');
+        openScan=true;
+        status=tr('Last scan')+' · '+new Date(scannedAt).toLocaleTimeString();
       }else if(listing && msg.action==='scan'){
         const id=msg.gateway;
         if(!id || !listing.gateways.some(g=>g.guid===id))throw new OnlineAccessError('GATEWAY_CHANGED');
@@ -178,8 +184,12 @@ export function openDevicePanel(root:string,engine:ThreeWaySyncEngine,access:Onl
            JSON.stringify(listing.gateways.find(g=>g.guid===id)))throw new OnlineAccessError('GATEWAY_CHANGED');
         ensure();
         scan=await scanDevices(root,fresh,id);
+        scannedAt=Date.now();
+        const timing=(scan.scanMs===undefined?'':tr('Gateway scan')+' '+scan.scanMs+' ms · ')+
+          tr('Total wait')+' '+Math.max(0,scannedAt-started)+' ms';
+        openScan=!!scan.devices.length;
         result='<dialog aria-labelledby="choose"><h2 id="choose">'+tr('Select device')+'</h2><p>'+
-          esc(listing.gateways.find(g=>g.guid===id)?.name||id)+'</p><div class="picker"><div class="devices">'+
+          esc(listing.gateways.find(g=>g.guid===id)?.name||id)+' · '+esc(timing)+'</p><div class="picker"><div class="devices">'+
           scan.devices.map((d,i)=>'<label><input type="radio" name="target" value="'+i+'" '+(d.selectable?'':'disabled')+'>'+
             '<span>'+esc(d.name||'—')+'</span><code>'+esc(d.address||'—')+'</code></label>').join('')+
           '</div><div class="preview"><p>'+tr('Select a controller to review its address and model.')+'</p>'+
@@ -187,9 +197,12 @@ export function openDevicePanel(root:string,engine:ThreeWaySyncEngine,access:Onl
             '<dt>'+tr(key)+'</dt><dd>'+esc([d.name,d.address,d.vendor,d.model][i]||'—')+'</dd>').join('')+
           '</dl>').join('')+'</div></div><div class="actions">'+button('apply','Set active path',true)+
           '<button data-close>'+tr('Cancel')+'</button></div></dialog>';
-        if(!scan.devices.length)result='';
-        status=scan.devices.length?tr('Devices found')+' · '+scan.devices.length:tr('No devices found.');
-      }else if(listing && scan && msg.action==='apply' && msg.gateway===gateway && typeof msg.index==='number'){
+        status=(openScan?tr('Devices found')+' · '+scan.devices.length:tr('No devices found.'))+' · '+timing;
+        if(!openScan){result='';scan=undefined;}
+      }else if(listing && msg.action==='apply'){
+        if(!scan || !recent())throw new OnlineAccessError('SELECTION_EXPIRED');
+        if(msg.gateway!==gateway)throw new OnlineAccessError('GATEWAY_CHANGED');
+        if(typeof msg.index!=='number')throw new OnlineAccessError('SCAN_CHANGED');
         const index=msg.index;
         const selected=scan.devices[index];
         if(!selected?.selectable || !Number.isInteger(index))throw new OnlineAccessError('SCAN_CHANGED');
@@ -200,7 +213,7 @@ export function openDevicePanel(root:string,engine:ThreeWaySyncEngine,access:Onl
           {modal:true,detail:[listing.label,[g.name,g.host,g.port,g.guid].filter(Boolean).join(' · '),
             [selected.name,selected.model,selected.vendor,selected.address].filter(Boolean).join(' · '),
             tr('Changes the IDE working copy only. No automatic save, login or download.')].join('\n')},ok);
-        if(confirmed!==ok){scan=undefined;result='';status=tr('Selection cancelled. The active path is unchanged.');return;}
+        if(confirmed!==ok){status=tr('Selection cancelled. The active path is unchanged.');return;}
         ensure();
         progress('Checking the selected path…');
         await setDevicePath(root,gateway,scan,index);
@@ -212,7 +225,7 @@ export function openDevicePanel(root:string,engine:ThreeWaySyncEngine,access:Onl
       }else if(listing && (msg.action==='access'||msg.action==='authenticate')){
         progress('Reading communication settings…');
         if(msg.gateway!==listing.current)throw new OnlineAccessError('GATEWAY_CHANGED');
-        listedAt=0;
+        listedAt=0;scan=undefined;result='';
         const fresh=await deviceGateways(root);
         if(fresh.device!==listing.device || fresh.current!==listing.current)throw new OnlineAccessError('ONLINE_TARGET_CHANGED');
         ensure();
@@ -225,11 +238,11 @@ export function openDevicePanel(root:string,engine:ThreeWaySyncEngine,access:Onl
       }
     }catch(err){
       status=errorHint(err);
-      if(msg.action==='apply'){result='';scan=undefined;}
+      if(msg.action==='apply' || msg.action==='reselect'){result='';scan=undefined;}
     }finally{
       busy=false;
       if(!closed && msg.action!=='refresh')activity('');
-      if(current())render(status,msg.action==='scan' && !!scan?.devices.length);
+      if(current())render(status,openScan);
     }
   }
   const listener=panel.webview.onDidReceiveMessage(handle);
@@ -238,6 +251,10 @@ export function openDevicePanel(root:string,engine:ThreeWaySyncEngine,access:Onl
   const poll=setInterval(()=>{
     if(!current() || !listing || busy || !panel.visible)return;
     const hb=engine.transport.getHeartbeat(5000);
+    if(scan && (!recent() || !hb || hb.projectDirty!==false || hb.plcOnline!==false)){
+      scan=undefined;result='';
+      render(tr('Selection expired. Refresh and scan again.'));
+    }
     const raw=hb?.onlineAccess;
     const a=raw && 'target' in raw ? raw : undefined;
     const key=JSON.stringify([hb?.pid,hb?.projectSaveStamp,hb?.projectDirty,hb?.onlineIssue,hb?.plcOnline,a?.pending,a?.approved,a?.state,a?.readable,raw?.issue]);

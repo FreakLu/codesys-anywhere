@@ -20,7 +20,7 @@ import sys
 import time
 import traceback
 
-from . import __protocol_version__, __version__
+from . import __device_scan__, __protocol_version__, __version__
 from .xml_compat import (
     ZERO_GUID,
     canonical_section,
@@ -42,6 +42,7 @@ BRIDGE_CAPABILITIES = (
     "plc_probe",
     "communication_info_v1",
     "device_editor_v1",
+    __device_scan__,
     "device_status_v1",
     "write_guard",
 )

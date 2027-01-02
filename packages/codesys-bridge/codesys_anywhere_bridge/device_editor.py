@@ -43,7 +43,7 @@ def _gateways(agent):
     return rows
 
 
-def _row(item):
+def _row(item, cached=False):
     address = _get(item, "address")
     # The official setter takes the CODESYS address string, never an IP inferred
     # from the name or a converted sequence of driver-specific bytes.
@@ -54,7 +54,29 @@ def _row(item):
     valid = exact and address and re.match(r"^[a-fA-F0-9]+(?:[.][a-fA-F0-9]+)*$", address)
     return dict(address=address, name=_label(_get(item, "device_name")),
                 vendor=_label(_get(item, "vendor_name")), model=_label(_get(item, "type_name")),
-                selectable=bool(valid and _get(item, "locked_in_cache") is not True))
+                selectable=bool(valid and (cached or _get(item, "locked_in_cache") is not True)))
+
+
+def _check_scan(agent, gate, row, proof, continuing=False):
+    # SP18 can return a complete live scan but never populate the gateway cache.
+    # Only the current operator scan may stand in for a consistently empty cache.
+    cached = gate.get_cached_network_scan_result()
+    if cached is None or len(cached) > 256:
+        raise AgentError("SCAN_CHANGED", "Cannot verify the gateway cache.")
+    if len(cached):
+        if proof is not None:
+            proof["uncached"] = False
+        matches = [_row(item, cached=True) for item in cached]
+        matches = [m for m in matches if (m["address"] or "").upper() == row["address"].upper()]
+        # locked_in_cache is mutable cache metadata. Only a fresh, unlocked
+        # scan row can be selected. The cached row must still identify it.
+        _require(matches == [row], "SCAN_CHANGED")
+        return
+    _require(proof is not None and proof is getattr(agent, "device_scan", None)
+             and proof["uncached"] and row in proof["verified"], "SCAN_CHANGED")
+    # A login already dispatched may cross the deadline while the IDE prompts.
+    # An owned logout separately verifies the native session and lease.
+    _require(continuing or 0 <= time.time() - proof["issued"] <= 120, "SELECTION_EXPIRED")
 
 
 def _issue(agent, state):
@@ -88,24 +110,49 @@ def _checked(agent, params):
         _require(scan is None and guid in choices and guid in gateways and choices[guid] == gateways[guid][1],
                  "GATEWAY_CHANGED")
         gate, description = gateways[guid]
+        agent.device_scan = None
+        started = time.time()
         targets = gate.perform_network_scan()
+        finished = time.time()
         _require(len(targets) <= 256, "SCAN_TOO_LARGE")
         rows = [_row(item) for item in targets]
+        counts = {}
         for row in rows:
-            if sum(r["address"] == row["address"] for r in rows) != 1:
+            address = (row["address"] or "").upper()
+            counts[address] = counts.get(address, 0) + 1
+        for row in rows:
+            if counts[(row["address"] or "").upper()] != 1:
                 row["selectable"] = False
+        proof = None
+        if rows and agent._ide_version() == "3.5.18.60":
+            # Do not use this exception to change a route. Bind the scan to
+            # the existing named path and require a complete, unique identity.
+            verified = [dict(r) for r in rows if r["selectable"] and r["model"] and r["vendor"]
+                        and r["name"] and r["name"] == target[4] and target[3] in (1, 5)
+                        and target[1:3] == (guid, r["address"])]
+            if verified:
+                # Reacquire the gateway as apply/login do. A scan wrapper may
+                # retain local results that a new ScriptGateway cannot see.
+                current = _gateways(agent).get(guid)
+                _require(current and current[1] == description, "GATEWAY_CHANGED")
+                cache = current[0].get_cached_network_scan_result()
+                if cache is not None and not len(cache):
+                    proof = dict(issued=finished, verified=verified, uncached=True)
         _require(target == _snapshot(agent)[1], "ONLINE_TARGET_CHANGED")
-        return dict(devices=rows, ticket=_issue(agent, (target, description, rows)))
+        agent.device_scan = proof
+        return dict(devices=rows, scanMs=max(0, int((finished - started) * 1000)),
+                    ticket=_issue(agent, (target, description, (rows, proof))))
 
     index = params["index"]
-    _require(scan is not None and type(index) is int and 0 <= index < len(scan), "INVALID_REQUEST")
+    _require(scan is not None, "INVALID_REQUEST")
+    scan, proof = scan
+    _require(type(index) is int and 0 <= index < len(scan), "INVALID_REQUEST")
     row = scan[index]
     _require(row["selectable"], "DEVICE_AMBIGUOUS")
     guid = choices["guid"]
     _require(guid in gateways and gateways[guid][1] == choices, "GATEWAY_CHANGED")
     gate = gateways[guid][0]
-    matches = [_row(x) for x in gate.get_cached_network_scan_result()]
-    _require([m for m in matches if m["address"] == row["address"]] == [row], "SCAN_CHANGED")
+    _check_scan(agent, gate, row, proof)
     access = agent.online_access
     _require(not access or (not access.form and not access.owner and not access.watch), "DEVICE_BUSY")
     agent._require_offline()
@@ -118,7 +165,7 @@ def _checked(agent, params):
     _require(current == device and target[0] == check[0] and check[1:3] == (guid, row["address"]),
              "ROUTE_READBACK_FAILED")
     if access and access.device and agent._ide_version() == "3.5.18.60":
-        access.stage_selection(current, check, choices, row)
+        access.stage_selection(current, check, choices, row, proof)
     return dict(gateway=guid, address=row["address"], reload=True)
 
 

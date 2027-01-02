@@ -216,6 +216,8 @@ export function checkQueue(root: string) {
 }
 
 const onlineHints:Record<string,string> = {
+  SCAN_CHANGED: 'The gateway cannot confirm the selected device. Check its address and scan again.',
+  SELECTION_EXPIRED: 'Selection expired. Refresh and scan again.',
   ONLINE_BRIDGE_UPDATE_REQUIRED: 'Update the interactive Bridge and reload it in CODESYS.',
   ONLINE_RELOAD_REQUIRED: 'Reload the Bridge with the saved project open.',
   ONLINE_TARGET_CHANGED: 'Project or target changed. Verify it and reload the Bridge.',

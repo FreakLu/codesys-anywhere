@@ -130,9 +130,9 @@ class OnlineAccess(object):
             self.close()
             raise AgentError("MONITOR_API_UNAVAILABLE", "Missing ScriptOnlineApplication operations")
 
-    def stage_selection(self, device, snapshot, gateway, row):
+    def stage_selection(self, device, snapshot, gateway, row, proof):
         # Only called after an explicit fresh scan, unique match, operator
-        # confirmation, cache comparison and independent route readback.
+        # confirmation, scan verification and independent route readback.
         key = snapshot[0]
         _require(self.device and device == self.bound_device and key[0] == self.key[0]
                  and key[2:] == self.key[2:] and not self.watch and not self.owner
@@ -143,18 +143,18 @@ class OnlineAccess(object):
         _require(row["name"] and row["model"] and row["vendor"] and
                  (not route[4] or route[4] == row["name"]), "DEVICE_ROUTE_UNVERIFIED")
         self.tickets.clear()
-        self.staged = (route, dict(gateway), dict(row), time.time())
+        self.staged = (route, dict(gateway), dict(row), proof, time.time())
 
     def verify(self):
         app, key, device = _target(self.agent, allow_device=True, bound_device=self.bound_device)
         if self.staged:
-            route, gateway, row, issued = self.staged
+            route, gateway, row, proof, issued = self.staged
             self.staged = None
             _require(0 <= time.time() - issued <= 120 and key[0] == self.key[0] and key[2:] == self.key[2:]
                      and _route(device, inspect_only=True) == route, "ONLINE_TARGET_CHANGED")
             self.tickets.clear()
             self.key, self.route = key, route
-            self.selection = (gateway, row)
+            self.selection = (gateway, row, proof)
             self.binding.update(route=list(route), gateway=gateway, selected=row)
         if self.selection:
             _require(key == self.key and _route(device, inspect_only=True) == self.route, "ONLINE_TARGET_CHANGED")
@@ -162,15 +162,14 @@ class OnlineAccess(object):
             _require(key == self.key and _route(device) == self.route, "ONLINE_TARGET_CHANGED")
         return app
 
-    def _check_selection(self):
+    def _check_selection(self, continuing=False):
         if not self.selection:
             return
-        from .device_editor import _gateways, _row
-        gateway, row = self.selection
+        from .device_editor import _gateways, _check_scan
+        gateway, row, proof = self.selection
         actual = _gateways(self.agent).get(gateway["guid"])
         _require(actual and actual[1] == gateway, "GATEWAY_CHANGED")
-        matches = [_row(x) for x in actual[0].get_cached_network_scan_result()]
-        _require([m for m in matches if m["address"] == row["address"]] == [row], "SCAN_CHANGED")
+        _check_scan(self.agent, actual[0], row, proof, continuing)
 
     def approved(self):
         try:
@@ -337,7 +336,7 @@ class OnlineAccess(object):
         _require(int(OnlineChangeOption.Keep) == 3, "KEEP_UNAVAILABLE")
         self.owner = None
         self.handle.login(OnlineChangeOption.Keep, False)
-        self._check_selection()
+        self._check_selection(continuing=True)
         self.verify()
         current = self._native()
         _require(current is not None, "ONLINE_LOGIN_FAILED")
@@ -404,7 +403,7 @@ class OnlineAccess(object):
             return self._access_status()
         _require(blocked is None, blocked)
         self.verify()
-        self._check_selection()
+        self._check_selection(continuing=mode == "logout")
         if mode == "request":
             self._request()
             return self.summary()

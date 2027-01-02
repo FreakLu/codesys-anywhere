@@ -40,6 +40,7 @@ export type BridgeVersionState =
 export interface DeployedBridgeMetadata {
   exists: boolean;
   complete: boolean;
+  deviceScan?: string;
   isSymlink: boolean;
   version?: string;
   protocolVersion?: number;
@@ -151,7 +152,7 @@ export class BridgeUpgradeError extends Error {
   }
 }
 
-function readPythonVersionMetadata(initPyPath: string): { version?: string; protocolVersion?: number } {
+function readPythonVersionMetadata(initPyPath: string): { version?: string; protocolVersion?: number; deviceScan?: string } {
   let content: string;
   try {
     content = fs.readFileSync(initPyPath, 'utf8');
@@ -166,7 +167,8 @@ function readPythonVersionMetadata(initPyPath: string): { version?: string; prot
   if (protocol && (!raw || !/^\d+$/.test(raw))) {
     throw new BridgeUpgradeError('INCOMPLETE_BRIDGE', 'Invalid Bridge protocol metadata. Restore __init__.py before retrying.');
   }
-  return { version, protocolVersion: raw ? Number(raw) : undefined };
+  const deviceScan = /^__device_scan__[ \t]*=[ \t]*["'](device_scan_v\d+)["']/m.exec(content)?.[1];
+  return { version, deviceScan, protocolVersion: raw ? Number(raw) : undefined };
 }
 
 export function checkDeployedProtocol(protocol?: number): void {
@@ -230,6 +232,7 @@ export function inspectDeployedBridge(workspaceRoot: string): DeployedBridgeMeta
     complete: missingFiles.length === 0 && Boolean(meta.version),
     isSymlink: false,
     version: meta.version,
+    deviceScan: meta.deviceScan,
     protocolVersion: meta.protocolVersion,
     missingFiles,
     targetBridgeDir,
@@ -304,11 +307,13 @@ export function inspectBridgeStatus(
   options?: InspectBridgeOptions
 ): BridgeStatusReport {
   let bundledVersion: string | undefined;
+  let bundledScan: string | undefined;
   let bundledProtocolVersion = BRIDGE_SUPPORTED_PROTOCOL_MAX;
   try {
     const srcDir = resolveBundledBridgeSourceDir(options?.explicitBridgeSourceDir);
     const meta = readPythonVersionMetadata(path.join(srcDir, 'codesys_anywhere_bridge', '__init__.py'));
     bundledVersion = meta.version;
+    bundledScan = meta.deviceScan;
     if (meta.protocolVersion !== undefined) {
       bundledProtocolVersion = meta.protocolVersion;
     }
@@ -339,6 +344,10 @@ export function inspectBridgeStatus(
   const cmpDeployedToRunning =
     deployed.version && runningVersion ? compareSemver(deployed.version, runningVersion) : null;
 
+  // Preview packages share a semver. Distinguish missing disk support from a
+  // still-running old script using metadata already read during the check.
+  const scanUpdate = bundledVersion === '0.9.0' && deployed.version === bundledVersion &&
+    bundledScan === 'device_scan_v2' && !deployed.deviceScan;
   let state: BridgeVersionState;
   let nextStep: string;
   let upgradeAvailable = false;
@@ -354,7 +363,7 @@ export function inspectBridgeStatus(
     } else {
       state = 'deployed_offline';
       launchRequired = true;
-      upgradeAvailable = cmpDeployedToBundled !== null && cmpDeployedToBundled < 0;
+      upgradeAvailable = scanUpdate || (cmpDeployedToBundled !== null && cmpDeployedToBundled < 0);
       bridgeNewer = cmpDeployedToBundled !== null && cmpDeployedToBundled > 0;
       nextStep = upgradeAvailable
         ? `Bridge ${deployed.version} is deployed but offline (bundled ${bundledVersion} available). Update Bridge or launch ${paths.windowsLauncherPath || paths.launcherScriptPath} in Windows.`
@@ -394,8 +403,13 @@ export function inspectBridgeStatus(
     upgradeAvailable = Boolean(bundledVersion);
     nextStep =
       'Workspace Bridge files are missing or incomplete on disk. Deploy Bridge to restore workspace scripts.';
+  } else if (scanUpdate && runningVersion === deployed.version) {
+    state = 'update_available';
+    upgradeAvailable = true;
+    nextStep = 'Update the workspace Bridge for device selection, then reload it in CODESYS.';
   } else if (deployed.version === '0.9.0' && runningVersion === deployed.version &&
-      (!hb.capabilities?.includes('communication_info_v1') || !hb.capabilities.includes('device_editor_v1') ||
+      ((deployed.deviceScan === 'device_scan_v2' && !hb.capabilities?.includes(deployed.deviceScan)) ||
+       !hb.capabilities?.includes('communication_info_v1') || !hb.capabilities.includes('device_editor_v1') ||
        !hb.capabilities.includes('device_status_v1') || !('dialogSession' in hb) ||
        (hb.capabilities.includes('simulation_session_v1') && !('onlineAccess' in hb)))) {
     // Same-version previews can still be resident after deploying new files.
