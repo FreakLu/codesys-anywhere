@@ -1,4 +1,5 @@
 {
+  "codesysAnywhere.backgroundLaunch.description": "在 Windows 上连接工作区时，尝试将交互式 CODESYS 最小化到任务栏。IDE 仍可能显示需要处理的对话框。",
   "codesysAnywhere.diagnose": "工程诊断",
   "codesysAnywhere.verifyAndSave": "同步、编译并保存",
   "codesysAnywhere.getStarted": "开始使用",

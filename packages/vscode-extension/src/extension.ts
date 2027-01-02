@@ -1967,8 +1967,13 @@ export function activate(context: vscode.ExtensionContext): void {
         await vscode.commands.executeCommand('codesysAnywhere.getStarted');
         return;
       }
-      const modePick = mode==='interactive' ? {headless:false} : await vscode.window.showQuickPick(
+      const modePick = mode==='interactive' ? {headless:false,background:vscode.workspace.getConfiguration('codesysAnywhere').get<boolean>('backgroundLaunch',true)} : await vscode.window.showQuickPick(
         [
+          {
+            label: tr('Start minimized'),
+            description: tr('Keep the interactive IDE on the Windows taskbar.'),
+            headless: false, background: true,
+          },
           {
             label: tr('Interactive CODESYS IDE Mode'),
             description: tr('Opens visible CODESYS V3.5 window in Windows + live UI sync daemon'),
@@ -1995,6 +2000,7 @@ export function activate(context: vscode.ExtensionContext): void {
           },
           () => launchWindowsCodesysDaemon(ws, {
             headless: modePick.headless,
+            background: modePick.background===true,
             waitOnlineMs: 180000,
             windowsExecutable,
             explicitBridgeSourceDir: fs.existsSync(bundledBridgeDir) ? bundledBridgeDir : undefined,

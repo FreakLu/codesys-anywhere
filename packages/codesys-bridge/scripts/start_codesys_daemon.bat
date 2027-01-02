@@ -45,6 +45,12 @@ REM Explicit override, registered executable, then legacy SP15 installation fold
   "$params=@(); if ($name) { $params+='--profile='+$q+$name+$q }; $style='Normal';" ^
   "if ($env:CODESYS_HEADLESS -eq '1') { $params+='--noUI'; $style='Minimized' };" ^
   "$params+='--runscript='+$q+$env:DAEMON_PY+$q; Write-Output $exe; Write-Output $params;" ^
-  "if ($env:CA_PROBE_ONLY) { exit 0 };" ^
+  "$background=($style -eq 'Normal' -and $env:CA_BACKGROUND -eq '1');" ^
+  "if ($env:CA_PROBE_ONLY) { Write-Output ('Background='+$background); exit 0 };" ^
+  "if ($background) {" ^
+  "  $line=$q+$exe+$q+' '+($params -join ' ');" ^
+  "  if ($line.Contains([char]37)) { exit 15 };" ^
+  "  try { $ws=New-Object -ComObject WScript.Shell; $ws.Run($line,7,$false); exit 0 } catch { exit 15 }" ^
+  "};" ^
   "try { Start-Process -FilePath $exe -ArgumentList $params -WindowStyle $style -ErrorAction Stop } catch { Write-Output $_.Exception.Message; exit 15 }"
 exit /b %errorlevel%

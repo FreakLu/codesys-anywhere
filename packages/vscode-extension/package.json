@@ -431,6 +431,12 @@
           "default": true,
           "description": "%codesysAnywhere.previewStComments.description%"
         },
+        "codesysAnywhere.backgroundLaunch": {
+          "type": "boolean",
+          "default": true,
+          "scope": "machine",
+          "description": "%codesysAnywhere.backgroundLaunch.description%"
+        },
         "codesysAnywhere.inlineWatchMode": {
           "type": "string",
           "default": "smart",

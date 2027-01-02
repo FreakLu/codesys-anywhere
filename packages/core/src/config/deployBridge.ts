@@ -30,6 +30,7 @@ export interface LaunchDaemonOptions {
   waitOnlineMs?: number;
   /** Windows-only override, scoped to the launcher process. */
   windowsExecutable?: string;
+  background?: boolean;
   explicitBridgeSourceDir?: string;
 }
 
@@ -161,8 +162,8 @@ export class WindowsLauncherError extends Error {
   }
 }
 
-async function runWindowsLauncher(launcher: string, exe?: string): Promise<void> {
-  const env: NodeJS.ProcessEnv = { ...process.env, CA_LAUNCHER: launcher };
+async function runWindowsLauncher(launcher: string, exe?: string, background=false): Promise<void> {
+  const env: NodeJS.ProcessEnv = { ...process.env, CA_LAUNCHER: launcher, CA_BACKGROUND: background ? '1' : '0' };
   if (exe) {
     if (!path.isAbsolute(exe) || path.basename(exe).toLowerCase() !== 'codesys.exe' ||
         !fs.statSync(exe, { throwIfNoEntry: false })?.isFile()) {
@@ -211,7 +212,7 @@ export async function launchWindowsCodesysDaemon(
   let vmAppPath: string | undefined;
 
   if (process.platform === 'win32') {
-    await runWindowsLauncher(launcherBatPath, options?.windowsExecutable);
+    await runWindowsLauncher(launcherBatPath, options?.windowsExecutable, options?.background);
     method = 'win32-cmd';
   } else if (process.platform === 'darwin') {
     const foundVmApp = findParallelsWindowsVmApp();

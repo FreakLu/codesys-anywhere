@@ -1,4 +1,6 @@
 {
+  "Start minimized": "最小化启动",
+  "Keep the interactive IDE on the Windows taskbar.": "交互式 IDE 在 Windows 任务栏中启动。",
   "Refresh reads IDE settings. Scan records may be stale and do not confirm a live connection.": "刷新仅读取 IDE 配置。历史扫描记录可能过期，不能据此判断设备在线。",
   "Gateway changed. Refresh and scan again.": "网关已变化，请刷新后重新扫描。",
   "Device list changed. Scan again.": "设备列表已变化，请重新扫描。",
