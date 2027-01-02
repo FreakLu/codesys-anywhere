@@ -110,6 +110,86 @@ class TestCodesysBridge(unittest.TestCase):
             child.Kill.assert_called_once()
             self.assertIsNone(self.agent.dialog_session)
 
+    def test_reload_refuses_watch_changed_project_and_unsigned_files(self):
+        import json
+        import time
+        from unittest.mock import Mock, patch
+        from codesys_anywhere_bridge import daemon_runner as runner
+        agent = self.agent
+        agent.reload_status = dict(instance="a"*32, key="b"*64, phase="idle")
+        agent.reload_key = "test"
+        state = {"stop_watch": Mock()}
+        lock = os.path.join(agent.meta_dir, "operation.lock")
+
+        def prepare(n):
+            owner = "123-" + str(n)*36
+            with open(lock, "w") as f:
+                json.dump(dict(instance="a"*32, owner=owner, operation="bridge_upgrade",
+                               expires=int(time.time())+30), f)
+            with open(os.path.join(agent.transport_dir, "bridge-reload-" + owner + ".json"), "w") as f:
+                json.dump(dict(owner=owner, body="{}", signature="invalid"), f)
+
+        prepare(1)
+        self.assertFalse(runner._reload_tick(agent, state, 120))
+        self.assertEqual("busy", agent.reload_status["phase"])
+        state.pop("stop_watch").assert_not_called()
+        with patch.object(runner, "_verify_signature", return_value=False) as verify, patch.object(
+                runner, "_swap_package") as swap:
+            prepare(2)
+            self.assertTrue(runner._reload_tick(agent, state, 120))
+            self.assertEqual("failed", agent.reload_status["phase"])
+            verify.assert_called_once()
+            prepare(3)
+            with patch.object(runner, "_idle_identity", side_effect=[("a",), ("b",)]):
+                runner._reload_tick(agent, state, 120)
+            self.assertEqual("failed", agent.reload_status["phase"])
+            verify.assert_called_once()
+            swap.assert_not_called()
+        os.unlink(lock)
+        self.assertFalse(runner._reload_tick(agent, state, 120))
+        self.assertEqual("idle", agent.reload_status["phase"])
+
+    def test_reload_reimports_package_keeps_handle_and_confirms_only_from_new_timer(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock, patch
+        from codesys_anywhere_bridge import daemon_runner as runner
+        from codesys_anywhere_bridge.simulation_session import SimulationSession
+        a = self.agent
+        root = os.path.join(a.meta_dir, "bridge")
+        shutil.copytree(os.path.join(AGENT_PKG_ROOT, "codesys_anywhere_bridge"),
+                        os.path.join(root, "codesys_anywhere_bridge"), ignore=shutil.ignore_patterns("__pycache__"))
+        a.reload_key = "test"
+        a.reload_status = dict(instance="a"*32, key="b"*64, phase="ready")
+        state = dict(agent=a, running=True, generation=1, timer=Mock())
+        a.simulation_session = SimulationSession(a, state)
+        handle = a.simulation_session.handle = Mock()
+        a.reload_identity = runner._idle_identity(a, state)
+        old_timer = state["timer"]
+        timer = Mock()
+        timer.Tick.__iadd__ = Mock(return_value=timer.Tick)
+        modules = {"clr": Mock(), "System.Windows.Forms": SimpleNamespace(Timer=lambda: timer)}
+        with patch.dict(sys.modules, modules):
+            version = a.build_status_payload()["agentVersion"]
+            timer.Start.side_effect = RuntimeError("activation failed")
+            with self.assertRaises(RuntimeError):
+                runner._swap_package(a, state, 120, version, "transaction")
+            self.assertIs(sys.modules[runner.__name__], runner)
+            self.assertIs(state["agent"], a)
+            old_timer.Stop.assert_not_called()
+            timer.Start.side_effect = None
+            runner._swap_package(a, state, 120, version, "transaction")
+            new = state["agent"]
+            old_timer.Dispose.assert_called_once()
+            self.assertIsNot(type(a), type(new))
+            self.assertIs(new.simulation_session.handle, handle)
+            self.assertIs(new.projects, a.projects)
+            self.assertEqual(new.reload_status["phase"], "starting")
+            timer.Tick.__iadd__.call_args[0][0](None, None)
+            self.assertEqual(new.reload_status["phase"], "active")
+            self.assertEqual(new.reload_status["owner"], "transaction")
+            self.assertNotEqual(new.reload_status["instance"], a.reload_status["instance"])
+            handle.Dispose.assert_not_called()
+
     def test_sp15_gui_returns_and_stops_timer(self):
         from codesys_anywhere_bridge import daemon_runner as runner
         from types import SimpleNamespace

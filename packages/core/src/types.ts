@@ -148,6 +148,12 @@ export interface OnlineAccessStatus {
 }
 
 export interface AgentHeartbeat {
+  bridgeReload?: {
+    instance: string;
+    key: string;
+    owner?: string | null;
+    phase: 'idle' | 'busy' | 'ready' | 'starting' | 'active' | 'failed';
+  } | null;
   onlineAccess?: OnlineAccessStatus | {readable:false;issue:string} | null;
   onlineIssue?: string | null;
   watchTarget?: 'device' | 'simulation';

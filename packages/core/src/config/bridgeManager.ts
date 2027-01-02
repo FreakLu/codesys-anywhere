@@ -652,10 +652,7 @@ function preserveBackupSafely(metaDir: string, tempBackupDir: string, preferredN
   }
 }
 
-export function upgradeCodesysBridge(
-  workspaceRoot: string,
-  options?: UpgradeBridgeOptions
-): UpgradeBridgeResult {
+function acquireUpgrade(workspaceRoot: string, instance?: string) {
   const wsStat = fs.lstatSync(workspaceRoot, { throwIfNoEntry: false });
   if (!wsStat || wsStat.isSymbolicLink() || !wsStat.isDirectory()) {
     throw new BridgeUpgradeError('INVALID_WORKSPACE', `Workspace directory does not exist or is unsafe: ${workspaceRoot}`);
@@ -685,7 +682,9 @@ export function upgradeCodesysBridge(
   // Cross-process atomic lock shared with ThreeWaySyncEngine (operation.lock via O_EXCL / 'wx').
   const opLockPath = path.join(metaDir, 'operation.lock');
   const lockOwner = `${process.pid}-${crypto.randomUUID()}`;
+  const expires = Math.floor(Date.now() / 1000) + 50;
   const lockPayload = JSON.stringify({
+    instance, expires,
     pid: process.pid,
     owner: lockOwner,
     operation: 'bridge_upgrade',
@@ -710,7 +709,28 @@ export function upgradeCodesysBridge(
     throw err;
   }
 
+  return { metaDir, opLockPath, lockOwner, expires };
+}
+
+type UpgradeLock = ReturnType<typeof acquireUpgrade>;
+type ReloadDeployment = {
+  publicKey: string;
+  files: Map<string, string>;
+  previous?: Map<string, string>;
+};
+
+export function upgradeCodesysBridge(workspaceRoot: string, options?: UpgradeBridgeOptions): UpgradeBridgeResult {
+  const lock = acquireUpgrade(workspaceRoot);
   try {
+    return deployLocked(workspaceRoot, lock, options);
+  } finally {
+    releaseOwnedLock(lock.opLockPath, lock.lockOwner);
+  }
+}
+
+function deployLocked(workspaceRoot: string, lock: UpgradeLock, options?: UpgradeBridgeOptions,
+  reload?: ReloadDeployment): UpgradeBridgeResult {
+    const {metaDir, opLockPath, lockOwner} = lock;
     options?._testHooks?.afterLockAcquired?.({ lockPath: opLockPath, lockOwner });
 
     // Re-check all preconditions INSIDE the acquired lock!
@@ -794,7 +814,8 @@ export function upgradeCodesysBridge(
     const token = `${process.pid}-${crypto.randomUUID().slice(0, 8)}`;
     const stagingDir = path.join(metaDir, `.bridge-staging-${token}`);
     const tempBackupDir = path.join(metaDir, `.bridge-backup-${token}`);
-    const expectedHashes = new Map<string, string>();
+    const expectedHashes = reload?.files ?? new Map<string, string>();
+    if (reload) reload.previous = previousManifest;
 
     // Step 1: Stage & verify completely in an isolated temporary directory BEFORE touching existing Bridge.
     try {
@@ -805,6 +826,10 @@ export function upgradeCodesysBridge(
         expectedHashes
       );
       copyTreeCollectingHashes(path.join(srcRoot, 'scripts'), stagingDir, '', expectedHashes);
+      if (reload) {
+        fs.writeFileSync(path.join(stagingDir, 'reload-public.xml'), reload.publicKey, {flag:'wx'});
+        expectedHashes.set('reload-public.xml', crypto.createHash('sha256').update(reload.publicKey).digest('hex'));
+      }
       verifyDeployedTree(stagingDir, bundledVersion, expectedHashes);
       options?._testHooks?.beforeSwap?.({ stagingDir, targetDir: targetBridgeDir });
     } catch (err) {
@@ -937,7 +962,116 @@ export function upgradeCodesysBridge(
       nextStep,
       statusAfter,
     };
+}
+
+function restoreReload(result: UpgradeBridgeResult, deployment: ReloadDeployment, lock: UpgradeLock): never {
+  const {targetBridgeDir: target, backupPath: backup} = result;
+  const failed = path.join(lock.metaDir, '.bridge-rejected-' + lock.lockOwner);
+  try {
+    if (!backup || !deployment.previous || !verifyTreeManifest(backup, deployment.previous) ||
+        !verifyTreeManifest(target, deployment.files) || !ownsUpgrade(lock)) throw new Error();
+    fs.renameSync(target, failed);
+    try {
+      fs.cpSync(backup, target, {recursive:true, errorOnExist:true, force:false});
+      if (!verifyTreeManifest(target, deployment.previous)) throw new Error();
+    } catch {
+      if (!fs.existsSync(target)) fs.renameSync(failed, target);
+      throw new Error();
+    }
+  } catch {
+    throw new BridgeUpgradeError('UPGRADE_FAILED', 'Could not verify restoration. Check the Bridge backup.', false, backup);
+  }
+  try { safeRemoveRealTree(failed); } catch { /* retain isolated rejected files */ }
+  throw new BridgeUpgradeError('UPGRADE_FAILED_RESTORED', 'Reload rejected. Previous Bridge restored.', true, backup);
+}
+
+function ownsUpgrade(lock: UpgradeLock): boolean {
+  try {
+    return Date.now() < lock.expires * 1000 &&
+      JSON.parse(fs.readFileSync(lock.opLockPath, 'utf8')).owner === lock.lockOwner;
+  } catch { return false; }
+}
+
+// Only the interactive extension holds a signing key. The queue never accepts
+// a caller-specified module, script, import path or command to execute.
+export async function updateRunningBridge(workspaceRoot: string, privateKey: crypto.KeyObject,
+  options: Pick<UpgradeBridgeOptions,'clientVersion'|'explicitBridgeSourceDir'>,
+  progress?: (step: 'prepare'|'deploy'|'verify') => void): Promise<UpgradeBridgeResult> {
+  const transport = new FileQueueTransport(workspaceRoot);
+  const hb = transport.getHeartbeat();
+  const jwk = crypto.createPublicKey(privateKey).export({format:'jwk'});
+  const b64 = (s: string) => Buffer.from(s,'base64url').toString('base64');
+  const publicKey = '<RSAKeyValue><Modulus>' + b64(jwk.n!) + '</Modulus><Exponent>' +
+    b64(jwk.e!) + '</Exponent></RSAKeyValue>';
+  const deployment: ReloadDeployment = {publicKey, files:new Map()};
+  const reload = hb?.bridgeReload;
+  const instance = reload && hb?.capabilities?.includes('bridge_reload_v1') &&
+    reload.key === crypto.createHash('sha256').update(publicKey).digest('hex') &&
+    /^[0-9a-f]{32}$/.test(reload.instance) ? reload.instance : undefined;
+  const busy = () => new BridgeUpgradeError('OPERATION_IN_PROGRESS',
+    'Save the project, finish pending operations and log out before updating Bridge.');
+  if (hb && (hb.plcOnline !== false || hb.projectActivity || hb.watchSession || hb.projectDirty !== false)) throw busy();
+  if (hb && !instance && fs.existsSync(transport.requestsDir) &&
+      fs.readdirSync(transport.requestsDir).some(n => /^req-.*\.json$/.test(n))) throw busy();
+  if (!hb && fs.existsSync(transport.heartbeatFile)) {
+    // A stalled UI thread can leave an old beat during login or download.
+    const last = transport.getHeartbeat(Number.MAX_SAFE_INTEGER);
+    if (!last || last.plcOnline !== false || last.projectActivity || last.watchSession || last.projectDirty !== false ||
+        Date.now() - last.timestamp * 1000 < 120000) throw busy();
+  }
+  const lock = acquireUpgrade(workspaceRoot, instance);
+  const owner = lock.lockOwner;
+  const marker = path.join(transport.transportRoot, 'bridge-reload-' + owner + '.json');
+  const temp = marker + '.tmp';
+  try {
+    let ready = hb;
+    if (hb && instance) {
+      progress?.('prepare');
+      ready = await transport.waitForReload(hb, owner, 'ready', 8000);
+      if (ready?.bridgeReload?.phase !== 'ready' || !ownsUpgrade(lock)) throw busy();
+    }
+    progress?.('deploy');
+    if (!ownsUpgrade(lock)) throw busy();
+    const live = transport.getHeartbeat();
+    if ((live?.pid !== hb?.pid || live?.openProjectPath !== hb?.openProjectPath ||
+        live?.projectSaveStamp !== hb?.projectSaveStamp) ||
+        (live && (live.plcOnline !== false || live.projectDirty !== false || live.watchSession || live.projectActivity)) ||
+        (instance && (live?.bridgeReload?.owner !== owner || live.bridgeReload.phase !== 'ready'))) throw busy();
+    const result = deployLocked(workspaceRoot, lock, {...options, heartbeat:ready}, deployment);
+    if (!hb || !instance) {
+      if (hb) {
+        result.runningUpdated = false;
+        result.reloadRequired = true;
+        result.nextStep = 'Reload the deployed Bridge once in CODESYS to enable hot updates.';
+      }
+      return result;
+    }
+    progress?.('verify');
+    try {
+      const body = JSON.stringify({owner, instance, expires:lock.expires, version:result.deployedVersion,
+        files:Object.fromEntries(deployment.files)});
+      const signature = crypto.sign('sha256', Buffer.from(body), privateKey).toString('base64');
+      fs.writeFileSync(temp, JSON.stringify({owner, body, signature}), {flag:'wx'});
+      if (!ownsUpgrade(lock) || lock.expires * 1000 - Date.now() < 15000) throw busy();
+      fs.renameSync(temp, marker);
+    } catch {
+      return restoreReload(result, deployment, lock);
+    }
+    const beat = await transport.waitForReload(hb, owner, 'active', 15000);
+    if (beat?.bridgeReload?.phase === 'failed') return restoreReload(result, deployment, lock);
+    if (!beat || beat.bridgeReload?.phase !== 'active' || beat.agentVersion !== result.deployedVersion ||
+        !beat.capabilities?.includes('bridge_reload_v1') || !evaluateHeartbeatProtocol(beat).protocolCompatible) {
+      // Never rewrite the disk on ambiguous timeout. The new timer may already be running.
+      throw new BridgeUpgradeError('UPGRADE_FAILED', 'New Bridge heartbeat not confirmed. Check Bridge before retrying.',
+        false, result.backupPath);
+    }
+    const statusAfter = inspectBridgeStatus(workspaceRoot, {...options, heartbeat:beat});
+    return {...result, runningUpdated:true, reloadRequired:false, runningVersionAfter:beat.agentVersion,
+      statusAfter, nextStep:statusAfter.nextStep};
   } finally {
-    releaseOwnedLock(opLockPath, lockOwner);
+    for (const file of [temp, marker]) {
+      try { fs.unlinkSync(file); } catch { /* one-use marker expires with its lock */ }
+    }
+    releaseOwnedLock(lock.opLockPath, owner);
   }
 }

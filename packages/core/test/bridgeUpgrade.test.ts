@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -22,6 +23,7 @@ import {
   saveRuntimeState,
   saveWorkspaceConfig,
   upgradeCodesysBridge,
+  updateRunningBridge,
 } from '../src';
 
 function writeHeartbeat(workspaceRoot: string, patch: Partial<AgentHeartbeat>): AgentHeartbeat {
@@ -100,6 +102,85 @@ describe('Bridge version detection, atomic upgrade, rollback, and legacy workspa
     tempDirs.push(dir);
     return dir;
   }
+
+  it('verifies a signed same-version handover and retains the lock through the new timer beat', async () => {
+    const ws = makeTempWorkspace();
+    const key = crypto.generateKeyPairSync('rsa', {modulusLength:2048}).privateKey;
+    const deployment = await updateRunningBridge(ws, key, {});
+    const meta = path.dirname(deployment.targetBridgeDir);
+    const xml = fs.readFileSync(path.join(deployment.targetBridgeDir, 'reload-public.xml'));
+    const identity = {instance:'a'.repeat(32),key:crypto.createHash('sha256').update(xml).digest('hex')};
+    const base = writeHeartbeat(ws, {agentVersion:deployment.deployedVersion,
+      bridgeReload:{...identity,phase:'idle'}, dialogSession:null,
+      capabilities:['sync_v1','write_guard','device_scan_v3','communication_info_v1',
+        'device_editor_v1','device_status_v1','bridge_reload_v1']});
+    const lock = path.join(meta,'operation.lock');
+    let owner = '';
+    let checked = false;
+    const timer = setInterval(() => {
+      if (!fs.existsSync(lock)) return;
+      owner = JSON.parse(fs.readFileSync(lock,'utf8')).owner;
+      const file = path.join(meta,'transport','bridge-reload-'+owner+'.json');
+      if (!fs.existsSync(file)) {
+        writeHeartbeat(ws,{...base,bridgeReload:{...identity,owner,phase:'ready'}});
+      } else {
+        const {body, signature} = JSON.parse(fs.readFileSync(file,'utf8'));
+        const plan = JSON.parse(body);
+        checked = crypto.verify('sha256',Buffer.from(body),crypto.createPublicKey(key),Buffer.from(signature,'base64')) &&
+          plan.owner === owner && plan.instance === identity.instance &&
+          plan.files['reload-public.xml'] === identity.key &&
+          plan.files['codesys_anywhere_bridge/daemon_runner.py'] === crypto.createHash('sha256')
+            .update(fs.readFileSync(path.join(deployment.targetBridgeDir,'codesys_anywhere_bridge','daemon_runner.py'))).digest('hex');
+        writeHeartbeat(ws,{...base,bridgeReload:{...identity,owner,instance:'b'.repeat(32),phase:'active'}});
+      }
+    },25);
+    try {
+      const result=await updateRunningBridge(ws,key,{});
+      expect(result).toMatchObject({runningUpdated:true,reloadRequired:false,launchRequired:false});
+      expect(checked).toBe(true);
+      expect(fs.existsSync(lock)).toBe(false);
+      expect(fs.readdirSync(path.join(meta,'transport'))).toEqual(['agent-heartbeat.json']);
+      expect(fs.existsSync(result.backupPath!)).toBe(true);
+    } finally {clearInterval(timer);}
+    const transport = new FileQueueTransport(ws);
+    for (const patch of [{pid:base.pid+1},{openProjectPath:'other'},{plcOnline:true},
+        {bridgeReload:{...identity,owner,phase:'active' as const}}]) {
+      writeHeartbeat(ws,{...base,bridgeReload:{...identity,owner,instance:'b'.repeat(32),phase:'active'},...patch});
+      expect(await transport.waitForReload(base,owner,'active',1)).toBeNull();
+    }
+  });
+
+  it('requires one manual reload for legacy clients, blocks a busy Bridge and restores a rejected bundle', async () => {
+    const ws=makeTempWorkspace();
+    const key=crypto.generateKeyPairSync('rsa',{modulusLength:2048}).privateKey;
+    const legacy=upgradeCodesysBridge(ws);
+    writeHeartbeat(ws,{agentVersion:legacy.deployedVersion});
+    const manual=await updateRunningBridge(ws,key,{});
+    expect(manual).toMatchObject({runningUpdated:false,reloadRequired:true});
+    const root=manual.targetBridgeDir;
+    const keep=path.join(root,'old-build');
+    fs.writeFileSync(keep,'previous');
+    const identity={instance:'a'.repeat(32),key:crypto.createHash('sha256')
+      .update(fs.readFileSync(path.join(root,'reload-public.xml'))).digest('hex')};
+    for (const guard of [{plcOnline:true},{plcOnline:null},{projectDirty:true},{watchSession:'active'}]) {
+      writeHeartbeat(ws,guard);
+      await expect(updateRunningBridge(ws,key,{})).rejects.toMatchObject({code:'OPERATION_IN_PROGRESS'});
+      expect(fs.readFileSync(keep,'utf8')).toBe('previous');
+    }
+    const base=writeHeartbeat(ws,{capabilities:['sync_v1','write_guard','bridge_reload_v1'],
+      bridgeReload:{...identity,phase:'idle'}});
+    const lock=path.join(path.dirname(root),'operation.lock');
+    const timer=setInterval(()=>{
+      if (!fs.existsSync(lock)) return;
+      const owner=JSON.parse(fs.readFileSync(lock,'utf8')).owner;
+      writeHeartbeat(ws,{...base,bridgeReload:{...identity,owner,phase:fs.existsSync(keep)?'ready':'failed'}});
+    },25);
+    try {
+      await expect(updateRunningBridge(ws,key,{})).rejects.toMatchObject({restored:true});
+      expect(fs.readFileSync(keep,'utf8')).toBe('previous');
+      expect(fs.existsSync(lock)).toBe(false);
+    } finally {clearInterval(timer);}
+  });
 
   it('accepts the read-only session declaration only with both online capabilities and protocol v1', () => {
     const hb=writeHeartbeat(makeTempWorkspace(), {safetyFirewall:'approved_online_read_only',

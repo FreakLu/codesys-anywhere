@@ -64,6 +64,26 @@ export class FileQueueTransport implements AgentTransport {
     }
   }
 
+  // A version or PID alone cannot identify a same-version reload inside one IDE.
+  public async waitForReload(previous: AgentHeartbeat, owner: string, phase: 'ready' | 'active',
+    timeoutMs: number): Promise<AgentHeartbeat | null> {
+    const deadline = Date.now() + timeoutMs;
+    do {
+      const beat = this.getHeartbeat();
+      const reload = beat?.bridgeReload;
+      if (beat && reload && reload.owner === owner && reload.key === previous.bridgeReload?.key &&
+          beat.pid === previous.pid && beat.codesysVersion === previous.codesysVersion &&
+          beat.openProjectPath === previous.openProjectPath && beat.projectSaveStamp === previous.projectSaveStamp) {
+        const same = reload.instance === previous.bridgeReload?.instance;
+        if (same && (reload.phase === 'failed' || reload.phase === 'busy')) return beat;
+        if (beat.plcOnline === false && !beat.projectDirty && reload.phase === phase &&
+            same === (phase === 'ready') && /^[0-9a-f]{32}$/.test(reload.instance)) return beat;
+      }
+      await new Promise(resolve => setTimeout(resolve, 125));
+    } while (Date.now() < deadline);
+    return null;
+  }
+
   public isAgentOnline(maxAgeMs?: number): boolean {
     return this.getHeartbeat(maxAgeMs) !== null;
   }

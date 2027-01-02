@@ -42,7 +42,7 @@ import {
   createDefaultWorkspaceConfig,
   createInitialRuntimeState,
   launchWindowsCodesysDaemon, WindowsLauncherError, environmentFindings,
-  upgradeCodesysBridge,
+  updateRunningBridge,
 } from '@codesys-anywhere/core';
 import { formatStatusBarPills } from './ui/statusFormatter';
 import { ObjectTreeNode, buildObjectTreeNodes } from './ui/objectTreeModel';
@@ -893,8 +893,22 @@ export function activate(context: vscode.ExtensionContext): void {
     );
   }
 
+  async function bridgeSigningKey(): Promise<crypto.KeyObject> {
+    const id = 'codesysAnywhere.bridgeReload.rsa.v1';
+    const stored = await context.secrets.get(id);
+    if (stored) return crypto.createPrivateKey(stored);
+    const { privateKey } = crypto.generateKeyPairSync('rsa', { modulusLength: 2048 });
+    await context.secrets.store(id, privateKey.export({type:'pkcs8', format:'pem'}).toString());
+    return privateKey;
+  }
+
   async function performBridgeUpgrade(active: ThreeWaySyncEngine): Promise<void> {
-    if (upgradingBridge) return;
+    if (upgradingBridge || engine !== active || !vscode.workspace.isTrusted) return;
+    if (sessionAction || deviceActivity || active.building || verifying || opening || connecting || launching ||
+        dialogs.current || mismatch(active) || displayState(active).syncState === 'syncing') {
+      void vscode.window.showWarningMessage(tr('Finish the current operation and check the open project before updating Bridge.'));
+      return;
+    }
     upgradingBridge = true;
     try {
       const res = await vscode.window.withProgress(
@@ -902,11 +916,19 @@ export function activate(context: vscode.ExtensionContext): void {
           location: vscode.ProgressLocation.Notification,
           title: tr('Updating CODESYS Bridge…'),
         },
-        async () =>
-          upgradeCodesysBridge(active.workspaceRoot, {
+        async progress => {
+          const key = await bridgeSigningKey();
+          if (engine !== active || !vscode.workspace.isTrusted) throw new Error(tr('Workspace changed.'));
+          const messages = {
+            prepare:tr('Waiting for Bridge to become idle…'),
+            deploy:tr('Backing up and verifying Bridge files…'),
+            verify:tr('Waiting for the new Bridge heartbeat…'),
+          };
+          return updateRunningBridge(active.workspaceRoot, key, {
             clientVersion: extensionVersion,
             explicitBridgeSourceDir: getBundledBridgeDir(),
-          })
+          }, step => progress.report({message: messages[step]}));
+        }
       );
       output.appendLine(
         `[BRIDGE UPGRADE] deployed=${res.deployedVersion} prev=${res.previousDeployedVersion || 'none'} running=${res.runningVersionAfter || 'offline'} reloadRequired=${res.reloadRequired} backup=${res.backupPath || 'none'}`
@@ -921,7 +943,7 @@ export function activate(context: vscode.ExtensionContext): void {
           ...res.reloadSteps,
         ].join('\n');
         const choice = await vscode.window.showWarningMessage(
-          tr('Bridge files updated on disk. Reload Bridge in CODESYS to update the running version.'),
+          tr('Reload the deployed Bridge once in CODESYS to enable hot updates.'),
           { modal: true, detail },
           tr('Copy reload script path'),
           tr('Copy Windows launcher path'),
@@ -947,11 +969,12 @@ export function activate(context: vscode.ExtensionContext): void {
         }
       } else {
         void vscode.window.showInformationMessage(
-          tr('Bridge is up to date: ') + 'v' + res.deployedVersion + '.'
+          tr('Bridge updated and new heartbeat verified. ') + 'v' + res.deployedVersion + '.'
         );
       }
     } catch (err) {
-      void vscode.window.showErrorMessage(tr('Bridge update stopped') + ' · ' + recovery(err));
+      const backup = err instanceof BridgeUpgradeError && err.backupPath ? '\n' + tr('Backup') + ' · ' + err.backupPath : '';
+      void vscode.window.showErrorMessage(tr('Bridge update stopped') + ' · ' + recovery(err) + backup);
     } finally {
       upgradingBridge = false;
       refreshAllUi();
@@ -974,7 +997,11 @@ export function activate(context: vscode.ExtensionContext): void {
     if (status.compatibilityReasons.length) {
       versionLines.push(status.compatibilityReasons.join(' '));
     }
-    versionLines.push('', status.nextStep);
+    const hot = hb?.capabilities?.includes('bridge_reload_v1') && hb.bridgeReload;
+    versionLines.push('', hot && !status.bridgeNewer
+      ? tr('Update Bridge keeps the IDE and project open. Save and log out first.')
+      : status.nextStep);
+    if (hb && !hot && !status.bridgeNewer) versionLines.push(tr('Reload the deployed Bridge once in CODESYS to enable hot updates.'));
     if (status.reloadRequired) {
       versionLines.push('', ...status.reloadSteps);
     }
@@ -992,7 +1019,7 @@ export function activate(context: vscode.ExtensionContext): void {
 
     const actions: string[] = [];
     // A developmental build can add Watch without changing the published semver.
-    if (!status.bridgeNewer && (watch || status.upgradeAvailable || status.state === 'not_deployed')) {
+    if (!status.bridgeNewer && status.bundledVersion) {
       actions.push(tr(status.state === 'not_deployed' ? 'Deploy Bridge' : 'Update Bridge'));
     }
     if (status.reloadRequired || watch) {
@@ -1032,6 +1059,7 @@ export function activate(context: vscode.ExtensionContext): void {
   }
 
   function maybeNotifyBridgeStatus(active: ThreeWaySyncEngine, hb: ReturnType<ThreeWaySyncEngine['transport']['getHeartbeat']>): void {
+    if (upgradingBridge) return;
     const decision = evaluateBridgeRefresh(bridgeRefreshState, {
       workspaceRoot: active.workspaceRoot,
       heartbeat: hb,
@@ -1688,7 +1716,7 @@ export function activate(context: vscode.ExtensionContext): void {
         const current = engine;
         const git = await showGitCheck(ws, true);
         if (!git.available || engine !== current || getWorkspaceRoot() !== ws) return;
-        const deployed = upgradeCodesysBridge(ws, {
+        const deployed = await updateRunningBridge(ws, await bridgeSigningKey(), {
           clientVersion: extensionVersion,
           explicitBridgeSourceDir: getBundledBridgeDir(),
         });
@@ -1708,7 +1736,7 @@ export function activate(context: vscode.ExtensionContext): void {
         refreshAllUi();
         if (deployed.reloadRequired) {
           void vscode.window.showWarningMessage(
-            tr('Bridge files updated on disk. Reload Bridge in CODESYS to update the running version.'),
+            tr('Reload the deployed Bridge once in CODESYS to enable hot updates.'),
             tr('Copy reload script path')
           ).then((pick) => {
             if (pick === tr('Copy reload script path')) {
