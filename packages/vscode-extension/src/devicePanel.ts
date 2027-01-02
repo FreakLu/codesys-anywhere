@@ -1,12 +1,12 @@
 import * as vscode from 'vscode';
 import {
   CommunicationInfo, DeviceListing, DeviceDiscovery, deviceGateways, scanDevices, setDevicePath,
-  communicationInfo, onlineSession, onlineIssueHint, OnlineAccessError, ThreeWaySyncEngine,
+  communicationInfo, editorSession, onlineIssueHint, OnlineAccessError, ThreeWaySyncEngine,
 } from '@codesys-anywhere/core';
 import {tr} from './ui/language';
 import {esc} from './ui/telemetryRenderer';
 import {communicationDetails,communicationPage} from './ui/communication';
-import {OnlineAccess} from './onlineAccess';
+import {OnlineAccess,applicationState} from './onlineAccess';
 
 const issues:Record<string,string>={
   AGENT_TIMEOUT:'CODESYS did not reply. Check for a format upgrade or authentication prompt, then refresh before retrying.',
@@ -48,27 +48,27 @@ export function openDevicePanel(root:string,engine:ThreeWaySyncEngine,access:Onl
     const raw=hb.onlineAccess;
     const a=raw && 'target' in raw ? raw : undefined;
     const dirty=hb.projectDirty!==false;
-    const ready=!dirty && a?.target==='device' && a.approved && !a.pending && a.state==='offline' && hb.plcOnline===false;
-    const state=a ? a.state==='offline'?tr('Logged out'):a.state.toUpperCase() : hb.plcOnline===true ? tr('Online') : hb.plcOnline===false ? tr('Logged out') : tr('Unavailable');
+    const compatible=hb.capabilities?.includes('editor_session_v1');
+    const ready=compatible && !dirty && a?.target==='device' && a.state==='offline' && hb.plcOnline===false;
+    const state=applicationState(a?.state || (hb.plcOnline===true?'online':hb.plcOnline===false?'offline':undefined));
     const issue=raw?.issue || hb.onlineIssue;
     const hint=dirty ? 'Save the working copy first. If CODESYS asks to upgrade the file format, review the prompt there.'
-      : a?.pending ? 'Confirm the first read request in CODESYS. This page updates after approval.'
+      : !compatible ? onlineIssueHint('ONLINE_BRIDGE_UPDATE_REQUIRED')
       : issue==='DEVICE_ROUTE_UNVERIFIED' && hb.plcOnline===true ? 'The IDE has an application login. Its route is unverified. Log out in CODESYS before selecting a controller.'
       : issue==='DEVICE_ROUTE_UNVERIFIED' && hb.plcOnline===false ? 'Scan the gateway and confirm the controller, even if the address is already shown.'
       : issue ? onlineIssueHint(issue)
-      : hb.plcOnline===true && !a?.owned ? 'Application logged in outside VS Code.'
-      : a && !a.approved ? 'Request read access for this target, then log in to the application.'
-      : ready ? 'Device login checks credentials. Application login keeps the current program. No download or start.'
+      : hb.plcOnline===true && !a?.editorOwned ? 'Application logged in outside VS Code.'
+      : ready ? 'Log in to the existing application without downloading or starting it.'
       : a?.readable ? 'Open Watch to select variables.' : '';
     return '<section id="application" tabindex="-1"><h2>'+tr('Application')+' · '+esc(state)+'</h2>'+
       (hint?'<p>'+esc(tr(hint))+'</p>':'')+
-      (a && !dirty ? '<p>'+tr('Device authentication does not log in to the application.')+'</p>':'')+'<div class="actions">'+
+      '<div class="actions">'+
       (hb.projectDirty===true ? button('save','Save working copy',hb.plcOnline!==false || !hb.writeCompatible):'')+
-      button('access',a?.owned?'Log out':ready?'Log in without download':a?.approved || a?.pending || hb.plcOnline===true?'Read access':'Log in',!a || !!a.pending || dirty)+
-      button('authenticate','Check device login',!ready)+
+      (a?.editorOwned?button('logout','Log out',dirty || hb.plcOnline!==true):
+        hb.plcOnline===true?'':button('login','Log in',!ready))+
       button('watch','Watch',!a?.readable || hb.plcOnline!==true)+'</div>'+
       '<details><summary>'+tr('Device credentials stay in CODESYS.')+'</summary><p>'+
-      tr('For error 78 during initial setup, check uppercase, lowercase, digits and special characters.')+'</p></details></section>';
+      button('authenticate','Check device login',!ready)+'</p><p>'+tr('For error 78 during initial setup, check uppercase, lowercase, digits and special characters.')+'</p></details></section>';
   }
   function render(status:string, openScan=false) {
     const beat=engine.transport.getHeartbeat(5000);
@@ -141,7 +141,7 @@ export function openDevicePanel(root:string,engine:ThreeWaySyncEngine,access:Onl
     ensure();
   }
   async function handle(msg:{action:string;gateway?:string;index?:number}){
-    if(!current() || busy || !msg || !['refresh','scan','reselect','apply','access','authenticate','watch','save','diagnose','log'].includes(msg.action))return;
+    if(!current() || busy || !msg || !['refresh','scan','reselect','apply','login','logout','authenticate','watch','save','diagnose','log'].includes(msg.action))return;
     busy=true;
     let status='',openScan=false;
     const started=Date.now();
@@ -195,7 +195,7 @@ export function openDevicePanel(root:string,engine:ThreeWaySyncEngine,access:Onl
           '</div><div class="preview"><p>'+tr('Select a controller to review its address and model.')+'</p>'+
           scan.devices.map(d=>'<dl hidden>'+['Device name','CODESYS address','Vendor','Model'].map((key,i)=>
             '<dt>'+tr(key)+'</dt><dd>'+esc([d.name,d.address,d.vendor,d.model][i]||'—')+'</dd>').join('')+
-          '</dl>').join('')+'</div></div><div class="actions">'+button('apply','Set active path',true)+
+          '</dl>').join('')+'</div></div><p>'+tr('Double-click or choose OK to use this device in the working copy. Login is separate.')+'</p><div class="actions">'+button('apply','OK',true)+
           '<button data-close>'+tr('Cancel')+'</button></div></dialog>';
         status=(openScan?tr('Devices found')+' · '+scan.devices.length:tr('No devices found.'))+' · '+timing;
         if(!openScan){result='';scan=undefined;}
@@ -206,33 +206,28 @@ export function openDevicePanel(root:string,engine:ThreeWaySyncEngine,access:Onl
         const index=msg.index;
         const selected=scan.devices[index];
         if(!selected?.selectable || !Number.isInteger(index))throw new OnlineAccessError('SCAN_CHANGED');
-        const g=listing.gateways.find(g=>g.guid===gateway)!;
-        const ok=tr('Set active path');
-        progress('Waiting for confirmation in VS Code…');
-        const confirmed=await vscode.window.showInformationMessage(tr('Set the communication path in this working copy?'),
-          {modal:true,detail:[listing.label,[g.name,g.host,g.port,g.guid].filter(Boolean).join(' · '),
-            [selected.name,selected.model,selected.vendor,selected.address].filter(Boolean).join(' · '),
-            tr('Changes the IDE working copy only. No automatic save, login or download.')].join('\n')},ok);
-        if(confirmed!==ok){status=tr('Selection cancelled. The active path is unchanged.');return;}
         ensure();
         progress('Checking the selected path…');
         await setDevicePath(root,gateway,scan,index);
         scan=undefined;result='';
         await load();
-        status=tr('Path verified in the working copy.');
+        status=engine.transport.getHeartbeat(5000)?.projectDirty
+          ?tr('Device selected. Save the working copy before login.'):tr('Path verified in the working copy.');
       }else if(listing && msg.action==='watch'){
         await vscode.commands.executeCommand('codesysAnywhere.liveWatch');
-      }else if(listing && (msg.action==='access'||msg.action==='authenticate')){
+      }else if(listing && (msg.action==='login'||msg.action==='logout'||msg.action==='authenticate')){
         progress('Reading communication settings…');
         if(msg.gateway!==listing.current)throw new OnlineAccessError('GATEWAY_CHANGED');
         listedAt=0;scan=undefined;result='';
         const fresh=await deviceGateways(root);
         if(fresh.device!==listing.device || fresh.current!==listing.current)throw new OnlineAccessError('ONLINE_TARGET_CHANGED');
         ensure();
-        progress('Waiting for CODESYS. Complete any device credentials or certificate prompt in the IDE.');
-        if(msg.action==='access')status=await access.manage(root,current)||'';
-        else{
-          await onlineSession(root,'authenticate');
+        if(msg.action!=='authenticate'){
+          progress(msg.action==='login'?'Logging in to application…':'Logging out…');
+          status=await access.manage(root,current,msg.action)||'';
+        }else{
+          progress('Waiting for CODESYS. Complete any device credentials or certificate prompt in the IDE.');
+          await editorSession(root,'authenticate');
           status=tr('Device login verified. Application state unchanged.');
         }
       }
@@ -257,11 +252,10 @@ export function openDevicePanel(root:string,engine:ThreeWaySyncEngine,access:Onl
     }
     const raw=hb?.onlineAccess;
     const a=raw && 'target' in raw ? raw : undefined;
-    const key=JSON.stringify([hb?.pid,hb?.projectSaveStamp,hb?.projectDirty,hb?.onlineIssue,hb?.plcOnline,a?.pending,a?.approved,a?.state,a?.readable,raw?.issue]);
+    const key=JSON.stringify([hb?.pid,hb?.projectSaveStamp,hb?.projectDirty,hb?.onlineIssue,hb?.plcOnline,a?.editorOwned,a?.state,a?.readable,raw?.issue]);
     if(lastSession && key!==lastSession){
-      const status=a?.pending ? tr('Confirm the first read request in CODESYS. This page updates after approval.')
-        : raw?.issue ? tr(onlineIssueHint(raw.issue)) : a?.approved ? tr('Read access enabled')+' · '+a.state.toUpperCase()
-        : !hb ? tr('Bridge is currently offline.') : tr('Read access disabled');
+      const status=!hb ? tr('Bridge is currently offline.') : raw?.issue ? tr(onlineIssueHint(raw.issue)) :
+        applicationState(a?.state || (hb.plcOnline===false?'offline':hb.plcOnline===true?'online':undefined));
       render(status);
     }
     lastSession=key;

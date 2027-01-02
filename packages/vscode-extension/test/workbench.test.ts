@@ -59,7 +59,19 @@ it('separates a verified device reader from all simulation download and logout c
   expect(incompatible).toMatch(/data-command="liveWatch"[^>]*disabled/);
   expect(missing).not.toMatch(/data-command="simulation(Login|Logout|Download)"/);
   expect(missing).toMatch(/data-command="liveWatch"[^>]*disabled/);
-  expect(html).toContain('data-command="onlineAccess"');
+  expect(html).not.toContain('data-command="onlineAccess"');
+  expect(html).not.toContain('Read access');
+  expect(missing).not.toContain('data-command="communicationInfo" data-arg="login"');
+  const capabilities=[...hb.capabilities!,'editor_session_v1'];
+  const ready=renderTelemetryHtml({...base,heartbeat:{...hb,capabilities,plcOnline:false,
+    onlineAccess:{...access,approved:false,state:'offline',programMatches:false,readable:false}}});
+  expect(ready).toContain('Not logged in');
+  expect(ready).toContain('data-command="onlineAccess" data-arg="login"');
+  expect(ready).not.toMatch(/Read access|Request read access/);
+  const interactive=renderTelemetryHtml({...base,heartbeat:{...hb,capabilities,
+    onlineAccess:{...access,approved:false,sessionRead:true,owned:true,editorOwned:true}}});
+  expect(interactive).toContain('data-command="onlineAccess" data-arg="logout"');
+  expect(interactive).not.toMatch(/data-command="liveWatch"[^>]*disabled/);
   expect(html).not.toMatch(/data-command="simulation(Login|Logout|Download)"/);
   expect(html).not.toMatch(/data-command="liveWatch"[^>]*disabled/);
   for(const patch of [{approved:false},{programMatches:false},{readable:false}]) {
@@ -174,19 +186,21 @@ it('keeps switch, build, login and debug controls next to read-only communicatio
   expect(page).toContain('do not confirm a live connection');
   expect(page).toContain("send('refresh')");
   expect(page).not.toContain("send('scan')");
+  expect(page).toContain("addEventListener('dblclick'");
+  expect(page).toContain('radio.disabled || busy');
   const script=page.match(/<script nonce="nonce">([\s\S]*?)<\/script>/)![1];
   expect(()=>new Function(script)).not.toThrow();
 });
 
 it('reopens the same unconsumed device scan after cancellation without scanning or applying again',async()=>{
-  const post=vi.fn(), apply=vi.fn();
+  const post=vi.fn(), apply=vi.fn(), manage=vi.fn(), prompt=vi.fn();
   const scan=vi.fn(async()=>({ticket:'scan',scanMs:4321,devices:[{name:'PLC',address:'00F7',selectable:true}]}));
   let receive!:(msg:unknown)=>Promise<void>, dispose:(()=>void)|undefined;
   const panel={visible:true,onDidDispose:(fn:()=>void)=>{dispose=fn;},
     webview:{postMessage:post,onDidReceiveMessage:(fn:typeof receive)=>{receive=fn;return {dispose:vi.fn()};}}};
   vi.useFakeTimers();
   vi.doMock('vscode',()=>({workspace:{isTrusted:true},ViewColumn:{Active:1},
-    window:{createWebviewPanel:()=>panel,showInformationMessage:async()=>undefined}}));
+    window:{createWebviewPanel:()=>panel,showInformationMessage:prompt}}));
   vi.doMock('@codesys-anywhere/core',async()=>({
     ...await vi.importActual<typeof import('@codesys-anywhere/core')>('@codesys-anywhere/core'),
     deviceGateways:async()=>({device:'device',current:'gw',gateways:[{guid:'gw',name:'Gateway'}]}),
@@ -194,14 +208,15 @@ it('reopens the same unconsumed device scan after cancellation without scanning 
   }));
   try{
     const {openDevicePanel}=await import('../src/devicePanel');
-    const engine={transport:{getHeartbeat:()=>({...heartbeat,capabilities:['device_editor_v1']})},
+    const engine={transport:{getHeartbeat:()=>({...heartbeat,capabilities:['device_editor_v1','editor_session_v1'],
+        onlineAccess:{target:'device',state:'offline',approved:false,owned:false,readable:false}})},
       sameProject:()=>true,getConfig:()=>config};
-    openDevicePanel('/workspace',engine as never,{} as never,()=>true,'nonce',undefined,()=>{});
+    openDevicePanel('/workspace',engine as never,{manage} as never,()=>true,'nonce',undefined,()=>{});
     await receive({action:'refresh'});
     expect(scan).not.toHaveBeenCalled();
     await receive({action:'scan',gateway:'gw'});
     expect(post.mock.lastCall?.[0].html).toContain('4321 ms');
-    await receive({action:'apply',gateway:'gw',index:0});
+    // Closing the native HTML picker sends no message. Reopen without rescanning.
     await receive({action:'reselect',gateway:'gw'});
     expect(post.mock.lastCall?.[0].openScan).toBe(true);
     vi.advanceTimersByTime(121000);
@@ -209,6 +224,17 @@ it('reopens the same unconsumed device scan after cancellation without scanning 
     expect(post.mock.lastCall?.[0].status).toContain('SELECTION_EXPIRED');
     expect(scan).toHaveBeenCalledTimes(1);
     expect(apply).not.toHaveBeenCalled();
+    await receive({action:'scan',gateway:'gw'});
+    await receive({action:'apply',gateway:'gw',index:0});
+    expect(apply).toHaveBeenCalledTimes(1);
+    expect(prompt).not.toHaveBeenCalled();
+    expect(manage).not.toHaveBeenCalled();
+    const html=post.mock.lastCall?.[0].html;
+    expect(html).toContain('data-action="login"');
+    expect(html).not.toMatch(/data-action="login"[^>]*disabled|Read access|Request read access/);
+    await receive({action:'login',gateway:'gw'});
+    expect(manage).toHaveBeenCalledWith('/workspace',expect.any(Function),'login');
+    expect(scan).toHaveBeenCalledTimes(2);
   }finally{
     dispose?.();
     vi.useRealTimers();

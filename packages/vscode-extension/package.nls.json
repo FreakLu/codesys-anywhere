@@ -21,7 +21,7 @@
   "codesysAnywhere.showOutput": "Show Telemetry Output Log",
   "codesysAnywhere.launchDaemon": "Launch Windows CODESYS Bridge (VM / Host)",
   "codesysAnywhere.communicationInfo": "Show Communication Details",
-  "codesysAnywhere.onlineAccess": "Manage Online Read Access",
+  "codesysAnywhere.onlineAccess": "Log In to Application Without Download",
   "codesysAnywhere.simulationLogin": "Log In and Run Simulation (No Download)",
   "codesysAnywhere.simulationDownload": "Download and Run Simulation (Replace Application)",
   "codesysAnywhere.simulationLogout": "Log Out of Simulation",

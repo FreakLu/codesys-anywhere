@@ -21,7 +21,7 @@
   "codesysAnywhere.showOutput": "查看输出日志",
   "codesysAnywhere.launchDaemon": "启动 Windows CODESYS Bridge",
   "codesysAnywhere.communicationInfo": "查看通信详情",
-  "codesysAnywhere.onlineAccess": "管理在线只读访问",
+  "codesysAnywhere.onlineAccess": "登录应用（不下载）",
   "codesysAnywhere.simulationLogin": "登录并运行仿真（不下载）",
   "codesysAnywhere.simulationDownload": "下载并运行仿真（替换应用）",
   "codesysAnywhere.simulationLogout": "退出仿真登录",

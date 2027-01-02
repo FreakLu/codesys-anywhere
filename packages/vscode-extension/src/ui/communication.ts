@@ -167,6 +167,13 @@ export function communicationPage(nonce:string) {
     document.addEventListener('keydown',e=>{
       if(e.key==='Escape')main.querySelectorAll('nav details[open]').forEach(d=>{d.open=false;d.querySelector('summary').focus()});
     });
+    document.addEventListener('dblclick',e=>{
+      const radio=e.target.closest('.devices label')?.querySelector('input[name="target"]');
+      if(!radio || radio.disabled || busy)return;
+      radio.checked=true;
+      radio.dispatchEvent(new Event('change',{bubbles:true}));
+      main.querySelector('[data-action="apply"]')?.click();
+    });
     document.addEventListener('change',e=>{
       if(e.target.name==='target'){
         const i=Number(e.target.value);

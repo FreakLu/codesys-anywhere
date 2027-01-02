@@ -141,7 +141,7 @@ async function prepareLiveWatch(workspace: string) {
     if (!(error instanceof WatchConnectionError)) throw error;
     if (error.code === 'SELECTION_CANCELLED') return;
     if (error.code === 'LOCAL_APPROVAL_REQUIRED') {
-      await vscode.commands.executeCommand('codesysAnywhere.onlineAccess');
+      await vscode.commands.executeCommand('codesysAnywhere.communicationInfo');
       return;
     }
     if (error.code === 'SIMULATION_REQUIRED') throw Error(tr('A verified RUN session is required to monitor variables.'));

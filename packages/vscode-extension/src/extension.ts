@@ -275,7 +275,8 @@ class TelemetryWebviewProvider implements vscode.WebviewViewProvider {
           return;
         }
         if (msg?.command && sidebarCommands.has(msg.command)) {
-          void vscode.commands.executeCommand(msg.command.includes('.')?msg.command:'codesysAnywhere.'+msg.command);
+          if(msg.command==='onlineAccess')void vscode.commands.executeCommand('codesysAnywhere.onlineAccess',msg.arg);
+          else void vscode.commands.executeCommand(msg.command.includes('.')?msg.command:'codesysAnywhere.'+msg.command);
           return;
         }
         if (!msg?.command || !['dialogDetails','syncNow','createObject','search','openProject','getStarted','connect','review','applyMerge','capabilities','verifyAndSave','diagnose','problems'].includes(msg.command)) return;
@@ -764,7 +765,15 @@ export function activate(context: vscode.ExtensionContext): void {
     panel.onDidDispose(()=>{if(communicationPanel===panel)communicationPanel=undefined;});
   }),{dispose:()=>communicationPanel?.dispose()});
   context.subscriptions.push(vscode.commands.registerCommand('codesysAnywhere.onlineAccess',
-    ()=>access.manage(getWorkspaceRoot())));
+    async (mode:'login'|'logout'='login')=>{
+      const root=getWorkspaceRoot(), active=engine;
+      if(!active || !root || deviceActivity || sessionAction || !['login','logout'].includes(mode))return;
+      deviceActivity=tr(mode==='logout'?'Logging out…':'Logging in to application…');
+      try {
+        refreshAllUi();
+        await access.manage(root,()=>active===engine && getWorkspaceRoot()===root,mode);
+      } finally {deviceActivity='';refreshAllUi();}
+    }));
 
   async function runSession(mode:'connect'|'disconnect'|'replace') {
     if (sessionAction) return;
