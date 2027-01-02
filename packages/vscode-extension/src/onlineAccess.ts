@@ -12,19 +12,9 @@ export function readableTarget(h:AgentHeartbeat|null|undefined) {
 /** A VS Code prompt can request access. Only the local IDE operator can grant it. */
 export class OnlineAccess {
   private busy=false;
-  private readonly offered=new Set<string>();
   constructor(private context:vscode.ExtensionContext, private refresh:()=>void) {}
 
-  offer(root:string,h:AgentHeartbeat) {
-    const key='offerOnline:'+root;
-    if(this.busy || this.offered.has(root) || !vscode.workspace.isTrusted ||
-       !this.context.globalState.get(key) || !supportsOnlineSession(h) || !h.onlineAccess || !('approved' in h.onlineAccess)) return;
-    this.offered.add(root);
-    void this.context.globalState.update(key,undefined);
-    if(!h.onlineAccess.approved && !h.onlineAccess.pending) void this.manage(root,true);
-  }
-
-  async manage(root:string|null,offer=false) {
+  async manage(root:string|null) {
     if(!root || !vscode.workspace.isTrusted || this.busy) return;
     this.busy=true;
     try {
@@ -33,7 +23,7 @@ export class OnlineAccess {
       const key='onlineLease:'+root;
       const lease=await this.context.secrets.get(key);
       if(info.state==='unknown') {
-        if(offer || (!info.approved && !info.pending)) throw new OnlineAccessError(info.issue!);
+        if(!info.approved && !info.pending) throw new OnlineAccessError(info.issue!);
       } else if(!info.owned && lease) await this.context.secrets.delete(key);
       const request=tr('Request read access'), revoke=tr('Revoke read access');
       const login=tr('Log in without download'), logout=tr('Log out');
@@ -43,10 +33,8 @@ export class OnlineAccess {
       if(info.approved && info.state==='offline') options.push(login);
       if(info.approved || info.pending) options.push(revoke);
       const title=target+' · '+(info.pending?tr('Check CODESYS for approval'):info.approved?tr('Read access enabled'):tr('Read access disabled'));
-      const choice=offer ? await vscode.window.showInformationMessage(
-        tr('Allow Agent login and read-only monitoring for this target?')+' '+target,request,tr('Not now'))
-        : await vscode.window.showQuickPick(options,{title,placeHolder:info.issue ? tr(onlineIssueHint(info.issue)) : tr('No download, start or variable writes.')});
-      if(!choice || choice===tr('Not now')) return;
+      const choice=await vscode.window.showQuickPick(options,{title,placeHolder:info.issue ? tr(onlineIssueHint(info.issue)) : tr('No download, start or variable writes.')});
+      if(!choice) return;
       if(vscode.workspace.workspaceFolders?.[0]?.uri.fsPath!==root || !vscode.workspace.isTrusted) return;
       const op=choice===request?'request':choice===login?'login':choice===logout?'logout':'revoke';
       if(op==='revoke' && await vscode.window.showWarningMessage(tr('Revoke read access and end monitoring?'),

@@ -1100,7 +1100,6 @@ export function activate(context: vscode.ExtensionContext): void {
     if (hb) {
       if (lastSeen !== engine) output.appendLine('[CODESYS] ' + tr('Bridge connected'));
       lastSeen=engine;
-      if (hb.projectOpen && !mismatch(engine,hb) && !activity) access.offer(ws,hb);
       if ((watchEnabled || lastButton==='logout') && hb.plcOnline===false && hb.projectOpen && !mismatch(engine,hb)) {
         // A logout in CODESYS has no corresponding VS Code command callback.
         closeLiveWatch();
@@ -1617,7 +1616,6 @@ export function activate(context: vscode.ExtensionContext): void {
 
         deployedOnDisk = true;
         current.gitStore.ensureGitRepo();
-        await context.globalState.update('offerOnline:'+ws,true);
         excludeWorkspaceRuntime(ws, current.getConfig().projectFile);
         current.updateConfig({
           sourceDir,
@@ -1772,6 +1770,7 @@ export function activate(context: vscode.ExtensionContext): void {
         return;
       }
       try {
+        if (getDirtyBufferRelPaths().size) throw new Error(tr('Save your ST editor buffers first.'));
         const res = await vscode.window.withProgress(
           {
             location: vscode.ProgressLocation.Notification,

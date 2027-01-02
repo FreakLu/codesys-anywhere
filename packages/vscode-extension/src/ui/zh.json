@@ -1,4 +1,5 @@
 {
+  "Local ST editing is available. This IDE version does not support project write-back.": "可以离线编辑 ST。当前版本的 IDE 暂不支持插件回写工程。",
   "Workspace ready. Open the working copy in CODESYS to load ST files.": "工作区已就绪。打开 CODESYS 工程副本即可加载 ST 文件。",
   "Choose parent folder": "选择父文件夹",
   "Create a separate workspace?": "要为工程创建独立工作区吗？",

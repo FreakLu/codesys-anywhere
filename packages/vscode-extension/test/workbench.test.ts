@@ -67,6 +67,23 @@ it('separates a verified device reader from all simulation download and logout c
   }
 });
 
+it('keeps project work independent from missing online routes and separates rebuild from write-back',()=>{
+  const hb:AgentHeartbeat={...heartbeat,onlineIssue:'DEVICE_ROUTE_UNVERIFIED',projectKind:'project',
+    protocolVersion:1,capabilities:['sync_v1','write_guard']};
+  const ready=renderTelemetryHtml({...base,heartbeat:hb});
+  expect(ready.split('class="debugBar"')[0]).not.toContain('Check the gateway');
+  expect(ready).toMatch(/data-command="syncNow"[^>]*><svg/);
+  expect(ready).toMatch(/data-command="verifyAndSave"[^>]*><svg/);
+  const limited={...hb,writeCompatible:false};
+  const html=renderTelemetryHtml({...base,heartbeat:limited});
+  expect(html).toMatch(/data-command="syncNow"[^>]*disabled/);
+  expect(html).toMatch(/data-command="build"[^>]*><svg/);
+  expect(html).toMatch(/data-command="diagnose"[^>]*>/);
+  expect(html).not.toContain('data-command="verifyAndSave"');
+  expect(html).toMatch(/data-command="liveWatch"[^>]*disabled/);
+  expect(renderTelemetryHtml({...base,heartbeat:limited,dirty:1})).toMatch(/data-command="build"[^>]*disabled/);
+});
+
 it('keeps Watch and replay separate from the project selector and displays a verified session',()=>{
   const hb:AgentHeartbeat={...heartbeat,projectKind:'project',projectSaveStamp:'saved',capabilities:['sync_v1','write_guard','simulation_session_v1','simulation_watch_v1']};
   const live=renderTelemetryHtml({...base,heartbeat:{...hb,plcOnline:true,simulationState:'run'}});

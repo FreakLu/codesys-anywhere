@@ -197,10 +197,11 @@ function project(snap:TelemetryViewSnapshot) {
   // Only the disabled button keeps its layout. All permissions use the live sample.
   const showLogout = snap.activity?.button ? snap.activity.button==='logout' : simulation;
   const online = !snap.activity?.button && h?.plcOnline === true;
-  const connectionIssue = working ? snap.activity?.label || tr('Wait for the current operation to finish.')
+  const ideIssue = working ? snap.activity?.label || tr('Wait for the current operation to finish.')
     : !config.projectFile || !h?.projectOpen ? tr('Connect the workspace first.')
     : snap.mismatch ? tr('Check the open project in Windows.')
-    : !evaluateHeartbeatProtocol(h).protocolCompatible || h.writeCompatible!==true ? tr('Read-only connection. Check Bridge compatibility.') : '';
+    : !evaluateHeartbeatProtocol(h).protocolCompatible ? tr('Read-only connection. Check Bridge compatibility.') : '';
+  const connectionIssue = ideIssue || (h?.writeCompatible!==true ? tr('Local ST editing is available. This IDE version does not support project write-back.') : '');
   const offlineIssue = connectionIssue || (simulation ? tr('Log out of simulation') : h?.plcOnline!==false ? tr('Writes paused. Check PLC status in CODESYS.') : '');
   const editIssue = snap.dirty ? tr('Save local ST buffers first.')
     : pause || s.syncState==='git_paused' || conflicts.length ? hint || tr('Review conflicts before continuing.') : '';
@@ -228,7 +229,9 @@ function project(snap:TelemetryViewSnapshot) {
     : access.state==='offline' ? tr('Log in without download') : tr('Read access enabled');
   const targetLabel = access?.target==='device' ? 'PLC' : tr('Simulation');
   const buildInfo = tr('Last build')+' · '+translateStatus(build.label);
-  const contextAction = !!cmd && cmd!=='verifyAndSave' && !working;
+  const checkOnly = !ideIssue && h?.writeCompatible===false && h.plcOnline===false &&
+    !!s.baseCommitSha && cmd==='capabilities' && !pause;
+  const contextAction = !!cmd && cmd!=='verifyAndSave' && !working && !checkOnly;
   const canBuild = cmd==='verifyAndSave' && !syncIssue;
   const emphasizeSession = sessionEnabled && !pause && !online && (!contextAction || cmd==='connect');
   const shortAction:Record<string,string> = {
@@ -236,13 +239,16 @@ function project(snap:TelemetryViewSnapshot) {
     review:'Review', applyMerge:'Apply', capabilities:'Check', diagnose:'Inspect',
     problems:'Issues', syncNow:'Review', 'workbench.view.scm':'Resolve', openProject:'Choose',
   };
-  const buildLabel = contextAction ? shortAction[cmd] || label : pause ? 'Waiting' : 'Build';
+  const buildLabel = checkOnly ? 'Build' : contextAction ? shortAction[cmd] || label : pause ? 'Waiting' : 'Build';
   const buildIssue = syncIssue || (canBuild ? '' : tr(label));
-  const buildButton = control('verifyAndSave','build',buildLabel,buildIssue || tr('Build and save'),!canBuild,!emphasizeSession && !online);
+  const rebuildIssue = checkOnly ? editIssue || pending || (s.syncState==='error' ? hint : '') : syncIssue || pending;
+  const buildButton = checkOnly ? control('build','build','Build',rebuildIssue || tr('Rebuild without saving'),!!rebuildIssue,true)
+    : control('verifyAndSave','build',buildLabel,buildIssue || tr('Build and save'),!canBuild,!emphasizeSession && !online);
   const buildActions:MenuAction[] = [
-    ['verifyAndSave','Build and save',buildIssue],
-    ['build','Rebuild without saving',syncIssue || pending],
-    ['diagnose','Check project',connectionIssue],
+    ...(checkOnly ? [] : [['verifyAndSave','Build and save',buildIssue] as MenuAction]),
+    ['build','Rebuild without saving',rebuildIssue],
+    ['diagnose','Check project',ideIssue],
+    ['capabilities','Check environment',''],
   ];
   const loginActions:MenuAction[] = [
     ['simulationDownload','Download, log in and run',sessionIssue],
@@ -250,9 +256,8 @@ function project(snap:TelemetryViewSnapshot) {
   ];
   const loginButton = control('simulationDownload','download','Log in',sessionIssue || tr(loginActions[0][1]),!sessionEnabled,emphasizeSession);
   const loggedOut = !snap.mismatch && h?.projectOpen && h.plcOnline===false && state==='ready';
-  const recovery = !working && h?.projectOpen && !online &&
-    (connectionIssue || (supports && sessionIssue));
-  const visibleHint = blockedHint && !working && !conflicts.length && !pause ? blockedHint : useAccess && !working && !conflicts.length && !pause ? (readReady ? '' : accessLabel) : hint && !(simulation && !pause && !conflicts.length && s.syncState!=='error') ? hint : recovery;
+  const visibleHint = hint && !(simulation && !pause && !conflicts.length && s.syncState!=='error') ? hint
+    : !working && h?.projectOpen && !online ? editIssue || connectionIssue : '';
   const notice = simulation && sync.label.startsWith('PLC-LOCKED')
     ? tr('Writes paused') + (s.queuedRelPaths.length ? ' · '+s.queuedRelPaths.length+' '+tr('pending') : '') : activity;
   const stage = snap.activity;
@@ -284,15 +289,16 @@ function project(snap:TelemetryViewSnapshot) {
       ${contextAction ? control(cmd,'next',buildLabel,tr(label),false,!emphasizeSession && !online)
         : pause ? buildButton : splitButton('buildOptions','Build options',buildButton,buildActions,!emphasizeSession && !online)}
     </div>
-    ${blockedHint ? control('onlineAccess','watch','Read access',blockedHint+' · '+blockedAccess,true)
-      : useAccess ? control('onlineAccess','watch','Read access',accessLabel,working,!access.approved)
+    ${blockedHint || useAccess ? control('diagnose','next','Check project',tr('Check project'),working)
       : showLogout ? control('simulationLogout','leave','Log out',sessionIssue || tr('Log out of simulation'),!sessionEnabled)
       : splitButton('loginOptions','Login options',loginButton,loginActions,emphasizeSession)}
   </div>
   <div class="debugBar" role="group" aria-label="${tr('Online debugging')}">
-    <span class="mode ${simulation || readReady?'live':''}" data-state="${esc(useAccess ? access.state : state)}">${useAccess ?
+    <span class="mode ${simulation || readReady?'live':''}${blockedHint || useAccess?' deviceMode':''}" data-state="${esc(useAccess ? access.state : state)}">${useAccess ?
       targetLabel+' · '+(access.state==='offline'?tr('Logged out'):esc(access.state.toUpperCase())) : simulation ?
       (state==='run'?'RUN':state==='stop'?'STOP':tr('Online')) : loggedOut ? tr('Logged out') : tr('Debug')}</span>
+    ${blockedHint ? control('communicationInfo','route','Device',blockedHint+' · '+blockedAccess,working)
+      : useAccess ? control('onlineAccess','watch','Read access',accessLabel,working,!access.approved) : ''}
     ${control('liveWatch','watch','Watch',canWatch ? tr('Live Watch') : blockedHint || (useAccess ? accessLabel : sessionIssue) || tr('Run the simulation to monitor variables.'),!canWatch,!!online)}
     ${control('watchReplay','replay','Replay',tr('Replay Watch recording'),false)}
   </div>`;
@@ -358,9 +364,10 @@ export function renderTelemetryHtml(snap:TelemetryViewSnapshot):string {
   .choices button{width:100%;border:0;justify-content:space-between;gap:12px;text-align:left}
   .choices button:is(:hover,:focus):enabled{background:var(--vscode-menu-selectionBackground,var(--vscode-button-background));color:var(--vscode-menu-selectionForeground,var(--vscode-button-foreground))}
   .choices small{opacity:.8}
-  .debugBar{gap:5px;padding:3px 0;border-top:1px solid var(--vscode-contrastBorder,color-mix(in srgb,currentColor 12%,transparent))}
+  .debugBar{flex-wrap:wrap;gap:5px;padding:3px 0;border-top:1px solid var(--vscode-contrastBorder,color-mix(in srgb,currentColor 12%,transparent))}
   .debugBar button{padding-inline:8px;min-height:26px;border-radius:4px}
   .mode{display:flex;gap:6px;align-items:center;margin-right:auto;font-size:.86em;font-weight:500}
+  @media(max-width:310px){.deviceMode{flex-basis:100%}}
   .mode.live::before{content:"";border:1px solid currentColor;border-radius:50%;width:5px;height:5px;background:currentColor}
   .mode.live{color:var(--vscode-foreground);font-weight:600}
   .commandBar button[data-command=simulationLogout]:enabled{border-color:color-mix(in srgb,currentColor 33%,transparent)}
