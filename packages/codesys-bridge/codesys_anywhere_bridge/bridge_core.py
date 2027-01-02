@@ -45,6 +45,7 @@ BRIDGE_CAPABILITIES = (
     __device_scan__,
     "editor_session_v1",
     "device_prompt_v1",
+    "device_prompt_v2",
     "device_status_v1",
     "write_guard",
 )

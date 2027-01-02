@@ -183,6 +183,7 @@ class OnlineAccess(object):
             self.tickets.clear()
             self.key, self.route = key, route
             self.selection = (gateway, row, proof)
+            self.selected_at = issued
             self.binding.update(route=list(route), gateway=gateway, selected=row)
         if self.selection:
             _require(key == self.key and _route(device, inspect_only=True) == self.route, "ONLINE_TARGET_CHANGED")
@@ -387,26 +388,113 @@ class OnlineAccess(object):
         if prompt:
             prompt.close()
 
+    def _try_session(self, editor, operation):
+        # Connect only the bound device, with interactive credential sources
+        # disabled. An application login is never retried on connection errors.
+        online = self.agent.online
+        saved = getattr(online, "auth_fallback_modes", None)
+        if saved is None or not hasattr(getattr(online, "create_online_device", None), "__call__"):
+            return None, False
+        from System import Enum
+        try:
+            kind = saved.GetType()
+            modes = list(kind.GetEnumNames())
+            online.auth_fallback_modes = (Enum.Parse(kind, "CurrentProjectSession")
+                                          if "CurrentProjectSession" in modes and
+                                          (int(saved) & int(Enum.Parse(kind, "CurrentProjectSession")))
+                                          else Enum.ToObject(kind, 0))
+            with online.create_online_device(self.bound_device) as connection:
+                _require(connection.device == self.bound_device, "ONLINE_TARGET_CHANGED")
+                try:
+                    connection.connect()
+                    connected = connection.connected is True
+                except Exception as exc:
+                    if type(exc).__name__ in ("TimeoutException", "SocketException", "IOException"):
+                        raise AgentError("DEVICE_UNREACHABLE", "Cannot reach the device.")
+                    connected = False
+                self.verify()
+                self._check_selection()
+                self.agent._require_offline()
+                _require(not self._native(), "ALREADY_LOGGED_IN")
+                if not connected:
+                    # A failed connection does not prove that setup is needed.
+                    can_setup = (self.selection is not None and 0 <= time.time() - self.selected_at <= 120 and
+                                 hasattr(getattr(connection, "set_credentials_for_initial_user", None), "__call__"))
+                    return None, can_setup
+                try:
+                    return (self._login(editor) if operation == "login" else self.summary()), False
+                except AgentError:
+                    raise
+                except Exception:
+                    raise AgentError("ONLINE_LOGIN_FAILED", "Check the application in CODESYS.")
+        finally:
+            try:
+                online.auth_fallback_modes = saved
+            except Exception:
+                self.credential_error = True
+
+    def _initial_user(self, fields, prompt, editor):
+        # This branch is reachable only through a confirmation delivered on
+        # the local one-shot pipe. Queue requests cannot supply that decision.
+        from .credential_prompt import strong_initial_password
+        _require(prompt.can_setup and self.selection is not None, "SETUP_UNAVAILABLE")
+        _require(0 <= time.time() - self.selected_at <= 120, "SELECTION_EXPIRED")
+        _require(strong_initial_password(fields[0], fields[1]), "SETUP_WEAK_PASSWORD")
+        with self.agent.online.create_online_device(self.bound_device) as connection:
+            _require(connection.device == self.bound_device and connection.connected is False
+                     and connection.shared_connected is False, "SETUP_UNAVAILABLE")
+            self.verify()
+            self._check_selection()
+            self.agent._require_offline()
+            try:
+                connection.set_credentials_for_initial_user(fields[0], fields[1], True, False)
+                connection.connect()
+                _require(connection.connected is True, "SETUP_NOT_CONFIRMED")
+            except Exception:
+                raise AgentError("SETUP_NOT_CONFIRMED", "Check device user management before retrying.")
+            self.verify()
+            self._check_selection(continuing=True)
+            try:
+                return self._login(editor) if prompt.operation == "login" else self.summary()
+            except Exception:
+                raise AgentError("SETUP_APPLICATION_FAILED", "Check the device login before retrying.")
+
     def _begin_prompt(self, editor, channel, operation):
         from .credential_prompt import CredentialPrompt
         _require(self.device and (editor or self.approved()), "LOCAL_APPROVAL_REQUIRED")
         _require(channel == "terminal" or (editor and channel == "editor"), "INVALID_REQUEST")
+        auto = operation in ("auto_login", "auto_authenticate")
+        if auto:
+            operation = operation[5:]
         _require(operation == "login" or (editor and operation == "authenticate"), "INVALID_REQUEST")
         _require(not self.prompt and not self.form and not self._native(), "DEVICE_BUSY")
+        self.agent._require_offline()
+        can_setup = False
+        if auto:
+            ready, can_setup = self._try_session(editor, operation)
+            if ready is not None:
+                if self.credential_error:
+                    ready["issue"] = "CREDENTIAL_CLEAR_FAILED"
+                return ready
+            _require(not self.credential_error, "CREDENTIAL_CLEAR_FAILED")
         _require(hasattr(getattr(self.agent.online, "set_specific_credentials", None), "__call__"),
                  "PROMPT_UNAVAILABLE")
-        self.agent._require_offline()
         label = self.title + " | " + (self.route[4] if len(self.route) >= 5 else "") + " [" + self.route[2] + "]"
-        _require(not any(ord(c) < 32 or 127 <= ord(c) <= 159 for c in label), "DEVICE_ROUTE_UNVERIFIED")
+        if can_setup:
+            gateway, row, _ = self.selection
+            label = self.title + " | " + (gateway.get("name") or gateway["guid"]) + " | " + row["name"] + " [" + row["address"] + "]"
+        _require(len(label) <= 1024 and not any(ord(c) < 32 or 127 <= ord(c) <= 159 for c in label),
+                 "DEVICE_ROUTE_UNVERIFIED")
         try:
-            prompt = CredentialPrompt(channel == "terminal", label)
+            prompt = CredentialPrompt(channel == "terminal", label, can_setup)
         except Exception:
             raise AgentError("PROMPT_UNAVAILABLE", "Local credential prompt unavailable.")
         prompt.binding = _digest(self.binding)
         prompt.editor = editor
         prompt.operation = operation
+        prompt.can_setup = can_setup
         self.prompt = prompt
-        result = dict(prompt=prompt.token, waiting=True, label=label)
+        result = dict(prompt=prompt.token, waiting=True, label=label, canSetup=can_setup)
         if channel == "editor":
             result["pipe"] = prompt.pipe_id
         return result
@@ -429,7 +517,13 @@ class OnlineAccess(object):
             raise AgentError("PROMPT_INVALID", "Local credential channel failed.")
         if fields is None:
             return dict(prompt=prompt.token, waiting=True)
-        self._close_prompt()
+        try:
+            self._close_prompt()
+            return self._submit_prompt(prompt, fields, editor)
+        finally:
+            fields[:] = []
+
+    def _submit_prompt(self, prompt, fields, editor):
         self.verify()
         self._check_selection()
         _require(_digest(self.binding) == prompt.binding, "ONLINE_TARGET_CHANGED")
@@ -438,6 +532,8 @@ class OnlineAccess(object):
         _require(not self._native(), "ALREADY_LOGGED_IN")
         online = self.agent.online
         target = self.bound_device
+        setup = len(fields) == 3
+        _require(not setup or (prompt.can_setup and fields[2] == "initial-confirmed"), "SETUP_UNAVAILABLE")
         fallback = None
         try:
             try:
@@ -447,9 +543,13 @@ class OnlineAccess(object):
                 if fallback is not None:
                     from System import Enum
                     online.auth_fallback_modes = Enum.ToObject(fallback.GetType(), 0)
-                online.set_specific_credentials(target, fields[0], fields[1])
+                if not setup:
+                    online.set_specific_credentials(target, fields[0], fields[1])
             except Exception:
                 raise AgentError("PROMPT_UNAVAILABLE", "The IDE did not accept script credentials.")
+            if setup:
+                _require(fallback is not None, "SETUP_UNAVAILABLE")
+                return self._initial_user(fields, prompt, editor)
             try:
                 return self._login(editor) if prompt.operation == "login" else self._authenticate()
             except AgentError:
@@ -457,9 +557,9 @@ class OnlineAccess(object):
             except Exception:
                 raise AgentError("DEVICE_LOGIN_FAILED", "Check device authentication and application compatibility.")
         finally:
-            fields[:] = []
             try:
-                online.set_specific_credentials(target, None)
+                if not setup:
+                    online.set_specific_credentials(target, None)
             except Exception:
                 self.credential_error = True
             if fallback is not None:

@@ -5,6 +5,7 @@ from __future__ import unicode_literals
 import base64
 import json
 import os
+import re
 import time
 import uuid
 
@@ -14,6 +15,12 @@ try:
     text = unicode
 except NameError:
     text = str
+
+def strong_initial_password(user, value):
+    # Local baseline for a new administrator only. The Runtime can be stricter.
+    return bool(user.strip() and len(value) >= 8 and value.lower() != user.lower() and
+                all(re.search(pattern, value) for pattern in (r"[A-Z]", r"[a-z]", r"[0-9]", r"[^A-Za-z0-9\s]")))
+
 
 # This fixed program runs in a separate console on the IDE desktop, even when
 # MCP uses stdio over SSH. Only an encoded display label and pipe ID are substituted.
@@ -31,27 +38,60 @@ try {
     Write-Host 'CODESYS Anywhere | Device login / 设备登录'
     Write-Host ([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('@TARGET@')))
     Write-Host 'No download or start. Enter a blank field to cancel. / 不下载或启动，留空取消。'
+    $setup=$false
+    if (@SETUP@) {
+        Write-Host 'Existing account: Enter  /  First administrator: type NEW'
+        Write-Host '已有账号按回车。仅首次启用设备用户管理时输入 NEW。'
+        $choice=Read-Host 'Enter / NEW'
+        if ($choice -ceq 'NEW') { $setup=$true } elseif ($choice) { exit 2 }
+    }
     $u=ReadField 'Username / 用户名'
-    if (!$u) { exit 2 }
-    $p=ReadField 'Password / 密码'
-    if (!$p) { exit 2 }
-    $bytes=[Text.Encoding]::UTF8.GetBytes((ConvertTo-Json -Compress -InputObject @($u,$p)))
+    if (!$u -or !$u.Trim()) { exit 2 }
+    if ($setup) {
+        Write-Host '8+ characters, A-Z, a-z, 0-9 and a symbol. Device rules may be stricter.'
+        Write-Host '本地检查为至少 8 位，含大小写字母、数字和符号。设备可能要求更高。'
+        while ($true) {
+            $p=ReadField 'New password / 新密码'
+            if (!$p) { exit 2 }
+            if ($p.Length -lt 8 -or $p -eq $u -or $p -cnotmatch '[A-Z]' -or $p -cnotmatch '[a-z]' -or
+                $p -notmatch '[0-9]' -or $p -notmatch '[^A-Za-z0-9\s]') {
+                Write-Host 'Weak / 强度不足，请重新输入。'
+                continue
+            }
+            if ($p.Length -ge 12) { Write-Host 'Strong / 较强' } else { Write-Host 'Fair / 合格，建议 12 位以上。' }
+            $again=ReadField 'Confirm password / 确认密码'
+            if (!$again) { exit 2 }
+            if ([string]::Equals($p,$again,[StringComparison]::Ordinal)) { break }
+            Write-Host 'Passwords differ / 两次密码不一致。'
+        }
+        Write-Host 'Enable user management and create the first administrator on this device?'
+        Write-Host '将修改此设备的用户管理并创建首个管理员。请核对设备。'
+        Write-Host ([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('@TARGET@')))
+        if ((Read-Host 'Type CREATE to confirm / 输入 CREATE 确认') -cne 'CREATE') { exit 2 }
+        $values=@($u,$p,'initial-confirmed')
+    } else {
+        $p=ReadField 'Password / 密码'
+        if (!$p) { exit 2 }
+        $values=@($u,$p)
+    }
+    $bytes=[Text.Encoding]::UTF8.GetBytes((ConvertTo-Json -Compress -InputObject $values))
     $pipe.Write($bytes,0,$bytes.Length)
     $pipe.Flush()
     $pipe.WaitForPipeDrain()
 } finally {
     if ($bytes) { [Array]::Clear($bytes,0,$bytes.Length) }
-    $u=$p=$null
+    $u=$p=$again=$values=$null
     $pipe.Dispose()
 }
 """
 
 
-def _console(pipe_id, label):
+def _console(pipe_id, label, can_setup):
     from System import Environment
     from System.Diagnostics import Process, ProcessStartInfo
     safe_label = base64.b64encode(label.encode("utf-8")).decode("ascii")
     script = _TERMINAL.replace("@ID@", pipe_id).replace("@TARGET@", safe_label)
+    script = script.replace("@SETUP@", "$true" if can_setup else "$false")
     exe = os.path.join(Environment.SystemDirectory, "WindowsPowerShell", "v1.0", "powershell.exe")
     info = ProcessStartInfo(exe, "-NoLogo -NoProfile -EncodedCommand " +
                             base64.b64encode(script.encode("utf-16le")).decode("ascii"))
@@ -61,7 +101,8 @@ def _console(pipe_id, label):
 
 
 class CredentialPrompt(object):
-    def __init__(self, terminal, label):
+    def __init__(self, terminal, label, can_setup=False):
+        self.can_setup = can_setup
         import clr
         clr.AddReference("System.Core")
         from System import Array, Byte
@@ -87,7 +128,7 @@ class CredentialPrompt(object):
         try:
             self.waiting = self.pipe.BeginWaitForConnection(None, None)
             if terminal:
-                self.child = _console(self.pipe_id, label)
+                self.child = _console(self.pipe_id, label, can_setup)
                 _require(self.child is not None, "PROMPT_UNAVAILABLE")
         except Exception:
             self.close()
@@ -114,7 +155,8 @@ class CredentialPrompt(object):
         _require(count > 0, "PROMPT_CANCELLED")
         _require(self.pipe.IsMessageComplete, "PROMPT_INVALID")
         fields = json.loads(Encoding.UTF8.GetString(self.buffer, 0, count))
-        _require(isinstance(fields, list) and len(fields) == 2 and all(
+        _require(isinstance(fields, list) and (len(fields) == 2 or (
+            self.can_setup and len(fields) == 3 and fields[2] == "initial-confirmed")) and all(
             isinstance(v, (str, text)) and 0 < len(v) <= 1024 and "\x00" not in v for v in fields),
             "PROMPT_INVALID")
         return fields

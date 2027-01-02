@@ -442,6 +442,126 @@ class AccessTest(unittest.TestCase):
         self.addCleanup(factory.stop)
         return prompt
 
+    def device_auth(self, selected=False):
+        from unittest.mock import MagicMock
+        if selected:
+            self.sp18_empty_cache()
+            self.assertTrue(self.editor(mode="apply", ticket=self.scan()["ticket"], index=0)["ok"])
+            self.service.summary()
+        prompt = self.credential_fixture()
+        class Modes(int):
+            def GetType(self):
+                return NS(GetEnumNames=lambda: ["CurrentProjectSession"])
+        self.agent.online.auth_fallback_modes = Modes(7)
+        sys.modules["System"].Enum = NS(Parse=lambda t, n: Modes(1), ToObject=lambda t, v: Modes(v))
+        connection = MagicMock(device=self.device, connected=False, shared_connected=False)
+        self.agent.online.create_online_device = MagicMock()
+        self.agent.online.create_online_device.return_value.__enter__.return_value = connection
+        return connection, prompt
+
+    def test_plain_device_reuses_session_without_prompt_and_only_keep(self):
+        connection, prompt = self.device_auth()
+        def connect():
+            self.assertEqual(self.agent.online.auth_fallback_modes, 1)
+            connection.connected = True
+        connection.connect.side_effect = connect
+        result = self.editor_session("prompt", operation="auto_login", channel="editor")["data"]
+        self.assertTrue(result["editorOwned"] and result["readable"])
+        self.agent.online.create_online_device.assert_called_once_with(self.device)
+        self.assertEqual(self.agent.online.auth_fallback_modes, 7)
+        self.handle.login.assert_called_once_with(3, False)
+        self.handle.start.assert_not_called()
+        self.agent.online.set_specific_credentials.assert_not_called()
+        connection.set_credentials_for_initial_user.assert_not_called()
+        self.assertIsNone(self.service.prompt)
+
+    def test_mcp_auto_login_requires_existing_approval_and_does_not_prompt_on_success(self):
+        connection, prompt = self.device_auth()
+        connection.connected = True
+        with self.assertRaisesRegex(AgentError, "LOCAL_APPROVAL_REQUIRED"):
+            self.request("prompt", operation="auto_login", channel="terminal")
+        connection.connect.assert_not_called()
+        self.approve()
+        result = self.request("prompt", operation="auto_login", channel="terminal")
+        self.assertTrue(result["lease"] and result["owned"] and not result["editorOwned"])
+        self.assertIsNone(self.service.prompt)
+        self.handle.start.assert_not_called()
+
+    def test_initial_admin_is_separate_from_existing_credentials_and_cancel(self):
+        connection, prompt = self.device_auth(True)
+        connection.connect.side_effect = Exception("private")
+        begin = self.editor_session("prompt", operation="auto_login", channel="editor")["data"]
+        self.assertTrue(begin["canSetup"])
+        connection.set_credentials_for_initial_user.assert_not_called()
+        self.assertTrue(self.editor(mode="cancel", prompt=begin["prompt"])["ok"])
+        connection.set_credentials_for_initial_user.assert_not_called()
+        self.assertTrue(self.editor_session("prompt", operation="auto_login", channel="editor")["ok"])
+        prompt.take.return_value = ["existing", "short"]
+        self.assertTrue(self.editor(mode="finish", prompt="opaque")["ok"])
+        connection.set_credentials_for_initial_user.assert_not_called()
+        self.assertEqual(self.agent.online.auth_fallback_modes, 7)
+
+    def test_initial_admin_requires_local_confirmation_and_strength(self):
+        connection, prompt = self.device_auth(True)
+        for fields, code in [(["u", "weak", "initial-confirmed"], "SETUP_WEAK_PASSWORD"),
+                             (["u", "TestValue2!", "other"], "SETUP_UNAVAILABLE")]:
+            self.assertTrue(self.editor_session("prompt", operation="auto_login", channel="editor")["ok"])
+            prompt.take.return_value = fields
+            self.assertEqual(self.editor(mode="finish", prompt="opaque")["code"], code)
+            self.assertEqual(fields, [])
+        connection.set_credentials_for_initial_user.assert_not_called()
+        self.handle.login.assert_not_called()
+
+    def test_setup_then_keep_only_after_explicit_confirmation_in_terminal(self):
+        connection, prompt = self.device_auth(True)
+        self.approve()
+        result = self.request("prompt", operation="auto_login", channel="terminal")
+        self.assertNotIn("pipe", result)
+        prompt.take.return_value = ["user", "Demo-0123456", "initial-confirmed"]
+        connection.connect.side_effect = lambda: setattr(connection, "connected", True)
+        done = self.service.request(dict(mode="finish", prompt=result["prompt"]))
+        self.assertTrue(done["owned"] and not done["editorOwned"])
+        self.assertNotIn("Demo-", str(done))
+        connection.set_credentials_for_initial_user.assert_called_once_with("user", "Demo-0123456", True, False)
+        self.handle.login.assert_called_once_with(3, False)
+        self.handle.start.assert_not_called()
+
+    def test_setup_after_a_changed_or_expired_selection_never_calls_device(self):
+        connection, prompt = self.device_auth(True)
+        begin = self.editor_session("prompt", operation="auto_login", channel="editor")["data"]
+        self.assertIn("Test [00F7]", begin["label"])
+        self.service.selected_at -= 121
+        prompt.take.return_value = ["user", "Demo-0123456", "initial-confirmed"]
+        self.assertEqual(self.editor(mode="finish", prompt="opaque")["code"], "SELECTION_EXPIRED")
+        self.assertFalse(self.editor_session("prompt", operation="auto_login", channel="editor")["data"]["canSetup"])
+        prompt.take.return_value = ["user", "Demo-0123456", "initial-confirmed"]
+        self.assertEqual(self.editor(mode="finish", prompt="opaque")["code"], "SETUP_UNAVAILABLE")
+        connection.set_credentials_for_initial_user.assert_not_called()
+        self.handle.login.assert_not_called()
+
+    def test_initial_user_rejection_never_retries_or_discloses_input(self):
+        connection, prompt = self.device_auth(True)
+        self.assertTrue(self.editor_session("prompt", operation="auto_login", channel="editor")["ok"])
+        prompt.take.return_value = ["user", "Demo-0123456", "initial-confirmed"]
+        connection.connect.side_effect = Exception("private")
+        failure = self.editor(mode="finish", prompt="opaque")
+        self.assertEqual(failure["code"], "SETUP_NOT_CONFIRMED")
+        self.assertNotIn("private", str(failure))
+        self.assertEqual(self.agent.online.auth_fallback_modes, 7)
+        connection.set_credentials_for_initial_user.assert_called_once()
+        self.handle.login.assert_not_called()
+
+    def test_no_initial_user_api_no_setup_and_no_retry_on_timeout(self):
+        connection, prompt = self.device_auth(True)
+        connection.set_credentials_for_initial_user = None
+        self.assertFalse(self.editor_session("prompt", operation="auto_login", channel="editor")["data"]["canSetup"])
+        self.editor(mode="cancel", prompt="opaque")
+        connection.connect.side_effect = type("TimeoutException", (Exception,), {})()
+        self.assertEqual(self.editor_session("prompt", operation="auto_login", channel="editor")["code"],
+                         "DEVICE_UNREACHABLE")
+        self.assertIsNone(self.service.prompt)
+        self.handle.login.assert_not_called()
+
     def test_mcp_terminal_scopes_credential_to_one_approved_login(self):
         prompt = self.credential_fixture()
         with self.assertRaisesRegex(AgentError, "LOCAL_APPROVAL_REQUIRED"):
