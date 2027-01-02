@@ -2,7 +2,7 @@ import {expect,it} from 'vitest';
 import {communicationDetails,communicationPage} from '../src/ui/communication';
 import {createDefaultWorkspaceConfig,createInitialRuntimeState,ConflictRecord,AgentHeartbeat} from '@codesys-anywhere/core';
 import {draftStatus,digest} from '../src/draft';
-import {primaryAction,renderTelemetryHtml,TelemetryViewSnapshot} from '../src/ui/telemetryRenderer';
+import {primaryAction,renderTelemetryBody,renderTelemetryHtml,TelemetryViewSnapshot} from '../src/ui/telemetryRenderer';
 import {configureLanguage} from '../src/ui/language';
 import {ObjectTreeNode,projectViews} from '../src/ui/objectTreeModel';
 
@@ -175,6 +175,20 @@ it('keeps switch, build, login and debug controls next to read-only communicatio
   expect(page).not.toContain("send('scan')");
   const script=page.match(/<script nonce="nonce">([\s\S]*?)<\/script>/)![1];
   expect(()=>new Function(script)).not.toThrow();
+});
+
+it('keeps the telemetry document stable across state and heartbeat changes',()=>{
+  const initial=renderTelemetryBody(base);
+  const offline=renderTelemetryBody({...base,heartbeat:null});
+  expect(initial).not.toEqual(offline);
+  expect(renderTelemetryBody({...base,heartbeat:{...heartbeat,timestamp:123}})).toEqual(initial);
+  const page=renderTelemetryHtml(base);
+  expect(page.replace(initial,'')).toEqual(renderTelemetryHtml({...base,heartbeat:null}).replace(offline,''));
+  const script=page.match(/<script nonce="nonce">([\s\S]*?)<\/script>/)![1];
+  expect(()=>new Function(script)).not.toThrow();
+  expect(script).toContain('telemetryReady');
+  expect(script).toContain('main.innerHTML=data.main');
+  expect(script).not.toContain('document.body.innerHTML');
 });
 
 it('lights only live endpoints and respects reduced motion',()=>{

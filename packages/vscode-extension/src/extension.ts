@@ -45,7 +45,7 @@ import {
 } from '@codesys-anywhere/core';
 import { formatStatusBarPills } from './ui/statusFormatter';
 import { ObjectTreeNode, buildObjectTreeNodes } from './ui/objectTreeModel';
-import { renderTelemetryHtml, TelemetryViewSnapshot } from './ui/telemetryRenderer';
+import { renderTelemetryHtml, renderTelemetryBody, TelemetryViewSnapshot } from './ui/telemetryRenderer';
 
 
 let connecting = false;
@@ -187,8 +187,8 @@ class TelemetryWebviewProvider implements vscode.WebviewViewProvider {
   private lastHeartbeat?:number;
   private readonly initialShare:number;
   private readonly session = crypto.randomBytes(8).toString('hex');
-  private lastTemplateWithoutNonce = '';
-  private outline?: {engine:ThreeWaySyncEngine; target:string; key:string; rows:Record<string,unknown>[]};
+  private document?: {nonce:string; mode:string; main:string; tree?:string};
+  private outline?: {engine:ThreeWaySyncEngine; target:string; pid?:number; key:string; rows:Record<string,unknown>[]};
 
   private projectOutline(engine:ThreeWaySyncEngine, hb:ReturnType<ThreeWaySyncEngine['transport']['getHeartbeat']>, count:number) {
     const target=engine.getConfig().projectFile;
@@ -199,8 +199,11 @@ class TelemetryWebviewProvider implements vscode.WebviewViewProvider {
     }
     const key=JSON.stringify([target,hb.pid,hb.projectSaveStamp,hb.projectDirty,count]);
     if(this.outline?.engine===engine && this.outline.key===key) return this.outline.rows;
-    if(hb.projectActivity || !vscode.workspace.isTrusted) return undefined;
-    const entry={engine,target,key,rows:[] as Record<string,unknown>[]};
+    if(!vscode.workspace.isTrusted) return undefined;
+    const prior=this.outline;
+    const rows=prior?.engine===engine && prior.target===target && prior.pid===hb.pid ? prior.rows : [];
+    if(hb.projectActivity) return rows;
+    const entry={engine,target,key,pid:hb.pid,rows};
     this.outline=entry;
     void engine.inspectProject('tree').then(report=>{
       if(this.outline!==entry) return;
@@ -229,13 +232,22 @@ class TelemetryWebviewProvider implements vscode.WebviewViewProvider {
 
   public resolveWebviewView(webviewView: vscode.WebviewView): void {
     this.view = webviewView;
-    this.lastTemplateWithoutNonce = '';
+    this.document = undefined;
     webviewView.webview.options = {
       enableScripts: true,
       localResourceRoots: [this.extensionUri],
     };
     webviewView.webview.onDidReceiveMessage(
       (msg: { command?: string; arg?: string; key?:string; visible?:boolean; share?:number; sha?:string; index?:number }) => {
+        if (this.view!==webviewView) return;
+        // Hidden webviews may be recreated from the original HTML. Replay
+        // the latest fragments only after the current document has listeners.
+        if (msg?.command==='telemetryReady') {
+          const doc=this.document;
+          if(doc && msg.arg===doc.nonce)
+            void webviewView.webview.postMessage({command:'telemetry',main:doc.main,tree:doc.tree});
+          return;
+        }
         if (msg?.command==='saveSplit') {
           if (typeof msg.share==='number' && msg.share>=10 && msg.share<=90)
             void this.workspaceState.update('sidebar.objectShare',msg.share);
@@ -273,7 +285,7 @@ class TelemetryWebviewProvider implements vscode.WebviewViewProvider {
       if (this.view === webviewView) {
         this.history.embed();
         this.view = undefined;
-        this.lastTemplateWithoutNonce = '';
+        this.document = undefined;
       }
     });
     this.refresh(true);
@@ -283,9 +295,9 @@ class TelemetryWebviewProvider implements vscode.WebviewViewProvider {
     if (!this.view) {
       return;
     }
-    const placeholderNonce = '__CDS_ANYWHERE_NONCE__';
+    const nonce = ''; // Assigned only when creating a document.
     const cspSource = this.view.webview.cspSource;
-    let template: string;
+    let snapshot: TelemetryViewSnapshot;
     let heartbeatTime:number|undefined;
     let title=tr('Project');
 
@@ -294,8 +306,8 @@ class TelemetryWebviewProvider implements vscode.WebviewViewProvider {
       const engine = this.getEngine();
 
       if (!ws || !engine) {
-        template = renderTelemetryHtml({
-          nonce: placeholderNonce,
+        snapshot = {
+          nonce,
           cspSource,
           hasWorkspace: false,
           isConfigured: false,
@@ -303,7 +315,7 @@ class TelemetryWebviewProvider implements vscode.WebviewViewProvider {
           state: createInitialRuntimeState(),
           heartbeat: null,
           objectCount: 0,
-        });
+        };
       } else {
         const isConfigured = fs.existsSync(path.join(ws, CONFIG_REL_PATH));
         const file=isConfigured && engine.getConfig().projectFile;
@@ -312,8 +324,8 @@ class TelemetryWebviewProvider implements vscode.WebviewViewProvider {
         heartbeatTime=heartbeat?.timestamp;
         const objectCount = Object.keys(engine.getObjectMap().objectsByGuid || {}).length;
 
-        template = renderTelemetryHtml({
-          nonce: placeholderNonce,
+        snapshot = {
+          nonce,
           cspSource,
           hasWorkspace: true,
           isConfigured,
@@ -330,14 +342,14 @@ class TelemetryWebviewProvider implements vscode.WebviewViewProvider {
           draftHint:this.draftHint(engine),busy:verifying,mismatch:mismatch(engine,heartbeat),
           dirty:vscode.workspace.textDocuments.filter(d=>d.isDirty && d.uri.scheme==='file' && /\.st$/i.test(d.uri.fsPath) && d.uri.fsPath.startsWith(engine.getSourceRoot()+path.sep)).length,
           objectCount,
-        });
+        };
       }
     } catch (err) {
       const fallbackState = createInitialRuntimeState();
       fallbackState.syncState = 'error';
       fallbackState.lastError = tr('Check your workspace configuration and reopen the folder.');
-      template = renderTelemetryHtml({
-        nonce: placeholderNonce,
+      snapshot = {
+        nonce,
         cspSource,
         hasWorkspace: true,
         isConfigured: true,
@@ -345,21 +357,33 @@ class TelemetryWebviewProvider implements vscode.WebviewViewProvider {
         state: fallbackState, invalid:true,
         heartbeat: null,
         objectCount: 0,
-      });
+      };
     }
 
     if(this.view.title!==title) this.view.title=title;
     // Signal only a new Bridge sample. Never rerender the tree just to show a pulse.
     const advanced = heartbeatTime!==undefined && this.lastHeartbeat!==undefined && heartbeatTime>this.lastHeartbeat;
     this.lastHeartbeat=heartbeatTime;
-    if (!force && template === this.lastTemplateWithoutNonce) {
-      if (advanced && this.view.visible) void this.view.webview.postMessage({command:'heartbeat'});
+    const main=renderTelemetryBody(snapshot);
+    const tree=snapshot.sidebar?.html;
+    const mode=snapshot.sidebar ? 'sidebar' : 'compact';
+    const doc=this.document;
+    if (!force && doc && mode===doc.mode) {
+      const changedMain=doc.main!==main, changedTree=doc.tree!==tree;
+      if (changedMain || changedTree) {
+        doc.main=main;
+        doc.tree=tree;
+        void this.view.webview.postMessage({command:'telemetry',
+          main:changedMain ? main : undefined,tree:changedTree ? tree : undefined});
+      } else if (advanced && this.view.visible) {
+        void this.view.webview.postMessage({command:'heartbeat'});
+      }
       return;
     }
     this.history.embed();
-    this.lastTemplateWithoutNonce = template;
-    const realNonce = crypto.randomBytes(16).toString('hex');
-    this.view.webview.html = template.split(placeholderNonce).join(realNonce);
+    snapshot.nonce=crypto.randomBytes(16).toString('hex');
+    this.document={nonce:snapshot.nonce,mode,main,tree};
+    this.view.webview.html=renderTelemetryHtml(snapshot,main);
   }
 }
 
@@ -1090,7 +1114,17 @@ export function activate(context: vscode.ExtensionContext): void {
       clearTimeout(retry);
       retry=undefined;
     } else if (lastSeen===engine && !retry && !projectWait && !sessionAction && !deviceActivity && !connecting && !opening && !launching) {
-      retry=setTimeout(()=>{ retry=undefined; lastSeen=undefined; refreshAllUi(true); },650);
+      // Missing files and busy IDEs are not proof of a disconnect. Keep
+      // controls locked and check a fresh sample before displaying offline.
+      const since=Date.now();
+      const checkAgain=()=>{
+        if(Date.now()-since>=3000) {retry=undefined;lastSeen=undefined;}
+        else retry=setTimeout(checkAgain,500);
+        refreshAllUi(true);
+      };
+      retry=setTimeout(checkAgain,150);
+      // Do not paint a transient Windows file lock as lost connectivity.
+      if(isBackgroundPoll)return;
     }
     const checking=!hb && lastSeen===engine && !!retry;
     const waiting=!!projectWait || opening || connecting || launching;

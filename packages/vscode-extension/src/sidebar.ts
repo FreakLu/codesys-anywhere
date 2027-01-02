@@ -172,51 +172,73 @@ if(nav){
     resize(({Home:10,End:90,Enter:62})[e.key]??state.share+(e.key==='ArrowUp'?-5:5));
     persist();
   };
-  for(const button of nav.querySelectorAll('.toggle')){
-    const key=button.getAttribute('aria-controls');
-    const pane=document.getElementById(key);
-    function expand(open){
-      pane.hidden=!open;
-      button.setAttribute('aria-expanded',String(open));
-      if(key==='history') loadHistory();
+  function bindToggles(root){
+    for(const button of root.querySelectorAll('.toggle')){
+      const key=button.getAttribute('aria-controls');
+      const pane=document.getElementById(key);
+      function expand(open){
+        pane.hidden=!open;
+        button.setAttribute('aria-expanded',String(open));
+        if(key==='history') loadHistory();
+      }
+      if(typeof state[key]==='boolean') expand(state[key]);
+      button.onclick=()=>{expand(pane.hidden);state[key]=!pane.hidden;save()};
+      button.onkeydown=e=>{
+        if(['ArrowLeft','ArrowRight'].includes(e.key) && pane.hidden===(e.key==='ArrowRight')) button.click();
+      };
     }
-    if(typeof state[key]==='boolean') expand(state[key]);
-    button.onclick=()=>{expand(pane.hidden);state[key]=!pane.hidden;save()};
-    button.onkeydown=e=>{
-      if(['ArrowLeft','ArrowRight'].includes(e.key) && pane.hidden===(e.key==='ArrowRight')) button.click();
-    };
   }
-  for(const b of nav.querySelectorAll('[data-node]')) b.onclick=()=>api.postMessage({command:'node',key:b.dataset.node});
-  const tabs=Array.from(objects.querySelectorAll('[role=tab]'));
-  const project=objects.querySelector('.treeTabs').dataset.project;
-  if(state.project!==project){
-    state.project=project;
-    state.tab=0;
-    state.positions=[0,0];
-  }
-  function selectView(index){
-    state.tab=index;
+  bindToggles(nav);
+  function bindObjects(){
+    for(const b of objects.querySelectorAll('[data-node]')) b.onclick=()=>api.postMessage({command:'node',key:b.dataset.node});
+    const tabs=Array.from(objects.querySelectorAll('[role=tab]'));
+    const project=objects.querySelector('.treeTabs').dataset.project;
+    if(state.project!==project){
+      state.project=project;
+      state.tab=0;
+      state.positions=[0,0];
+    }
+    function selectView(index){
+      state.tab=index;
+      tabs.forEach((tab,i)=>{
+        tab.setAttribute('aria-selected',String(i===index));
+        tab.tabIndex=i===index?0:-1;
+        document.getElementById(tab.getAttribute('aria-controls')).hidden=i!==index;
+      });
+      objects.scrollTop=state.positions[index]||0;
+      save();
+    }
     tabs.forEach((tab,i)=>{
-      tab.setAttribute('aria-selected',String(i===index));
-      tab.tabIndex=i===index?0:-1;
-      document.getElementById(tab.getAttribute('aria-controls')).hidden=i!==index;
+      tab.onclick=()=>selectView(i);
+      tab.onkeydown=e=>{
+        if(!['ArrowLeft','ArrowRight','Home','End'].includes(e.key)) return;
+        e.preventDefault();
+        const next=e.key==='Home'?0:e.key==='End'?1:1-i;
+        selectView(next);
+        tabs[next].focus({preventScroll:true});
+      };
     });
-    objects.scrollTop=state.positions[index]||0;
-    save();
+    selectView(state.tab===1?1:0);
+    objects.onscroll=()=>{state.positions[state.tab]=objects.scrollTop;save()};
   }
-  tabs.forEach((tab,i)=>{
-    tab.onclick=()=>selectView(i);
-    tab.onkeydown=e=>{
-      if(!['ArrowLeft','ArrowRight','Home','End'].includes(e.key)) return;
-      e.preventDefault();
-      const next=e.key==='Home'?0:e.key==='End'?1:1-i;
-      selectView(next);
-      tabs[next].focus({preventScroll:true});
-    };
-  });
-  selectView(state.tab===1?1:0);
-  objects.onscroll=()=>{state.positions[state.tab]=objects.scrollTop;save()};
+  bindObjects();
+  let lastTree;
   window.addEventListener('message',({data})=>{
+    if(data?.command==='telemetry' && typeof data.tree==='string' && data.tree!==lastTree){
+      const template=document.createElement('template');
+      template.innerHTML=data.tree;
+      const next=template.content.querySelector('#objects');
+      if(!next)return;
+      lastTree=data.tree;
+      const focused=objects.contains(document.activeElement) ? document.activeElement : null;
+      const node=focused?.dataset.node;
+      const id=focused?.id;
+      objects.replaceChildren(...next.childNodes);
+      bindToggles(objects);
+      bindObjects();
+      if(node || id)Array.from(objects.querySelectorAll('button')).find(b=>node ? b.dataset.node===node : b.id===id)?.focus({preventScroll:true});
+      return;
+    }
     if(data.command!=='records')return;
     historyPane.innerHTML=data.html;
     for(const d of historyPane.querySelectorAll('details')){

@@ -313,14 +313,17 @@ function project(snap:TelemetryViewSnapshot) {
   </div>`;
 }
 
-export function renderTelemetryHtml(snap:TelemetryViewSnapshot):string {
-  const body = snap.invalid ? esc(snap.state.lastError) : snap.isConfigured ? project(snap) : `<div class="welcome">
+export function renderTelemetryBody(snap:TelemetryViewSnapshot):string {
+  return snap.invalid ? esc(snap.state.lastError) : snap.isConfigured ? project(snap) : `<div class="welcome">
     <p>${tr('Import a saved project or library. The original stays unchanged.')}</p>
     ${button('getStarted','Import CODESYS project',true,'copy')}
     ${snap.hasWorkspace?button('getStarted','Create a separate workspace',false,'separate'):''}
     ${button('getStarted','Open existing workspace',false,'resume')}
     ${button('getStarted','Start from a template',false,'template')}
     ${button('getStarted','No project yet?',false,'new')}</div>`;
+}
+
+export function renderTelemetryHtml(snap:TelemetryViewSnapshot,body=renderTelemetryBody(snap)):string {
   return `<!DOCTYPE html><html><head><meta charset="UTF-8">
   <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src ${snap.cspSource||"'none'"}; style-src 'nonce-${snap.nonce}'; script-src 'nonce-${snap.nonce}'">
   <style nonce="${snap.nonce}">
@@ -460,10 +463,14 @@ export function renderTelemetryHtml(snap:TelemetryViewSnapshot):string {
     pop={list,trigger,items};
     items[0]?.focus({preventScroll:true});
   }
-  for(const arrow of document.querySelectorAll('button[aria-haspopup="menu"]')) {
-    arrow.onclick=()=>pop?.trigger===arrow?closeChoices(true):openChoices(arrow);
-    arrow.onkeydown=e=>{if(e.key==='ArrowDown'){e.preventDefault();openChoices(arrow)}};
+  const main=document.querySelector('main');
+  function bindMenus(){
+    for(const arrow of main.querySelectorAll('button[aria-haspopup="menu"]')) {
+      arrow.onclick=()=>pop?.trigger===arrow?closeChoices(true):openChoices(arrow);
+      arrow.onkeydown=e=>{if(e.key==='ArrowDown'){e.preventDefault();openChoices(arrow)}};
+    }
   }
+  bindMenus();
   document.addEventListener('pointerdown',e=>{
     if(pop && !pop.trigger.contains(e.target) && !pop.list.contains(e.target)) closeChoices();
   });
@@ -479,19 +486,40 @@ export function renderTelemetryHtml(snap:TelemetryViewSnapshot):string {
   window.addEventListener('resize',()=>closeChoices());
   window.addEventListener('blur',()=>closeChoices());
   document.querySelector('main').addEventListener('scroll',()=>closeChoices());
-  document.querySelectorAll('button[data-command]').forEach(b=>b.onclick=()=>{
+  document.addEventListener('click',e=>{
+    const b=e.target.closest('button[data-command]');
+    if(!b || b.disabled) return;
     closeChoices(true);
     api.postMessage({command:b.dataset.command,arg:b.dataset.arg||undefined});
   });
-  const clock=document.querySelector('time[data-start]');
-  if(clock) {
+  let clockTimer;
+  function bindClock(){
+    clearInterval(clockTimer);
+    const clock=main.querySelector('time[data-start]');
+    if(!clock) return;
     const update=()=>{clock.textContent=Math.max(0,Math.floor((Date.now()-Number(clock.dataset.start))/1000))+' s'};
-    update(); setInterval(update,1000);
+    update();clockTimer=setInterval(update,1000);
   }
-  const signal=document.querySelector('.signal');
+  bindClock();
+  let lastMain;
+  window.addEventListener('message',({data})=>{
+    if(data?.command!=='telemetry' || typeof data.main!=='string' || data.main===lastMain)return;
+    lastMain=data.main;
+    const focus=document.activeElement;
+    const key=main.contains(focus) && focus.dataset.command;
+    const scroll=main.scrollTop;
+    closeChoices();
+    main.innerHTML=data.main;
+    bindMenus();bindClock();
+    main.scrollTop=scroll;
+    if(key)Array.from(main.querySelectorAll('button[data-command]:enabled'))
+      .find(b=>b.dataset.command===key && b.getClientRects().length)?.focus({preventScroll:true});
+  });
   // Sample fresh heartbeats without stacking animations or changing Bridge polling.
   let nextPulseAt=0;
-  if(signal) window.addEventListener('message',({data})=>{
+  window.addEventListener('message',({data})=>{
+    const signal=main.querySelector('.signal');
+    if(!signal)return;
     if(data?.command!=='heartbeat' || document.hidden || document.body.classList.contains('vscode-reduce-motion') ||
        !matchMedia('(prefers-reduced-motion:no-preference)').matches) return;
     const now=performance.now();
@@ -505,5 +533,6 @@ export function renderTelemetryHtml(snap:TelemetryViewSnapshot):string {
     }
   });
   ${snap.sidebar?.script||''}
+  api.postMessage({command:'telemetryReady',arg:document.currentScript.nonce});
   </script></body></html>`;
 }
